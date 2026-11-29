@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Use the existing mirror credential only for authenticated, read-only build queries.
+[[ "${SOURCE_SHA:-}" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'SOURCE_SHA must be a full commit SHA.'; exit 1; }
+[[ -n "${AZURE_DEVOPS_PAT:-}" ]] || { echo 'AZURE_DEVOPS_PAT is missing.'; exit 1; }
+base='https://dev.azure.com/workinghaidoan2901/FSCM/_apis/build'
+response_file="$(mktemp)"
+trap 'rm -f "$response_file"' EXIT
+
+query() {
+  local status
+  status="$(curl --silent --show-error --user ":$AZURE_DEVOPS_PAT" --output "$response_file" --write-out '%{http_code}' "$1")"
+  if [[ "$status" != 200 ]]; then
+    echo "Azure DevOps build query returned HTTP $status. The mirror credential needs Build (Read) permission; deployment status is unverified."
+    jq -r '.message // empty' "$response_file" 2>/dev/null || true
+    return 1
+  fi
+  jq -e 'type == "object"' "$response_file" >/dev/null || { echo 'Azure DevOps returned an invalid JSON build response.'; return 1; }
+}
+
+build_id=''
+for attempt in {1..90}; do
+  query "$base/builds?branchName=refs%2Fheads%2Fmain&queryOrder=queueTimeDescending&%24top=50&api-version=7.1"
+  build="$(jq -c --arg sha "$SOURCE_SHA" --arg repo "$AZURE_REPOSITORY" '[.value[] | select(.sourceVersion == $sha and .repository.name == $repo)] | first // empty' "$response_file")"
+  if [[ -n "$build" ]]; then
+    build_id="$(jq -r '.id' <<<"$build")"
+    status="$(jq -r '.status' <<<"$build")"
+    result="$(jq -r '.result // "pending"' <<<"$build")"
+    url="https://dev.azure.com/workinghaidoan2901/FSCM/_build/results?buildId=$build_id"
+    echo "Azure build $build_id: $status / $result ($url)"
+    if [[ "$status" == completed ]]; then
+      printf 'Azure build: [%s](%s) — %s\n' "$build_id" "$url" "$result" >>"$GITHUB_STEP_SUMMARY"
+      [[ "$result" == succeeded ]] || exit 1
+      exit 0
+    fi
+  else
+    echo "Waiting for Azure build of $AZURE_REPOSITORY at $SOURCE_SHA (attempt $attempt/90)."
+  fi
+  sleep 20
+done
+echo 'Timed out waiting for the matching Azure deployment. Check pipeline and backend-production environment approvals.'
+if [[ -n "$build_id" ]]; then
+  query "$base/builds/$build_id/timeline?api-version=7.1"
+  jq -r '.records[] | select(.type == "Stage" or .type == "Job") | [.name, .state, (.result // "pending")] | @tsv' "$response_file"
+fi
+exit 1
