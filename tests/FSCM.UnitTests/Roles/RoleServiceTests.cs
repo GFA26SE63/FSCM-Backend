@@ -145,13 +145,48 @@ public sealed class RoleServiceTests
         Assert.Empty(cleared.Permissions);
     }
 
+    [Fact]
+    public async Task Stocktake_screen_is_available_in_the_warehouse_catalog_and_can_be_saved_without_review_grants()
+    {
+        var screen = Assert.Single(_service.GetScreenFeatures(), feature => feature.Key == "stocktakes");
+        Assert.Equal("warehouse", screen.GroupKey);
+        var role = await _service.CreateRoleAsync(new("STOCK_COUNTER", "Kiểm kê", null,
+            BaseRole: SystemRoles.WarehouseKeeper, SelectedScreenCodes: ["stocktakes"]), Guid.NewGuid(), default);
+        Assert.Contains("stocktakes", role.Permissions);
+        Assert.Contains("api:Stocktakes.SaveCounts", role.Permissions);
+        Assert.Contains("api:Stocktakes.Submit", role.Permissions);
+        Assert.DoesNotContain("api:Stocktakes.Approve", role.Permissions);
+        Assert.DoesNotContain("api:Stocktakes.Reject", role.Permissions);
+
+        var saved = await _service.UpdateRoleAsync(role.Id, new("Kiểm kê", null,
+            Permissions: ["stocktakes", "api:Stocktakes.Approve", "api:Stocktakes.Reject"]), Guid.NewGuid(), default);
+        Assert.DoesNotContain("api:Stocktakes.Approve", saved.Permissions);
+        Assert.DoesNotContain("api:Stocktakes.Reject", saved.Permissions);
+        Assert.Contains("api:Stocktakes.Create", saved.Permissions);
+
+        var removed = await _service.UpdateRoleAsync(role.Id, new("Kiểm kê", null, SelectedScreenCodes: []), Guid.NewGuid(), default);
+        Assert.Empty(removed.Permissions);
+    }
+
+    [Fact]
+    public async Task Stocktake_review_can_be_delegated_by_explicit_persisted_mapping_without_a_role_ceiling()
+    {
+        _store.AdditionalMappings.Add(new ScreenApiMapping
+        { BusinessRole = SystemRoles.WarehouseKeeper, ScreenCode = "stocktakes", ApiCode = "api:Stocktakes.Approve" });
+        var role = await _service.CreateRoleAsync(new("STOCK_REVIEWER", "Duyệt kiểm kê", null,
+            BaseRole: SystemRoles.WarehouseKeeper, SelectedScreenCodes: ["stocktakes"]), Guid.NewGuid(), default);
+        Assert.Contains("api:Stocktakes.Approve", role.Permissions);
+        Assert.DoesNotContain("api:Stocktakes.Reject", role.Permissions);
+    }
+
     private sealed class FakeRoleStore : IRoleStore
     {
         public List<RoleDefinition> Roles { get; } = [];
         public List<AuditLog> Audits { get; } = [];
+        public List<ScreenApiMapping> AdditionalMappings { get; } = [];
         public void AddAuditLog(AuditLog audit) => Audits.Add(audit);
         public Task<IReadOnlyList<ScreenApiMapping>> GetScreenApiMappingsAsync(string role, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<ScreenApiMapping>>(ScreenOperationDependencies.InitialMappings().Where(row => row.BusinessRole == role).ToArray());
+            Task.FromResult<IReadOnlyList<ScreenApiMapping>>(ScreenOperationDependencies.InitialMappings().Concat(AdditionalMappings).Where(row => row.BusinessRole == role).ToArray());
         public async Task<IReadOnlyList<string>> GetApiScreenCodesAsync(string role, string apiCode, CancellationToken ct) =>
             (await GetScreenApiMappingsAsync(role, ct)).Where(row => row.ApiCode == apiCode).Select(row => row.ScreenCode).ToArray();
         public Task<T> InTransactionAsync<T>(Func<Task<T>> operation, CancellationToken ct) => operation();

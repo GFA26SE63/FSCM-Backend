@@ -7,12 +7,17 @@ public static class ScreenOperationDependencies
     public static IReadOnlyList<FSCM.Domain.Entities.ScreenApiMapping> InitialMappings()
     {
         // Defaults describe screen dependencies, never a runtime role ceiling. A screen
-        // has the same operation contract for every business data-scope profile.
+        // has the same operation contract for every business data-scope profile,
+        // apart from the initial stocktake review separation below.
         var dependencies = SystemRoles.All.SelectMany(role => ApiPermissionCatalog.All.SelectMany(operation =>
             (Rest(operation.Controller, operation.Action, role) ?? [])
                 .Where(screen => !screen.StartsWith("mobile-", StringComparison.Ordinal) || operation.InitialRoles.Contains(role))
                 .Select(screen => (Screen: screen, Api: operation.Key)))).Distinct().ToArray();
-        return SystemRoles.All.SelectMany(role => dependencies.Select(mapping =>
+        // Role saves derive API grants from this table. Counting must not implicitly
+        // delegate review; a deliberate persisted mapping can delegate it later.
+        return SystemRoles.All.SelectMany(role => dependencies
+            .Where(mapping => role == SystemRoles.Admin || mapping.Api is not ("api:Stocktakes.Approve" or "api:Stocktakes.Reject"))
+            .Select(mapping =>
             new FSCM.Domain.Entities.ScreenApiMapping
             { BusinessRole = role, ScreenCode = mapping.Screen, ApiCode = mapping.Api })).ToArray();
     }
@@ -64,6 +69,8 @@ public static class ScreenOperationDependencies
         "LoyaltyRewards" => role == SystemRoles.Retailer ? ["mobile-rt-gifts"] : ["gifts", "redeem"],
         "LoyaltyRedemptions" or "LoyaltyRedemptionWorkflow" => role == SystemRoles.Retailer ? ["mobile-rt-gifts"] : ["redeem"],
         "Disposals" or "WriteOffs" => ["disposal"],
+        "Stocktakes" when action is "List" or "Warehouses" or "Candidates" or "Get" or "Create" or "SaveCounts"
+            or "Submit" or "Refresh" or "Cancel" or "Approve" or "Reject" => [SystemScreenKeys.Stocktakes],
         "InternalTransfers" when action is "List" or "Get" => ["warehouse-transfers", "readiness"],
         "InternalTransfers" => ["warehouse-transfers"],
         "GoodsReceipts" => ["warehouse-inbound"],

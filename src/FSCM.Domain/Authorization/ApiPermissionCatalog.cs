@@ -10,6 +10,17 @@ public static class ApiPermissionCatalog
 {
     public static readonly IReadOnlyList<ApiOperationPermission> All = new ApiOperationPermission[]
     {
+        new("Stocktakes", "List", "Admin", "WarehouseKeeper"),
+        new("Stocktakes", "Warehouses", "Admin", "WarehouseKeeper"),
+        new("Stocktakes", "Candidates", "Admin", "WarehouseKeeper"),
+        new("Stocktakes", "Get", "Admin", "WarehouseKeeper"),
+        new("Stocktakes", "Create", "Admin", "WarehouseKeeper"),
+        new("Stocktakes", "SaveCounts", "Admin", "WarehouseKeeper"),
+        new("Stocktakes", "Submit", "Admin", "WarehouseKeeper"),
+        new("Stocktakes", "Refresh", "Admin", "WarehouseKeeper"),
+        new("Stocktakes", "Cancel", "Admin", "WarehouseKeeper"),
+        new("Stocktakes", "Approve", "Admin"),
+        new("Stocktakes", "Reject", "Admin"),
         new("Allocation", "Read", "Admin", "Operator", "Sales", "SalesManager", "WarehouseKeeper", "Retailer"),
         new("TransportDispatches", "Read", "Admin", "Operator", "Sales", "SalesManager", "WarehouseKeeper", "Retailer"),
         new("BatchDiscounts", "Suggestions", "Admin"),

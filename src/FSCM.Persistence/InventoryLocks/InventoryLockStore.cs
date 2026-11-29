@@ -18,7 +18,7 @@ public sealed class InventoryLockStore(AppDbContext dbContext) : IInventoryLockS
     {
         var row = await (
             from batch in dbContext.BatchRecords.AsNoTracking()
-            join balance in dbContext.InventoryBalanceRecords.AsNoTracking() on batch.Id equals balance.BatchId
+            join balance in dbContext.InventoryBalanceRecords on batch.Id equals balance.BatchId
             join warehouse in dbContext.WarehouseRecords.AsNoTracking() on batch.WarehouseId equals warehouse.Id
             join product in dbContext.ProductRecords.AsNoTracking() on batch.ProductId equals product.Id
             where batch.Id == batchId
@@ -27,9 +27,10 @@ public sealed class InventoryLockStore(AppDbContext dbContext) : IInventoryLockS
                 Batch = batch,
                 warehouse.Code,
                 product.Sku,
+                Balance = balance,
                 balance.PhysicalQuantity,
                 balance.ReservedQuantity
-            }).SingleOrDefaultAsync(cancellationToken);
+            }).AsTracking().SingleOrDefaultAsync(cancellationToken);
         if (row is null) return null;
 
         var activeLocked = await dbContext.InventoryLockRecords.AsNoTracking()
@@ -65,6 +66,16 @@ public sealed class InventoryLockStore(AppDbContext dbContext) : IInventoryLockS
     {
         try
         {
+            // Couple the stock snapshot used to validate a new lock to the insert transaction.
+            // A concurrent issue/stocktake or another lock creator must make this request retry.
+            foreach (var batchId in dbContext.ChangeTracker.Entries<InventoryLock>()
+                .Where(e => e.State == EntityState.Added).Select(e => e.Entity.BatchId).Distinct())
+            {
+                var balance = dbContext.ChangeTracker.Entries<InventoryBalance>()
+                    .SingleOrDefault(e => e.Entity.BatchId == batchId)?.Entity
+                    ?? throw InventoryLockOperationException.Conflict("Reload the inventory snapshot before creating a lock.");
+                balance.Version++;
+            }
             await dbContext.SaveChangesAsync(cancellationToken);
         }
         catch (DbUpdateConcurrencyException)
