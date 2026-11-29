@@ -56,7 +56,7 @@ public static class EntityScreenResources
         "DeliveryPickingReads" or "PickingLists" or "PickingItems" or "RunPickingLists" or "RunPickingGathers" or "RunPickingSplits" => "PickingLists",
         "Payments" or "PaymentReceipts" or "PaymentReceiptAllocations" => "Payments",
         "RetailerDebtPayOsCheckouts" or "RetailerDebtPayOsAllocations" => "RetailerReceivables",
-        "Deliveries" or "Shipments" or "ShipmentReadinessRead" or "BusyTransportRead" => "Shipments",
+        "Deliveries" or "Shipments" or "ShipmentReadinessRead" or "BusyTransportRead" or "OrderShipmentCartonsRead" => "Shipments",
         "Drivers" or "Vehicles" => "TransportDispatches",
         "Notifications" => "Notifications",
         "RetailerLoyalties" or "LoyaltyTransactions" or "LoyaltyPrograms" or "LoyaltyProgramRetailers" => "Loyalty",

@@ -12,6 +12,7 @@ using FSCM.Domain.Entities;
 using FSCM.Domain.Authorization;
 using FSCM.Persistence.DbContexts;
 using FSCM.Persistence.Inventory;
+using FSCM.Persistence.Shipments;
 using HotChocolate.Data;
 using HotChocolate.Types;
 using InventoryBatchEntity = FSCM.Domain.Entities.Batch;
@@ -38,6 +39,15 @@ public sealed class EntityQuery(EntityQueryAccess access)
         Guid orderId, [Service] FSCM.Application.Features.Shipments.ShipmentService service,
         CancellationToken cancellationToken = default) =>
         service.GetOrderReadinessAsync(orderId, access.UserId, access.Role, cancellationToken);
+
+    public Task<OrderShipmentCartonsResult> OrderShipmentCartonsRead(Guid orderId,
+        [Service] IEntityQueryService source, [Service] AppDbContext db,
+        [Service] FSCM.Application.Features.Shipments.IShipmentStore store, CancellationToken cancellationToken = default)
+    {
+        if (access.Role is not (SystemRoles.Admin or SystemRoles.Operator or SystemRoles.WarehouseKeeper))
+            throw new GraphQLException(ErrorBuilder.New().SetMessage("Access denied.").SetCode("AUTH_NOT_AUTHORIZED").Build());
+        return ShipmentCartonReader.ReadAsync(db, store, source.Query<Shipment>(access), orderId, cancellationToken);
+    }
 
     public Task<IReadOnlyList<FSCM.Application.Features.Roles.RoleSummaryDto>> RoleReads(
         [Service] FSCM.Application.Features.Roles.RoleService service, string? search = null,
