@@ -5,6 +5,16 @@ on:
     branches:
       - "**"
   workflow_dispatch:
+    inputs:
+      monitor_repository:
+        description: Azure repository to monitor after a manual mirror
+        type: choice
+        options: [FSCM-Backend, FSCM-Traceability]
+        default: FSCM-Backend
+      monitor_sha:
+        description: Optional full commit SHA to monitor (defaults to this backend commit)
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -43,3 +53,13 @@ jobs:
           AZURE_AUTH="$(printf ':%s' "$AZURE_DEVOPS_PAT" | base64 | tr -d '\n')"
           git remote add azure "$AZURE_REPO_URL"
           git -c http.extraheader="Authorization: Basic $AZURE_AUTH" push azure "HEAD:refs/heads/$BRANCH_NAME"
+
+      - name: Verify Azure production pipeline
+        if: github.ref == 'refs/heads/main'
+        timeout-minutes: 35
+        shell: bash
+        env:
+          AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+          AZURE_REPOSITORY: ${{ inputs.monitor_repository || 'FSCM-Backend' }}
+          SOURCE_SHA: ${{ inputs.monitor_sha || github.sha }}
+        run: bash .github/scripts/wait-for-azure-build.sh
