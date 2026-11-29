@@ -70,11 +70,36 @@ Key Vault reference). Connection string cần **account key** để backend sinh
 Các response có URL ảnh (`storefrontImageUrl`, `imageUrl`, `complaint evidence url`) đều là **SAS URL
 ngắn hạn**, sinh lại mỗi lần đọc.
 
+Sales chỉ tải ảnh cho khai báo do chính mình tạo. Mobile lưu khai báo trước, sau đó gửi ảnh qua
+multipart `file`; nếu upload thất bại, khai báo vẫn được giữ và Sales có thể thử lại trong danh sách
+khai báo. Portal và mobile đọc `storefrontImageUrl` từ GraphQL `retailerProfile`/`retailerProfiles`.
+Migration `MapSalesStorefrontImage` bổ sung mapping màn hình/API, không thay đổi quyền role hiện có;
+quản trị viên cần lưu lại role Sales để tính lại các API grant theo màn hình đã chọn.
+
 Ảnh quà dùng cấu hình Blob hiện có, không cần container/config hoặc migration mới. Khi sửa thông tin
 quà, gửi lại `imageReference` vào `imageUrl` để giữ ảnh đã upload; không lưu SAS URL sắp hết hạn.
-GraphQL entity `loyaltyRewards.imageUrl` vẫn là giá trị lưu trong DB. FE phân trang danh sách qua
-GraphQL rồi gọi `GET /api/v1/loyalty/rewards/{id}` cho ảnh có prefix `reward/` trong trang đó để lấy URL xem.
-URL ngoài do người dùng nhập vẫn được hỗ trợ và không bị xóa khỏi dịch vụ ngoài khi thay ảnh.
+GraphQL `loyaltyRewards.resolvedImageUrl` trả URL đã resolve trực tiếp trong query.
+
+### Ảnh SKU trên portal và mobile
+- GraphQL `entities.products.nodes.imageUrl` là URL SAS nullable, được tạo sau khi xác thực quyền đọc danh mục.
+  Backend luôn project `ImageBlobKey` ngay cả khi client chỉ chọn `id imageUrl`; không cần REST enrichment từng dòng.
+- Portal dùng ảnh trong danh sách SKU và trang chi tiết. Trang chi tiết có chọn file, xem trước và **Lưu ảnh sản phẩm**.
+- Mobile dùng chung batch GraphQL có phân trang cho danh mục, dòng đặt hàng và chi tiết. URL chỉ nằm trong bộ nhớ,
+  không ghi vào snapshot offline; khi offline vẫn xem thông tin sản phẩm, ảnh có thông báo cần kết nối mạng.
+- URL được làm mới khi màn hình hoạt động (45 giây); ảnh lỗi có thao tác tải lại trong chi tiết.
+- Thao tác thay ảnh cần quyền chính xác `api:Products.SetImage` và screen tương ứng theo server.
+  Quyền đọc không cho phép sửa ảnh. Không tự cấp quyền cho Sales/Retailer.
+- Upload dùng `POST /api/v1/products/{GUID}/image`, multipart field `file`; response là `ProductResult`.
+  Áp dụng cho Draft/Published/Inactive, không đổi SKU, trạng thái, giá hay tồn kho.
+- Không cần migration mới: sử dụng cột `PRODUCT.ImageBlobKey` hiện có. Không seed dữ liệu.
+
+### Kiểm thử thủ công
+1. Dùng một SKU đã mapping `product/<file>` trong DB: mở danh sách và chi tiết portal, rồi danh mục/đặt hàng mobile.
+2. Với tài khoản có `api:Products.SetImage`, chọn ảnh khác, kiểm tra preview, bấm Lưu; tải lại màn hình và kiểm tra client còn lại.
+3. Xác minh DB chỉ đổi `ImageBlobKey`/`UpdatedAt`, blob mới tồn tại và blob cũ được xóa sau khi lưu thành công.
+4. Kiểm tra SKU chưa có ảnh, key không tồn tại, JPG/PNG/WebP, file giả mạo, file rỗng hoặc quá 10 MB.
+5. Tài khoản chỉ có quyền đọc không thấy nút lưu; POST trực tiếp phải trả 403. Thu hồi quyền cũng phải chặn server.
+6. Để màn hình mở qua thời hạn SAS hoặc bấm tải lại ảnh; chuyển mobile offline/online, xác minh đặt hàng không bị chặn bởi ảnh lỗi.
 
 ## 5. Lỗi thường gặp
 - `503 service_unavailable`: chưa cấu hình `FscmBlobStorage:ConnectionString`.

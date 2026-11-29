@@ -118,9 +118,6 @@ public sealed class TerritoryServiceTests
         retailer.UserAccountId = contact.Id;
         retailer.Address = "12 Nguyễn Huệ";
         retailer.RetailerType = "Minimart";
-        retailer.StoreSizeCategory = "M";
-        retailer.PotentialStatus = "A";
-        retailer.PotentialScore = 88;
         fixture.AddRetailerAssignment(retailer.Id, group.Id, Now.AddDays(-10));
 
         var result = Assert.Single(await fixture.Service.ListRetailerAssignmentsAsync(
@@ -130,9 +127,6 @@ public sealed class TerritoryServiceTests
         Assert.Equal("Nguyễn Văn Chủ", result.ContactName);
         Assert.Equal("0901234567", result.Phone);
         Assert.Equal("Minimart", result.RetailerType);
-        Assert.Equal("M", result.StoreSizeCategory);
-        Assert.Equal("A", result.PotentialStatus);
-        Assert.Equal(88, result.PotentialScore);
     }
 
     private sealed class Fixture

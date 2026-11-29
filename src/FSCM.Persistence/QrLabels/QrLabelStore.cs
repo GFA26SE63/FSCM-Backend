@@ -67,7 +67,7 @@ public sealed class QrLabelStore(AppDbContext dbContext) : IQrLabelStore
          select (Guid?)line.GoodsReceiptId).SingleOrDefaultAsync(cancellationToken);
 
     public Task<InventoryBalance?> FindBalanceAsync(Guid batchId, CancellationToken cancellationToken) =>
-        dbContext.InventoryBalanceRecords.AsNoTracking().SingleOrDefaultAsync(item => item.BatchId == batchId, cancellationToken);
+        dbContext.InventoryBalanceRecords.AsTracking().SingleOrDefaultAsync(item => item.BatchId == batchId, cancellationToken);
 
     public Task<decimal> SumActiveQuantityAsync(Guid batchId, CancellationToken cancellationToken)
     {
@@ -113,6 +113,17 @@ public sealed class QrLabelStore(AppDbContext dbContext) : IQrLabelStore
     {
         try
         {
+            // New root labels consume the unlabelled capacity read by GenerateAsync.
+            // Tie that capacity snapshot to the insert so stocktakes/issues cannot race it.
+            foreach (var batchId in dbContext.ChangeTracker.Entries<BatchQrLabel>()
+                .Where(e => e.State == EntityState.Added && e.Entity.ParentLabelId == null)
+                .Select(e => e.Entity.BatchId).Distinct())
+            {
+                var balance = dbContext.ChangeTracker.Entries<InventoryBalance>()
+                    .SingleOrDefault(e => e.Entity.BatchId == batchId)?.Entity
+                    ?? throw QrLabelOperationException.Conflict("Reload the inventory snapshot before generating QR labels.");
+                balance.Version++;
+            }
             await dbContext.SaveChangesAsync(cancellationToken);
         }
         catch (DbUpdateConcurrencyException)

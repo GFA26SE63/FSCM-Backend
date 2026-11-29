@@ -44,6 +44,8 @@ public sealed class WarehouseLogisticsReportStore(AppDbContext db) : IWarehouseL
 
         var movements = await db.InventoryTransactionRecords.AsNoTracking()
             .Where(t => warehouseIds.Contains(t.WarehouseId) && t.OccurredAt >= start && t.OccurredAt < end
+                // Stocktake corrections share adjustment type codes with transfers, but are not transfers.
+                && t.SourceType != "Stocktake"
                 // Explicit equalities: TransactionType is stored as a smallint code through a value converter.
                 && (t.TransactionType == InventoryTransactionTypes.PurchaseReceipt
                     || t.TransactionType == InventoryTransactionTypes.TransferReceipt
