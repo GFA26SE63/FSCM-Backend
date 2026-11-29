@@ -6,6 +6,41 @@ namespace FSCM.UnitTests.Catalog;
 
 public sealed class CatalogServiceTests
 {
+    [Theory]
+    [InlineData("Draft")]
+    [InlineData("Published")]
+    [InlineData("Inactive")]
+    public async Task Image_replacement_preserves_business_fields_and_removes_previous_blob(string status)
+    {
+        var fixture = new CatalogFixture();
+        var category = fixture.AddCategory("CAT-01");
+        var product = fixture.AddProduct(category.Id, "SKU001", status);
+        var price = fixture.AddPrice(product.Id, 100_000m);
+        product.ImageBlobKey = "product/manual.png";
+        var result = await fixture.Service.SetProductImageAsync(product.Id, FakeImageFactory.Png(), CancellationToken.None);
+        Assert.NotEqual("product/manual.png", product.ImageBlobKey);
+        Assert.Contains("product/manual.png", fixture.Images.Deleted);
+        Assert.Contains("sig=test", result.ImageUrl);
+        Assert.Equal(status, product.Status);
+        Assert.Equal("SKU001", product.Sku);
+        Assert.Equal(100_000m, price.UnitPrice);
+        Assert.Single(fixture.Images.Blobs);
+    }
+
+    [Fact]
+    public async Task Invalid_image_keeps_the_existing_mapping_and_blob()
+    {
+        var fixture = new CatalogFixture();
+        var category = fixture.AddCategory("CAT-01");
+        var product = fixture.AddProduct(category.Id, "SKU001", "Published");
+        product.ImageBlobKey = "product/manual.png";
+        await Assert.ThrowsAsync<FSCM.Application.Features.Storage.ImageStorageException>(() =>
+            fixture.Service.SetProductImageAsync(product.Id, FakeImageFactory.Fake("image/png"), CancellationToken.None));
+        Assert.Equal("product/manual.png", product.ImageBlobKey);
+        Assert.Empty(fixture.Images.Deleted);
+        Assert.Empty(fixture.Images.Blobs);
+    }
+
     private static readonly DateTimeOffset Now = new(2026, 10, 12, 10, 0, 0, TimeSpan.Zero);
 
     [Fact]

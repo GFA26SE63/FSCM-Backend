@@ -1066,12 +1066,10 @@ public sealed class WorkflowDatabaseFixture(
         retailer.RetailerType = RetailerTypes.GroceryStore;
         retailer.ForecastRevenue = 72_000_000;
         retailer.StoreSizeSquareMeters = 48;
-        retailer.StoreSizeCategory = "M";
         retailer.PurchasingCapacity = 135;
         retailer.PurchaseFrequencyPerMonth = 8;
         retailer.CreditTermDays = 14;
         retailer.RequestedCreditTermDays = 14;
-        retailer.PotentialStatus = "A";
         retailer.AssessmentNote = "Điểm bán có doanh thu ổn định và tần suất nhập hàng cao.";
         retailer.DeclaredByUserId = declaredByUserId;
         retailer.AssessedByUserId = declaredByUserId;
@@ -1180,13 +1178,11 @@ public sealed class WorkflowDatabaseFixture(
             retailer.RetailerType = definition.RetailerType;
             retailer.ForecastRevenue = definition.ForecastRevenue;
             retailer.StoreSizeSquareMeters = definition.StoreSize;
-            retailer.StoreSizeCategory = definition.StoreSize < 30 ? "S" : definition.StoreSize <= 60 ? "M" : "L";
             retailer.PurchasingCapacity = definition.Capacity;
             retailer.PurchaseFrequencyPerMonth = definition.Frequency;
             retailer.RequestedCreditTermDays = definition.CreditTermDays;
             retailer.CreditTermDays = definition.Status is RetailerStatuses.Active or RetailerStatuses.Inactive
                 ? definition.CreditTermDays : 0;
-            retailer.PotentialStatus = definition.PotentialClass;
             retailer.AssessmentNote = definition.Note;
             retailer.DeclaredByUserId = users[SystemRoles.Sales].Id;
             retailer.AssessedByUserId = users[SystemRoles.Sales].Id;
