@@ -70,6 +70,12 @@ Key Vault reference). Connection string cần **account key** để backend sinh
 Các response có URL ảnh (`storefrontImageUrl`, `imageUrl`, `complaint evidence url`) đều là **SAS URL
 ngắn hạn**, sinh lại mỗi lần đọc.
 
+Sales chỉ tải ảnh cho khai báo do chính mình tạo. Mobile lưu khai báo trước, sau đó gửi ảnh qua
+multipart `file`; nếu upload thất bại, khai báo vẫn được giữ và Sales có thể thử lại trong danh sách
+khai báo. Portal và mobile đọc `storefrontImageUrl` từ GraphQL `retailerProfile`/`retailerProfiles`.
+Migration `MapSalesStorefrontImage` bổ sung mapping màn hình/API, không thay đổi quyền role hiện có;
+quản trị viên cần lưu lại role Sales để tính lại các API grant theo màn hình đã chọn.
+
 Ảnh quà dùng cấu hình Blob hiện có, không cần container/config hoặc migration mới. Khi sửa thông tin
 quà, gửi lại `imageReference` vào `imageUrl` để giữ ảnh đã upload; không lưu SAS URL sắp hết hạn.
 GraphQL `loyaltyRewards.resolvedImageUrl` trả URL đã resolve trực tiếp trong query.

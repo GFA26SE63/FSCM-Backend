@@ -12,15 +12,15 @@ public sealed class RetailerServiceTests
     private static readonly DateTimeOffset Now = new(2026, 10, 13, 8, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public async Task Declaration_calculates_size_and_class_a_and_assigns_temporary_code()
+    public async Task Declaration_preserves_area_and_capacity_and_assigns_temporary_code()
     {
         var fixture = new Fixture();
 
         var result = await fixture.DeclareAsync(59_000_000, 29, 121);
 
+        Assert.Equal(29, result.StoreSizeSquareMeters);
+        Assert.Equal(121, result.PurchasingCapacity);
         Assert.Equal("KB-0100", result.Code);
-        Assert.Equal("S", result.StoreSizeCategory);
-        Assert.Equal("A", result.PotentialClass);
         Assert.Equal(RetailerStatuses.PendingApproval, result.Status);
         Assert.Equal(0, result.CreditTermDays);
         Assert.Equal(7, result.RequestedCreditTermDays);
@@ -43,7 +43,6 @@ public sealed class RetailerServiceTests
         Assert.Equal("10005000", result.Code);
         Assert.Equal(RetailerStatuses.Active, result.Status);
         Assert.Equal(14, result.CreditTermDays);
-        Assert.Equal("B", result.PotentialClass);
         Assert.Single(fixture.Store.ContactAccounts);
         Assert.Empty(fixture.Store.DeclarationContacts);
         Assert.Equal(fixture.Store.ContactAccounts[0].Id, fixture.Store.Retailers[0].UserAccountId);

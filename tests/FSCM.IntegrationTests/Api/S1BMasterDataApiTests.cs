@@ -499,7 +499,6 @@ public sealed class S1BMasterDataApiTests
                 Status = RetailerStatuses.Active,
                 RetailerType = RetailerTypes.GroceryStore,
                 StoreSizeSquareMeters = 40,
-                StoreSizeCategory = "M",
                 PurchaseFrequencyPerMonth = 4,
                 CreditTermDays = 14,
                 DeclaredByUserId = salesId,

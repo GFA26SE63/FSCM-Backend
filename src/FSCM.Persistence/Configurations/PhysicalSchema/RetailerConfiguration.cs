@@ -20,14 +20,11 @@ public sealed class RetailerConfiguration : IEntityTypeConfiguration<Retailer>
         builder.Property(entity => entity.RetailerType).HasMaxLength(30).IsRequired();
         builder.Property(entity => entity.ForecastRevenue).HasPrecision(18, 2).IsRequired(false);
         builder.Property(entity => entity.StoreSizeSquareMeters).HasPrecision(12, 2).IsRequired(false);
-        builder.Property(entity => entity.StoreSizeCategory).HasMaxLength(1).IsRequired();
         builder.Property(entity => entity.PurchasingCapacity).HasPrecision(18, 2).IsRequired(false);
         builder.Property(entity => entity.PurchaseFrequencyPerMonth).IsRequired();
         builder.Property(entity => entity.CreditTermDays).IsRequired();
         builder.Property(entity => entity.CreditLimit).HasPrecision(18, 2).IsRequired();
         builder.Property(entity => entity.RequestedCreditTermDays).IsRequired(false);
-        builder.Property(entity => entity.PotentialStatus).HasMaxLength(30).IsRequired(false);
-        builder.Property(entity => entity.PotentialScore).HasPrecision(5, 2).IsRequired(false);
         builder.Property(entity => entity.AssessmentNote).HasColumnType("text").IsRequired(false);
         builder.Property(entity => entity.StorefrontImageBlobKey).HasColumnType("text").IsRequired(false);
         builder.Property(entity => entity.DeclaredByUserId).HasColumnType("uuid").IsRequired();
@@ -50,7 +47,6 @@ public sealed class RetailerConfiguration : IEntityTypeConfiguration<Retailer>
             table.HasCheckConstraint("CK_RETAILER_CreditLimit", "\"CreditLimit\" >= 0");
             table.HasCheckConstraint("CK_RETAILER_RequestedCreditTermDays", "\"RequestedCreditTermDays\" IS NULL OR \"RequestedCreditTermDays\" IN (0, 7, 14, 30)");
             table.HasCheckConstraint("CK_RETAILER_PurchaseFrequencyPerMonth", "\"PurchaseFrequencyPerMonth\" > 0");
-            table.HasCheckConstraint("CK_RETAILER_StoreSizeCategory", "\"StoreSizeCategory\" IN ('S', 'M', 'L')");
         });
         builder.HasOne<Region>()
             .WithMany()

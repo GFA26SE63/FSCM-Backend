@@ -281,7 +281,10 @@ public sealed class PhysicalSchemaModelTests
         var retailer = context.Model.FindEntityType(typeof(Retailer))!;
 
         Assert.False(retailer.FindProperty(nameof(Retailer.RetailerType))!.IsNullable);
-        Assert.False(retailer.FindProperty(nameof(Retailer.StoreSizeCategory))!.IsNullable);
+        Assert.NotNull(retailer.FindProperty(nameof(Retailer.StoreSizeSquareMeters)));
+        Assert.Null(retailer.FindProperty("StoreSizeCategory"));
+        Assert.Null(retailer.FindProperty("PotentialStatus"));
+        Assert.Null(retailer.FindProperty("PotentialScore"));
         Assert.False(retailer.FindProperty(nameof(Retailer.PurchaseFrequencyPerMonth))!.IsNullable);
         Assert.False(retailer.FindProperty(nameof(Retailer.CreditTermDays))!.IsNullable);
         Assert.True(retailer.FindProperty(nameof(Retailer.RequestedCreditTermDays))!.IsNullable);

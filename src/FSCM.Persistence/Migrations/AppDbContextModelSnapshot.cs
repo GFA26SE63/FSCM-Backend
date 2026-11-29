@@ -3818,14 +3818,6 @@ namespace FSCM.Persistence.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
-                    b.Property<decimal?>("PotentialScore")
-                        .HasPrecision(5, 2)
-                        .HasColumnType("numeric(5,2)");
-
-                    b.Property<string>("PotentialStatus")
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)");
-
                     b.Property<int>("PurchaseFrequencyPerMonth")
                         .HasColumnType("integer");
 
@@ -3857,11 +3849,6 @@ namespace FSCM.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
-
-                    b.Property<string>("StoreSizeCategory")
-                        .IsRequired()
-                        .HasMaxLength(1)
-                        .HasColumnType("character varying(1)");
 
                     b.Property<decimal?>("StoreSizeSquareMeters")
                         .HasPrecision(12, 2)
@@ -3901,8 +3888,6 @@ namespace FSCM.Persistence.Migrations
                             t.HasCheckConstraint("CK_RETAILER_PurchaseFrequencyPerMonth", "\"PurchaseFrequencyPerMonth\" > 0");
 
                             t.HasCheckConstraint("CK_RETAILER_RequestedCreditTermDays", "\"RequestedCreditTermDays\" IS NULL OR \"RequestedCreditTermDays\" IN (0, 7, 14, 30)");
-
-                            t.HasCheckConstraint("CK_RETAILER_StoreSizeCategory", "\"StoreSizeCategory\" IN ('S', 'M', 'L')");
                         });
                 });
 

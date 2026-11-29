@@ -5,8 +5,8 @@ public sealed record RetailerDetails(
     string? ContactName, string? Phone, string? Email, string? Address,
     decimal? Latitude, decimal? Longitude, string? ProviderPlaceId, int LocationVersion, string Status,
     string RetailerType, decimal ForecastRevenue, decimal StoreSizeSquareMeters,
-    string StoreSizeCategory, decimal PurchasingCapacity, int PurchaseFrequencyPerMonth,
-    int CreditTermDays, decimal CreditLimit, int? RequestedCreditTermDays, string PotentialClass, string? AssessmentNote, Guid DeclaredByUserId,
+    decimal PurchasingCapacity, int PurchaseFrequencyPerMonth,
+    int CreditTermDays, decimal CreditLimit, int? RequestedCreditTermDays, string? AssessmentNote, Guid DeclaredByUserId,
     Guid? UserAccountId,
     Guid? ReviewedByUserId, DateTimeOffset? ReviewedAt, string? ReviewReason,
     DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
@@ -19,8 +19,8 @@ public sealed record RetailerGeneralInformation(
     string Name, string? ContactName, string? Phone, string? Email, string? Address,
     decimal? Latitude, decimal? Longitude, string? ProviderPlaceId, int LocationVersion,
     string RetailerType, decimal ForecastRevenue, decimal StoreSizeSquareMeters,
-    string StoreSizeCategory, decimal PurchasingCapacity, int PurchaseFrequencyPerMonth,
-    int? RequestedCreditTermDays, string PotentialClass, string? AssessmentNote);
+    decimal PurchasingCapacity, int PurchaseFrequencyPerMonth,
+    int? RequestedCreditTermDays, string? AssessmentNote);
 
 public sealed record RetailerMlorData(
     Guid? ProductCategoryId,

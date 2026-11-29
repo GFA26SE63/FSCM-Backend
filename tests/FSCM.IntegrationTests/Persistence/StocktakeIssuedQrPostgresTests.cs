@@ -44,7 +44,7 @@ public sealed class StocktakeIssuedQrPostgresTests
             var group = new SalesGroup { Id = Guid.NewGuid(), RegionId = region.Id, Code = "SG", Name = "Sales",
                 IsActive = true, CreatedAt = now, UpdatedAt = now };
             var retailer = new Retailer { Id = Guid.NewGuid(), RegionId = region.Id, Code = "RT", Name = "Retailer",
-                Status = "Active", RetailerType = "Grocery", StoreSizeCategory = "S", PurchaseFrequencyPerMonth = 1,
+                Status = "Active", RetailerType = "Grocery", PurchaseFrequencyPerMonth = 1,
                 DeclaredByUserId = Admin, CreatedAt = now, UpdatedAt = now };
             db.AddRange(region, category, product, adminRole, keeperRole, group, retailer,
                 new UserAccount { Id = Admin, Email = "admin@test.local", FullName = "Admin", Role = "Admin",

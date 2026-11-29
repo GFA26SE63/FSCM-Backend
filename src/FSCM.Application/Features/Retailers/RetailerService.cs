@@ -582,13 +582,9 @@ public sealed class RetailerService(
         retailer.RetailerType = input.RetailerType;
         retailer.ForecastRevenue = input.ForecastRevenue;
         retailer.StoreSizeSquareMeters = input.StoreSizeSquareMeters;
-        retailer.StoreSizeCategory = input.StoreSizeSquareMeters < 30 ? "S" : input.StoreSizeSquareMeters <= 60 ? "M" : "L";
         retailer.PurchasingCapacity = input.PurchasingCapacity;
         retailer.PurchaseFrequencyPerMonth = input.PurchaseFrequencyPerMonth;
         retailer.RequestedCreditTermDays = input.RequestedCreditTermDays;
-        retailer.PotentialStatus = input.ForecastRevenue >= 60_000_000 || input.PurchasingCapacity >= 120 ? "A"
-            : input.ForecastRevenue >= 30_000_000 || input.PurchasingCapacity >= 60 ? "B" : "C";
-        retailer.PotentialScore = null;
         retailer.AssessmentNote = input.AssessmentNote;
         retailer.AssessedByUserId = assessorId;
         retailer.AssessedAt = now;
@@ -619,19 +615,19 @@ public sealed class RetailerService(
         var generalInformation = new RetailerGeneralInformation(item.Name, view.ContactName, view.Phone,
             view.Email, item.Address, view.Location?.Latitude, view.Location?.Longitude,
             view.Location?.ProviderPlaceId, view.Location?.Version ?? 0, item.RetailerType,
-            item.ForecastRevenue ?? 0, item.StoreSizeSquareMeters ?? 0, item.StoreSizeCategory,
+            item.ForecastRevenue ?? 0, item.StoreSizeSquareMeters ?? 0,
             item.PurchasingCapacity ?? 0, item.PurchaseFrequencyPerMonth, item.RequestedCreditTermDays,
-            item.PotentialStatus ?? "C", item.AssessmentNote);
+            item.AssessmentNote);
         var declarations = mlors.Select(ToMlorResult).OrderBy(value => value.Scope)
             .ThenBy(value => value.CategoryCode ?? value.ProductSku, StringComparer.Ordinal).ToArray();
         return new(item.Id, item.RegionId, view.SalesGroupId, view.SalesGroupCode, item.Code, item.Name,
             view.ContactName, view.Phone, view.Email, item.Address,
             view.Location?.Latitude, view.Location?.Longitude, view.Location?.ProviderPlaceId,
             view.Location?.Version ?? 0, item.Status, item.RetailerType,
-            item.ForecastRevenue ?? 0, item.StoreSizeSquareMeters ?? 0, item.StoreSizeCategory,
+            item.ForecastRevenue ?? 0, item.StoreSizeSquareMeters ?? 0,
             item.PurchasingCapacity ?? 0, item.PurchaseFrequencyPerMonth, item.CreditTermDays, item.CreditLimit,
             item.RequestedCreditTermDays,
-            item.PotentialStatus ?? "C", item.AssessmentNote, item.DeclaredByUserId,
+            item.AssessmentNote, item.DeclaredByUserId,
             item.UserAccountId,
             item.ReviewedByUserId, item.ReviewedAt, item.ReviewReason, item.CreatedAt, item.UpdatedAt,
             storefrontImageUrl, generalInformation, declarations, declarations.Length > 0);
@@ -647,7 +643,9 @@ public sealed class RetailerService(
     {
         var retailer = await store.FindForUpdateAsync(retailerId, cancellationToken)
             ?? throw RetailerOperationException.NotFound("Retailer was not found.");
-        // A Retailer may only change their own storefront image; staff roles may change any.
+        // Sales may upload only for a declaration they own; Retailers only for their own account.
+        if (actorRole == SystemRoles.Sales && retailer.DeclaredByUserId != actorUserId)
+            throw RetailerOperationException.Forbidden("You can only update images for your own declarations.");
         if (actorRole == SystemRoles.Retailer && retailer.UserAccountId != actorUserId)
             throw RetailerOperationException.Forbidden("You can only update your own storefront image.");
 
@@ -825,7 +823,6 @@ public sealed class RetailerService(
         retailer.PurchasingCapacity,
         retailer.PurchaseFrequencyPerMonth,
         retailer.RequestedCreditTermDays,
-        retailer.PotentialStatus,
         retailer.AssessmentNote,
         retailer.Status
     });
