@@ -12,6 +12,17 @@ public sealed class DomainEntityObjectType<TEntity> : ObjectType<TEntity>
     {
         descriptor.Name($"{typeof(TEntity).Name}Entity");
         descriptor.Description($"Service-backed read-only entity view for {typeof(TEntity).Name}.");
+        if (typeof(TEntity) == typeof(Product))
+        {
+            // The key must survive EF projection even when clients select only the signed URL.
+            descriptor.Field(typeof(TEntity).GetProperty(nameof(Product.ImageBlobKey))!).IsProjected();
+            descriptor.Field("imageUrl").Type<StringType>().Resolve(context =>
+            {
+                var key = ((Product)(object)context.Parent<TEntity>()).ImageBlobKey;
+                return string.IsNullOrWhiteSpace(key) ? null
+                    : context.Service<ImageUploadService>().GetReadUrl(ImageCategory.ProductImage, key);
+            });
+        }
         if (typeof(TEntity) == typeof(LoyaltyReward))
         {
             // Signing a stored reference is local work, not another detail/database request per reward.

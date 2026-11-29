@@ -230,7 +230,6 @@ public sealed partial class TerritoryService(ITerritoryStore store, TimeProvider
         await store.SaveChangesAsync(cancellationToken);
         return new RetailerTerritoryAssignmentResult(created.Id, retailer.Id, retailer.Code, retailer.Name,
             retailer.Address, null, null, retailer.RetailerType, retailer.StoreSizeSquareMeters,
-            retailer.StoreSizeCategory, retailer.PotentialStatus, retailer.PotentialScore,
             destination.Id, destination.Code, created.AssignedAt, null, true);
     }
 
@@ -319,8 +318,7 @@ public sealed partial class TerritoryService(ITerritoryStore store, TimeProvider
         view.Contact?.FullName ?? view.DeclarationContact?.ContactName,
         view.Contact?.Phone ?? view.DeclarationContact?.Phone,
         view.Retailer.RetailerType,
-        view.Retailer.StoreSizeSquareMeters, view.Retailer.StoreSizeCategory,
-        view.Retailer.PotentialStatus, view.Retailer.PotentialScore,
+        view.Retailer.StoreSizeSquareMeters,
         view.Assignment.SalesGroupId, view.GroupCode, view.Assignment.AssignedAt,
         view.Assignment.UnassignedAt, view.Assignment.IsActive);
 

@@ -14,15 +14,12 @@ public sealed class Retailer
     public string RetailerType { get; set; } = string.Empty;
     public decimal? ForecastRevenue { get; set; }
     public decimal? StoreSizeSquareMeters { get; set; }
-    public string StoreSizeCategory { get; set; } = string.Empty;
     public decimal? PurchasingCapacity { get; set; }
     public int PurchaseFrequencyPerMonth { get; set; }
     public int CreditTermDays { get; set; }
     /// <summary>Maximum outstanding receivable approved by Admin or Operator.</summary>
     public decimal CreditLimit { get; set; }
     public int? RequestedCreditTermDays { get; set; }
-    public string? PotentialStatus { get; set; }
-    public decimal? PotentialScore { get; set; }
     public string? AssessmentNote { get; set; }
 
     /// <summary>Azure Blob key for the storefront photo (nullable). Only the key is stored, not bytes.</summary>

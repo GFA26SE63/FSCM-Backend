@@ -54,6 +54,7 @@ public static class ScreenOperationDependencies
         "RetailerReceivables" => ["mobile-rt-payments"],
         "Complaints" => role == SystemRoles.Retailer ? ["mobile-rt-complaints"] : ["complaints"],
         "Refunds" => ["refunds"],
+        "Retailers" when action == "SetStorefrontImage" && role == SystemRoles.Sales => ["mobile-sales-declare", "mobile-sales-declarations"],
         "Retailers" when action is "Declare" or "UpdateDeclaration" or "SubmitForReview" =>
             role == SystemRoles.Sales ? ["mobile-sales-declare"] : ["retailers"],
         "Retailers" => role == SystemRoles.Sales
