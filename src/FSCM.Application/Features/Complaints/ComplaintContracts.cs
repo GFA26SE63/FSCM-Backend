@@ -1,4 +1,5 @@
 using FSCM.Domain.Entities;
+using System.Text.Json.Serialization;
 
 namespace FSCM.Application.Features.Complaints;
 
@@ -6,7 +7,8 @@ public sealed record CreateComplaintData(string OrderCode, string Sku, string La
     decimal ActualQuantity, string? Note, string? EvidenceUrl,
     Guid? ShipmentId = null, Guid? AllocationPlanPriceId = null, Guid? AllocationId = null,
     string? IssueType = null, string RequestType = "Complaint", string SettlementMethod = "DebtOffset",
-    decimal? AffectedQuantity = null, bool RequiresCollection = false, Guid? RequestId = null);
+    decimal? AffectedQuantity = null, bool RequiresCollection = false, Guid? RequestId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? CartonCodes = null);
 public sealed record ResolveComplaintData(string Result, bool Approved = true,
     decimal? ApprovedQuantity = null, string? SettlementMethod = null, int? ExpectedVersion = null,
     bool WaivePhysicalHandling = false, string? WaiverReason = null);
@@ -18,7 +20,11 @@ public sealed record ReturnHandlingDocumentResult(Guid Id, string Code, string K
 public sealed record ComplaintTarget(Guid ShipmentId, string ShipmentCode, Guid AllocationId,
     string Sku, string ProductName, string BatchCode, string LabelCode, decimal ExpectedQuantity,
     decimal ReceivedQuantity = 0, decimal RemainingClaimableQuantity = 0, decimal RemainingReturnableQuantity = 0,
-    DateTimeOffset? ClaimDeadline = null);
+    DateTimeOffset? ClaimDeadline = null)
+{
+    public IReadOnlyCollection<string> CartonCodes { get; init; } = [];
+    public bool AllowsManualQuantity { get; init; }
+}
 
 /// <summary>One evidence image of a complaint. <see cref="Url"/> is a short-lived read SAS URL.</summary>
 public sealed record ComplaintEvidenceResult(
@@ -33,6 +39,8 @@ public sealed record ComplaintResult(Guid Id, string Code, string OrderCode, str
     string ReviewStatus = "", string? EvidenceRequestReason = null)
 {
     public string RequestType { get; init; } = "Complaint";
+    public string? ShipmentCode { get; init; }
+    public IReadOnlyCollection<string> CartonCodes { get; init; } = [];
     public string SettlementMethod { get; init; } = "DebtOffset";
     public string? ApprovedSettlementMethod { get; init; }
     public string? OrderPaymentMethod { get; init; }

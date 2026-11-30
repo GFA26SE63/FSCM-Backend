@@ -14,6 +14,18 @@ namespace FSCM.Persistence.Complaints;
 
 public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
 {
+    // Read the optional carton column by name from the row JSON during rollout.
+    // PostgreSQL then returns an empty array on both legacy rows and pre-migration schemas.
+    private IQueryable<ReceiptDiscrepancyItem> ReadItems() =>
+        db.ReceiptDiscrepancyItemRecords.FromSqlRaw("""
+            SELECT item."Id", item."ReceiptDiscrepancyId", item."BatchId", item."ShipmentId",
+                   item."AllocationPlanPriceId", item."AllocationId", item."IssueType",
+                   item."ExpectedQuantity", item."ActualReceivedQuantity", item."FinalUnitPrice",
+                   item."AdjustmentAmount", item."EvidenceBlobUrl", item."Note",
+                   ARRAY(SELECT jsonb_array_elements_text(NULLIF(to_jsonb(item) -> 'CartonCodes', 'null'::jsonb))) AS "CartonCodes"
+            FROM "RECEIPT_DISCREPANCY_ITEM" AS item
+            """).AsNoTracking();
+
     public async Task<IReadOnlyCollection<ComplaintTarget>> ListTargetsAsync(Guid actor, Guid orderId, DateTimeOffset now, CancellationToken ct)
     {
         var owned = await (from o in db.SalesOrderRecords join r in db.RetailerRecords on o.RetailerId equals r.Id
@@ -29,24 +41,37 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
             join batch in db.BatchRecords on item.BatchId equals batch.Id
             join pick in db.PickingItemRecords on part.PickingListId equals pick.PickingListId
             join allocation in db.AllocationRecords on pick.AllocationId equals allocation.Id
-            join link in db.ReceiptConfirmationQrLabelRecords on receipt.Id equals link.ReceiptConfirmationId
-            join label in db.BatchQrLabelRecords on link.BatchQrLabelId equals label.Id
+            join label in db.BatchQrLabelRecords on item.BatchQrLabelId equals label.Id
             where receipt.SalesOrderId == orderId && receipt.ShipmentId != null
                 && (receipt.Status == ReceiptConfirmationStatuses.Confirmed || receipt.Status == ReceiptConfirmationStatuses.Exception)
-                && allocation.SalesOrderLineId == line.Id && pick.SourceBatchId == item.BatchId && label.BatchId == item.BatchId
-            select new ComplaintTarget(part.Id, part.ShipmentCode, allocation.Id, product.Sku,
+                && allocation.SalesOrderLineId == line.Id && pick.SourceBatchId == item.BatchId
+            select new { ReceiptId = receipt.Id, item.BatchId, Target = new ComplaintTarget(part.Id, part.ShipmentCode, allocation.Id, product.Sku,
                 product.Name, batch.BatchCode, label.QrCode, item.ExpectedQuantity,
-                item.ReceivedQuantity + item.DamagedQuantity, 0, 0, receipt.ConfirmedAt)).ToArrayAsync(ct);
-        rows = rows.Select(t => t with { ClaimDeadline = t.ClaimDeadline!.Value.AddDays(windowDays) })
-            .Where(t => now <= t.ClaimDeadline).ToArray();
-        var allocationIds = rows.Select(x => x.AllocationId).Distinct().ToArray();
-        var prior = await (from d in db.ReceiptDiscrepancyRecords join i in db.ReceiptDiscrepancyItemRecords on d.Id equals i.ReceiptDiscrepancyId
+                item.ReceivedQuantity + item.DamagedQuantity, 0, 0, receipt.ConfirmedAt) }).ToArrayAsync(ct);
+        var current = rows.Where(x => now <= x.Target.ClaimDeadline!.Value.AddDays(windowDays))
+            .DistinctBy(x => (x.Target.ShipmentId, x.Target.AllocationId)).ToArray();
+        if (current.Length == 0) return [];
+        var allocationIds = current.Select(x => x.Target.AllocationId).Distinct().ToArray();
+        var receiptIds = current.Select(x => x.ReceiptId).Distinct().ToArray();
+        var scanned = (await (from link in db.ReceiptConfirmationQrLabelRecords
+            join label in db.BatchQrLabelRecords on link.BatchQrLabelId equals label.Id
+            where receiptIds.Contains(link.ReceiptConfirmationId)
+            select new { link.ReceiptConfirmationId, label.BatchId, label.QrCode, label.Quantity }).ToArrayAsync(ct))
+            .ToLookup(x => (x.ReceiptConfirmationId, x.BatchId));
+        var prior = await (from d in db.ReceiptDiscrepancyRecords join i in ReadItems() on d.Id equals i.ReceiptDiscrepancyId
             where i.AllocationId.HasValue && allocationIds.Contains(i.AllocationId.Value) && d.Status != "Rejected" && d.Status != "Cancelled"
-            select new { i.AllocationId, SettlementMethod = d.ApprovedSettlementMethod ?? d.SettlementMethod, d.RequestType, d.RequiresCollection,
+            select new { i.AllocationId, i.CartonCodes, SettlementMethod = d.ApprovedSettlementMethod ?? d.SettlementMethod, d.RequestType, d.RequiresCollection,
                 Quantity = d.HandledQuantity ?? d.ApprovedQuantity ?? d.RequestedQuantity }).ToArrayAsync(ct);
-        return rows.GroupBy(t => t.AllocationId).Select(g => g.OrderBy(t => t.LabelCode).First()).Select(t => t with {
-            RemainingClaimableQuantity = Math.Max(0, t.ExpectedQuantity - prior.Where(p => p.AllocationId == t.AllocationId && p.SettlementMethod != "None").Sum(p => p.Quantity)),
-            RemainingReturnableQuantity = Math.Max(0, t.ReceivedQuantity - prior.Where(p => p.AllocationId == t.AllocationId && (p.RequestType != "Complaint" || p.RequiresCollection)).Sum(p => p.Quantity))
+        var byAllocation = prior.ToLookup(x => x.AllocationId);
+        return current.Select(row => row.Target with {
+            ClaimDeadline = row.Target.ClaimDeadline!.Value.AddDays(windowDays),
+            CartonCodes = scanned[(row.ReceiptId, row.BatchId)].Where(label => label.Quantity == 1).Select(label => label.QrCode)
+                .Except(byAllocation[row.Target.AllocationId].SelectMany(p => p.CartonCodes ?? []))
+                .Order(StringComparer.Ordinal).ToArray(),
+            AllowsManualQuantity = !scanned[(row.ReceiptId, row.BatchId)].Any(label => label.Quantity == 1)
+                && scanned[(row.ReceiptId, row.BatchId)].Any(label => label.Quantity > 1),
+            RemainingClaimableQuantity = Math.Max(0, row.Target.ExpectedQuantity - byAllocation[row.Target.AllocationId].Where(p => p.SettlementMethod != "None").Sum(p => p.Quantity)),
+            RemainingReturnableQuantity = Math.Max(0, row.Target.ReceivedQuantity - byAllocation[row.Target.AllocationId].Where(p => p.RequestType != "Complaint" || p.RequiresCollection).Sum(p => p.Quantity))
         }).Where(t => t.RemainingClaimableQuantity > 0 || t.RemainingReturnableQuantity > 0).ToArray();
     }
     public async Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken ct)
@@ -131,7 +156,10 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
         var receiptItem = receiptRows[0].Item;
         if (now > receipt.ConfirmedAt.AddDays(await ClaimWindowDaysAsync(ct)))
             throw ComplaintOperationException.Conflict("Đã quá hạn gửi yêu cầu cho phần giao này.");
-        if (!await db.ReceiptConfirmationQrLabelRecords.AnyAsync(l => l.ReceiptConfirmationId == receipt.Id && l.BatchQrLabelId == label.Label.Id, ct))
+        var isMissingBatchReference = data.IssueType == "Shortage" && data.RequestType == "Complaint"
+            && label.Label.Id == receiptItem.BatchQrLabelId
+            && receiptItem.ExpectedQuantity > receiptItem.ReceivedQuantity + receiptItem.DamagedQuantity;
+        if (!isMissingBatchReference && !await db.ReceiptConfirmationQrLabelRecords.AnyAsync(l => l.ReceiptConfirmationId == receipt.Id && l.BatchQrLabelId == label.Label.Id, ct))
             throw ComplaintOperationException.Validation("Tem không thuộc phiếu nhận của phần hàng này.");
         var shipment = await db.ShipmentRecords.SingleOrDefaultAsync(x => x.Id == receipt.ShipmentId && x.SalesOrderId == order.Id, ct)
             ?? throw ComplaintOperationException.Conflict("The receipt shipment part was not found.");
@@ -139,6 +167,8 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
             : data.AffectedQuantity ?? 0;
         if (affected <= 0 || decimal.Truncate(affected) != affected)
             throw ComplaintOperationException.Validation("Số thùng yêu cầu phải là số nguyên lớn hơn 0.");
+        if (isMissingBatchReference && affected > receiptItem.ExpectedQuantity - receiptItem.ReceivedQuantity - receiptItem.DamagedQuantity)
+            throw ComplaintOperationException.Validation("Số thùng thiếu vượt số đã ghi nhận trên phiếu nhận.");
         var actual = receiptItem.ExpectedQuantity - affected;
         if (actual < 0 || data.ActualQuantity > receiptItem.ExpectedQuantity)
             throw ComplaintOperationException.Validation("Actual quantity cannot exceed the received expectation.");
@@ -171,8 +201,25 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
         var previous = await (from d in db.ReceiptDiscrepancyRecords
             join i in db.ReceiptDiscrepancyItemRecords on d.Id equals i.ReceiptDiscrepancyId
             where i.AllocationId == priceRow.Id && d.Status != "Rejected" && d.Status != "Cancelled"
-            select new { d.Status, d.RequestType, d.RequiresCollection, SettlementMethod = d.ApprovedSettlementMethod ?? d.SettlementMethod, i.AdjustmentAmount,
+            select new { d.Status, d.RequestType, d.RequiresCollection, SettlementMethod = d.ApprovedSettlementMethod ?? d.SettlementMethod, i.AdjustmentAmount, i.CartonCodes,
                 Quantity = d.HandledQuantity ?? d.ApprovedQuantity ?? d.RequestedQuantity }).ToArrayAsync(ct);
+        if (data.CartonCodes is { } codes)
+        {
+            if (issueType == "Shortage" || data.ShipmentId is null || requestedAllocationId is null ||
+                codes.Length == 0 || codes.Length != affected || !codes.Contains(data.LabelCode, StringComparer.Ordinal) ||
+                codes.Any(string.IsNullOrWhiteSpace) || codes.Distinct(StringComparer.Ordinal).Count() != codes.Length)
+                throw ComplaintOperationException.Validation("Danh sách QR phải có một mã cho mỗi thùng thuộc chuyến giao.");
+            var linkedCount = await (from link in db.ReceiptConfirmationQrLabelRecords
+                join carton in db.BatchQrLabelRecords on link.BatchQrLabelId equals carton.Id
+                where link.ReceiptConfirmationId == receipt.Id && carton.BatchId == receiptItem.BatchId
+                    && carton.Quantity == 1 && codes.Contains(carton.QrCode)
+                select carton.QrCode).Distinct().CountAsync(ct);
+            if (linkedCount != codes.Length)
+                throw ComplaintOperationException.Validation("Có QR thùng không thuộc phần hàng đã nhận của chuyến giao.");
+            var alreadyClaimed = previous.SelectMany(p => p.CartonCodes ?? []).ToHashSet(StringComparer.Ordinal);
+            if (codes.Any(alreadyClaimed.Contains))
+                throw ComplaintOperationException.Conflict("Có thùng đã được gửi trong một yêu cầu khác.");
+        }
         if (data.RequestType == "Complaint" && !data.RequestId.HasValue && previous.Any())
             throw ComplaintOperationException.Conflict("Phần hàng này đã có yêu cầu. Vui lòng kiểm tra trước khi gửi lại.");
         var needsCollection = data.RequiresCollection || data.RequestType == "DamagedCollection";
@@ -191,6 +238,7 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
         db.ReceiptDiscrepancyRecords.Add(discrepancy);
         db.ReceiptDiscrepancyItemRecords.Add(new ReceiptDiscrepancyItem { Id = Guid.NewGuid(), ReceiptDiscrepancyId = discrepancy.Id,
             BatchId = label.Batch.Id, ShipmentId = shipmentId, AllocationId = priceRow.Id,
+            CartonCodes = data.CartonCodes,
             IssueType = issueType,
             ExpectedQuantity = receiptItem.ExpectedQuantity, ActualReceivedQuantity = actual,
             FinalUnitPrice = priceRow.FinalNetUnitPrice, AdjustmentAmount = adjustment,
@@ -204,7 +252,7 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
         var q = from d in db.ReceiptDiscrepancyRecords.AsNoTracking()
                 join o in db.SalesOrderRecords.AsNoTracking() on d.SalesOrderId equals o.Id
                 join r in db.RetailerRecords.AsNoTracking() on o.RetailerId equals r.Id
-                join i in db.ReceiptDiscrepancyItemRecords.AsNoTracking() on d.Id equals i.ReceiptDiscrepancyId
+                join i in ReadItems() on d.Id equals i.ReceiptDiscrepancyId
                 join b in db.BatchRecords.AsNoTracking() on i.BatchId equals b.Id into batches
                 from b in batches.DefaultIfEmpty()
                 join p in db.ProductRecords.AsNoTracking() on b.ProductId equals p.Id into products
@@ -212,7 +260,9 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
                 join l in db.BatchQrLabelRecords.AsNoTracking() on b.Id equals l.BatchId into labels
                 from l in labels.Where(l => db.ReceiptConfirmationQrLabelRecords.Any(link => link.ReceiptConfirmationId == d.ReceiptConfirmationId && link.BatchQrLabelId == l.Id))
                     .OrderByDescending(x => x.UpdatedAt).Take(1).DefaultIfEmpty()
-                select new { d, o, r, i, p, l };
+                join s in db.ShipmentRecords.AsNoTracking() on i.ShipmentId equals (Guid?)s.Id into shipments
+                from s in shipments.DefaultIfEmpty()
+                select new { d, o, r, i, p, l, ShipmentCode = s == null ? null : s.ShipmentCode };
         if (role == SystemRoles.Retailer)
         {
             var retailerId = await db.RetailerRecords.Where(x => x.UserAccountId == actor).Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct)
@@ -226,9 +276,11 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
             .Where(a => a.EntityName == nameof(ReceiptDiscrepancy) && a.Action == "ComplaintEvidenceRequested" && ids.Contains(a.EntityId))
             .OrderByDescending(a => a.CreatedAt).ToArrayAsync(ct))
             .GroupBy(a => a.EntityId).ToDictionary(g => g.Key, g => g.First().Reason);
-        return rows.Select(x => ToResult(x.d, x.o.OrderCode, x.r.Code, x.r.Name, x.p?.Sku ?? "", x.p?.Name ?? "", x.i, x.l?.QrCode, x.i.EvidenceBlobUrl,
+        return rows.Select(x => ToResult(x.d, x.o.OrderCode, x.r.Code, x.r.Name, x.p?.Sku ?? "", x.p?.Name ?? "", x.i, x.i.CartonCodes?.FirstOrDefault() ?? x.l?.QrCode, x.i.EvidenceBlobUrl,
             x.d.Status == "UnderReview" ? requests.GetValueOrDefault(x.d.Id) : null) with {
                 OrderPaymentMethod = x.o.PaymentMethod,
+                ShipmentCode = x.ShipmentCode,
+                CartonCodes = x.i.CartonCodes ?? [],
                 Documents = documents.Where(d => d.ReceiptDiscrepancyId == x.d.Id).Select(DocumentResult).ToArray()
             }).ToArray();
     }

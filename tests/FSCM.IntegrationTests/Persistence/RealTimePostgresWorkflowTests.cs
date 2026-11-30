@@ -14,6 +14,7 @@ using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Infrastructure;
 using FSCM.Persistence;
+using FSCM.Persistence.Complaints;
 using FSCM.Persistence.DbContexts;
 using FSCM.IntegrationTests.Fixtures;
 using Microsoft.EntityFrameworkCore;
@@ -224,17 +225,31 @@ public sealed class RealTimePostgresWorkflowTests
                 var picking = await Call<CurrentPickingService, CurrentPickingResult>(s => s.GetAsync(list.PickingCode, keeper, SystemRoles.WarehouseKeeper, default));
                 foreach (var item in picking.Items.Where(i => i.RemainingQuantity > 0))
                 {
-                    var labelQuantity = item.RemainingQuantity;
+                    var remaining = item.RemainingQuantity;
+                    if (orderId == main.Id && remaining >= 3)
+                    {
+                        for (var carton = 0; carton < 3; carton++)
+                        {
+                            var single = await Call<QrLabelService, QrLabelResult>(s => s.GenerateAsync(
+                                new(item.BatchId, 1, null), Guid.NewGuid().ToString(), keeper, SystemRoles.WarehouseKeeper, default));
+                            picking = await Call<CurrentPickingService, CurrentPickingResult>(s => s.ScanAsync(
+                                list.PickingCode, new(single.QrCode, 1, picking.Version, single.Version,
+                                    [new(item.AllocationId, 1)]), Guid.NewGuid().ToString(), keeper, SystemRoles.WarehouseKeeper, default));
+                            remaining--;
+                        }
+                    }
+                    if (remaining == 0) continue;
+                    var labelQuantity = remaining;
                     if (orderId == late.Id)
                         labelQuantity = (await Call<QrLabelService, QrGenerationCapacityResult>(s =>
                             s.GetGenerationCapacityAsync(item.BatchId, keeper, SystemRoles.WarehouseKeeper, default))).UnlabelledQuantity;
                     var label = await Call<QrLabelService, QrLabelResult>(s => s.GenerateAsync(new(item.BatchId, labelQuantity, null), Guid.NewGuid().ToString(), keeper, SystemRoles.WarehouseKeeper, default));
                     var scanKey = Guid.NewGuid().ToString();
-                    var scanRequest = new ScanPickingLabelData(label.QrCode, item.RemainingQuantity, picking.Version, label.Version,
-                        [new RunPickingSplitQuantityData(item.AllocationId, item.RemainingQuantity)]);
+                    var scanRequest = new ScanPickingLabelData(label.QrCode, remaining, picking.Version, label.Version,
+                        [new RunPickingSplitQuantityData(item.AllocationId, remaining)]);
                     picking = await Call<CurrentPickingService, CurrentPickingResult>(s => s.ScanAsync(list.PickingCode, scanRequest, scanKey, keeper, SystemRoles.WarehouseKeeper, default));
                     var scan = Assert.Single(picking.Scans, s => s.OperationKey == scanKey);
-                    if (labelQuantity > item.RemainingQuantity)
+                    if (labelQuantity > remaining)
                     {
                         Assert.Equal(label.QrCode, scan.SourceQrCode);
                         Assert.NotEqual(label.QrCode, scan.QrCode);
@@ -380,10 +395,15 @@ public sealed class RealTimePostgresWorkflowTests
         Assert.Equal(2, targets.Count);
         Assert.All(targets, t => Assert.NotNull(t.ClaimDeadline));
         var returnTarget = targets.Single(t => t.AllocationId == earlyAllocation);
+        var requestedCartons = returnTarget.CartonCodes.Take(2).ToArray();
+        Assert.Equal(2, requestedCartons.Length);
         var beforeReturn = await Call<PaymentService, PaymentResult>(s => s.GetByOrderAsync(main.Id, op, SystemRoles.Operator, default));
-        var returnRequest = new CreateComplaintData(main.OrderCode, returnTarget.Sku, returnTarget.LabelCode, 0,
+        var returnRequest = new CreateComplaintData(main.OrderCode, returnTarget.Sku, requestedCartons[0], 0,
             "Return received goods", null, returnTarget.ShipmentId, AllocationId: returnTarget.AllocationId,
-            RequestType: "Return", SettlementMethod: "DebtOffset", AffectedQuantity: 2, RequiresCollection: true, RequestId: Guid.NewGuid());
+            RequestType: "Return", SettlementMethod: "DebtOffset", AffectedQuantity: 2, RequiresCollection: true,
+            RequestId: Guid.NewGuid(), CartonCodes: requestedCartons);
+        await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s =>
+            s.CreateAsync(retailerUser, returnRequest with { CartonCodes = [requestedCartons[0], "NOT-IN-RECEIPT"] }, default)));
         // Credit compensation only reduces debt, and collect-only requests are no longer accepted.
         await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s =>
             s.CreateAsync(retailerUser, returnRequest with { RequestId = Guid.NewGuid(), SettlementMethod = "CashRefund" }, default)));
@@ -392,6 +412,37 @@ public sealed class RealTimePostgresWorkflowTests
         var createdReturn = await Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser, returnRequest, default));
         var replayReturn = await Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser, returnRequest, default));
         Assert.Equal(createdReturn.Id, replayReturn.Id);
+        var persistedReturn = await Call<ComplaintService, ComplaintResult>(s =>
+            s.GetAsync(createdReturn.Id, retailerUser, SystemRoles.Retailer, default));
+        Assert.Equal(returnTarget.ShipmentCode, persistedReturn.ShipmentCode);
+        Assert.Equal(requestedCartons, persistedReturn.CartonCodes);
+        var mixedComplaints = await Call<ComplaintService, IReadOnlyCollection<ComplaintResult>>(s =>
+            s.ListAsync(retailerUser, SystemRoles.Retailer, default));
+        Assert.Empty(Assert.Single(mixedComplaints, c => c.Id == earlyReturn.Id).CartonCodes);
+        Assert.Equal(requestedCartons, Assert.Single(mixedComplaints, c => c.Id == createdReturn.Id).CartonCodes);
+
+        // Reproduce a backend rollout where the database has yet to run the optional QR migration.
+        await Db(async db => await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "RECEIPT_DISCREPANCY_ITEM" SET "ShipmentId" = NULL
+                WHERE "ReceiptDiscrepancyId" = {earlyReturn.Id}
+                """);
+            await db.Database.ExecuteSqlRawAsync("""
+                ALTER TABLE "RECEIPT_DISCREPANCY_ITEM" DROP COLUMN "CartonCodes"
+                """);
+            var store = new ComplaintStore(db);
+            var readable = await store.ListAsync(retailerUser, SystemRoles.Retailer, default);
+            var legacy = Assert.Single(readable, c => c.Id == earlyReturn.Id);
+            Assert.Equal(returnTarget.Sku, legacy.Sku);
+            Assert.Null(legacy.ShipmentCode);
+            Assert.Empty(legacy.CartonCodes);
+            Assert.NotEmpty(await store.ListTargetsAsync(retailerUser, main.Id, DateTimeOffset.UtcNow, default));
+            await tx.RollbackAsync();
+        }));
+        await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s =>
+            s.CreateAsync(retailerUser, returnRequest with { RequestId = Guid.NewGuid() }, default)));
         await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s =>
             s.CreateAsync(retailerUser, returnRequest with { Note = "changed request" }, default)));
         var returnView = await Call<ComplaintService, ComplaintResult>(s => s.GetAsync(createdReturn.Id, retailerUser, SystemRoles.Retailer, default));
@@ -418,8 +469,10 @@ public sealed class RealTimePostgresWorkflowTests
         Assert.Equal(returned.DebtOffsetAmount, completedReturns[1].DebtOffsetAmount);
         Assert.Equal(0, returned.RefundAmount);
         await Db(async db => Assert.Empty(await db.ManualRefundRecords.Where(r => r.ReceiptDiscrepancyId == createdReturn.Id).ToArrayAsync()));
+        var collectionCarton = returnTarget.CartonCodes.Except(requestedCartons).First();
         var collection = await Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser,
-            returnRequest with { RequestId = Guid.NewGuid(), RequestType = "DamagedCollection", AffectedQuantity = 1 }, default));
+            returnRequest with { RequestId = Guid.NewGuid(), RequestType = "DamagedCollection", AffectedQuantity = 1,
+                LabelCode = collectionCarton, CartonCodes = [collectionCarton] }, default));
         var collectionView = await Call<ComplaintService, ComplaintResult>(s => s.GetAsync(collection.Id,retailerUser,SystemRoles.Retailer,default));
         var collectionApproval = await Call<ComplaintService, ComplaintResult>(s => s.ResolveAsync(collection.Id, op, new("Collect damaged",true,1,"DebtOffset",collectionView.Version),default));
         Assert.Contains(collectionApproval.Documents, d => d.Kind == "CollectionOrder");
@@ -459,7 +512,7 @@ public sealed class RealTimePostgresWorkflowTests
         await SetClaimWindowDays(0);
         Assert.Empty(await Call<ComplaintService, IReadOnlyCollection<ComplaintTarget>>(s => s.ListTargetsAsync(retailerUser, main.Id, default)));
         await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s =>
-            s.CreateAsync(retailerUser, returnRequest with { RequestId = Guid.NewGuid(), AffectedQuantity = 1 }, default)));
+            s.CreateAsync(retailerUser, returnRequest with { RequestId = Guid.NewGuid(), AffectedQuantity = 1, CartonCodes = null }, default)));
         await Db(async db =>
         {
             db.LoyaltyProgramRecords.Add(new LoyaltyProgram { Id = Guid.NewGuid(), Code = "LP-E2E", Name = "E2E earning snapshot",
@@ -474,7 +527,7 @@ public sealed class RealTimePostgresWorkflowTests
         // Any collected money on a credit order closes it to new requests, even inside the window.
         Assert.Empty(await Call<ComplaintService, IReadOnlyCollection<ComplaintTarget>>(s => s.ListTargetsAsync(retailerUser, main.Id, default)));
         await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s =>
-            s.CreateAsync(retailerUser, returnRequest with { RequestId = Guid.NewGuid(), AffectedQuantity = 1 }, default)));
+            s.CreateAsync(retailerUser, returnRequest with { RequestId = Guid.NewGuid(), AffectedQuantity = 1, CartonCodes = null }, default)));
         await SetClaimWindowDays(0);
         await Db(async db => { var program = await db.LoyaltyProgramRecords.SingleAsync(p => p.Code == "LP-E2E");
             program.SpendAmountPerPoint = 1; program.IsActive = false; program.EndAt = DateTimeOffset.UtcNow.AddMinutes(-1);
