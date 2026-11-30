@@ -26,6 +26,11 @@ namespace FSCM.API.GraphQL;
 
 public sealed partial class SystemQuery
 {
+    [Authorize]
+    public Task<int[]> RetailerCreditTermDays(
+        [Service] FSCM.Application.Features.Retailers.RetailerService service, CancellationToken ct) =>
+        service.CreditTermDaysAsync(ct);
+
     [Authorize(Policy = "operation:Payments.List")]
     public async Task<ReceivablesPortalPage> ReceivablesPage(
         int page, int pageSize, string? status, string? search, bool oldestFirst,

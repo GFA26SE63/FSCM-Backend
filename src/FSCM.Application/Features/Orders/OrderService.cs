@@ -687,7 +687,7 @@ public sealed class OrderService(
 
     private static void ValidatePayment(string? paymentMethod, int retailerCreditTermDays)
     {
-        if (paymentMethod == OrderPaymentMethods.Credit && retailerCreditTermDays is not (7 or 14 or 30))
+        if (paymentMethod == OrderPaymentMethods.Credit && retailerCreditTermDays <= 0)
         {
             throw OrderOperationException.Conflict("Retailer is not eligible for an approved credit term.");
         }

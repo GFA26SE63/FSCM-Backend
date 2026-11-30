@@ -16,6 +16,13 @@ public sealed class RetailerService(
 {
     private static readonly HashSet<int> AllowedCreditTerms = [0, 7, 14, 30];
 
+    public async Task<int[]> CreditTermDaysAsync(CancellationToken cancellationToken)
+    {
+        var configuration = await store.FindCurrentConfigurationAsync(BusinessConfigurationKeys.RetailerCreditTermDays, cancellationToken);
+        return configuration is null ? AllowedCreditTerms.Order().ToArray()
+            : JsonSerializer.Deserialize<int[]>(configuration.ConfigValue)!.Order().ToArray();
+    }
+
     public async Task<IReadOnlyCollection<RetailerDetails>> ListAsync(
         Guid actorUserId, string actorRole, string? status, CancellationToken cancellationToken)
     {
@@ -298,8 +305,8 @@ public sealed class RetailerService(
         reason = Clean(reason, 2000, "Review reason");
         if (string.IsNullOrWhiteSpace(reason))
             throw RetailerOperationException.Validation("A review reason is required for approval or rejection.");
-        if (approve && (!creditTermDays.HasValue || !AllowedCreditTerms.Contains(creditTermDays.Value)))
-            throw RetailerOperationException.Validation("Admin must select a payment term of 0, 7, 14, or 30 days when approving.");
+        if (approve && (!creditTermDays.HasValue || !(await CreditTermDaysAsync(cancellationToken)).Contains(creditTermDays.Value)))
+            throw RetailerOperationException.Validation("Admin must select a configured credit term when approving.");
         if (approve && (!creditLimit.HasValue || creditLimit.Value < 0))
             throw RetailerOperationException.Validation("Admin must set a non-negative credit limit when approving.");
 
@@ -375,8 +382,8 @@ public sealed class RetailerService(
         Guid retailerId, Guid actorUserId, int creditTermDays, decimal creditLimit,
         string? reason, CancellationToken cancellationToken)
     {
-        if (!AllowedCreditTerms.Contains(creditTermDays))
-            throw RetailerOperationException.Validation("Credit term must be 0, 7, 14, or 30 days.");
+        if (!(await CreditTermDaysAsync(cancellationToken)).Contains(creditTermDays))
+            throw RetailerOperationException.Validation("Select a configured credit term.");
         if (creditLimit < 0)
             throw RetailerOperationException.Validation("Credit limit cannot be negative.");
         var retailer = await store.FindForUpdateAsync(retailerId, cancellationToken)
@@ -458,7 +465,7 @@ public sealed class RetailerService(
             reasons.Add("Only an active Sales user can create a Retailer order.");
         if (retailer.Retailer.Status != RetailerStatuses.Active)
             reasons.Add("Retailer must be approved and active before ordering.");
-        if (!AllowedCreditTerms.Contains(retailer.Retailer.CreditTermDays))
+        if (retailer.Retailer.CreditTermDays < 0)
             reasons.Add("Retailer credit term is invalid.");
 
         var access = reasons.Count == 0
@@ -569,8 +576,8 @@ public sealed class RetailerService(
             throw RetailerOperationException.Validation("Revenue and capacity cannot be negative, and store size must be positive.");
         if (purchaseFrequencyPerMonth <= 0)
             throw RetailerOperationException.Validation("Purchase frequency must be greater than zero.");
-        if (!AllowedCreditTerms.Contains(creditTermDays))
-            throw RetailerOperationException.Validation("Credit term must be 0, 7, 14, or 30 days.");
+        if (creditTermDays is < 0 or > 3650)
+            throw RetailerOperationException.Validation("Credit term must be between 0 and 3650 days.");
         return new(name, contactName, phone, email, address, retailerType, forecastRevenue,
             storeSizeSquareMeters, purchasingCapacity, purchaseFrequencyPerMonth, creditTermDays, assessmentNote);
     }
