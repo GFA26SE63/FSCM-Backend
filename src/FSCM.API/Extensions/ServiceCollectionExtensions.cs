@@ -113,6 +113,7 @@ public static class ServiceCollectionExtensions
             });
         });
         services.AddHttpContextAccessor();
+        services.AddScoped<FSCM.API.Infrastructure.WarehouseDocumentPrintService>();
         var graphQl = services
             .AddGraphQLServer()
             .AddAuthorization()

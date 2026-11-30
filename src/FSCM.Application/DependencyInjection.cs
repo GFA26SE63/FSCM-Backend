@@ -53,6 +53,7 @@ public static class DependencyInjection
         services.AddScoped<ShipmentService>();
         services.AddScoped<ShipmentDispatchReadService>();
         services.AddScoped<ReportService>();
+        services.AddScoped<BusinessReportService>();
         services.AddScoped<FSCM.Application.Features.Dashboard.DashboardService>();
         services.AddScoped<IdentityService>();
         services.AddScoped<FSCM.Application.Features.Roles.RoleService>();

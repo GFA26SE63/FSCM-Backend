@@ -9,18 +9,25 @@ public sealed class VietMapProvider(IHttpClientFactory httpClientFactory, IConfi
     public string Name => "VietMap";
 
     public async Task<GeocodeProviderResult> GeocodeAsync(string address, CancellationToken cancellationToken)
+        => await LookupAddressAsync(address, "autocomplete/v4", cancellationToken)
+            ?? throw MapOperationException.Provider("VietMap address search returned no result.");
+
+    public Task<GeocodeProviderResult?> SearchAddressAsync(string address, CancellationToken ct) =>
+        LookupAddressAsync(address, "search/v4", ct);
+
+    private async Task<GeocodeProviderResult?> LookupAddressAsync(string address, string endpoint, CancellationToken cancellationToken)
     {
         var apiKey = RequireApiKey();
         var client = httpClientFactory.CreateClient("VietMap");
         using var suggestionsResponse = await client.GetAsync(
-            $"https://maps.vietmap.vn/api/autocomplete/v4?apikey={Uri.EscapeDataString(apiKey)}&text={Uri.EscapeDataString(address)}",
+            $"https://maps.vietmap.vn/api/{endpoint}?apikey={Uri.EscapeDataString(apiKey)}&text={Uri.EscapeDataString(address)}",
             cancellationToken);
         await EnsureSuccessAsync(suggestionsResponse, "address search", cancellationToken);
 
         using var suggestionsDocument = await JsonDocument.ParseAsync(
             await suggestionsResponse.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
         if (suggestionsDocument.RootElement.ValueKind != JsonValueKind.Array || suggestionsDocument.RootElement.GetArrayLength() == 0)
-            throw MapOperationException.Provider("VietMap address search returned no result.");
+            return null;
 
         var suggestion = suggestionsDocument.RootElement[0];
         var referenceId = RequireString(suggestion, "ref_id", "address search");
@@ -44,6 +51,26 @@ public sealed class VietMapProvider(IHttpClientFactory httpClientFactory, IConfi
                 : display,
             referenceId,
             "OK");
+    }
+
+    public async Task<string> ReverseAddressAsync(decimal latitude, decimal longitude, CancellationToken ct)
+    {
+        using var client = httpClientFactory.CreateClient("VietMap");
+        var key = Uri.EscapeDataString(RequireApiKey());
+        var uri = FormattableString.Invariant($"https://maps.vietmap.vn/api/reverse/v4?apikey={key}&lat={latitude}&lng={longitude}");
+        using var response = await client.GetAsync(uri, ct);
+        await EnsureSuccessAsync(response, "reverse lookup", ct);
+        using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+        if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElement.GetArrayLength() == 0)
+            return string.Empty;
+
+        var result = document.RootElement[0];
+        foreach (var field in new[] { "display", "address", "name" })
+            if (result.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(value.GetString()))
+                return value.GetString()!.Trim();
+
+        return string.Empty;
     }
 
     public async Task<RouteDistanceProviderResult> ComputeDistanceAsync(
