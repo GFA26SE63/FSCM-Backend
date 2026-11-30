@@ -33,6 +33,28 @@ public sealed class VietMapProviderTests
     }
 
     [Fact]
+    public async Task Portal_lookup_uses_server_search_and_reverse_endpoints()
+    {
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/search/v4" => Json(HttpStatusCode.OK, """[{"ref_id":"place-1"}]"""),
+            "/api/place/v4" => Json(HttpStatusCode.OK, """{"lat":10.75,"lng":106.71}"""),
+            "/api/reverse/v4" => Json(HttpStatusCode.OK, """[{"display":"","address":"Example address"}]"""),
+            _ => throw new InvalidOperationException("Unexpected VietMap endpoint.")
+        });
+        var provider = CreateProvider(handler);
+
+        var result = await provider.SearchAddressAsync("Example address", CancellationToken.None);
+        Assert.NotNull(result);
+        Assert.Equal(10.75m, result.Latitude);
+        Assert.Equal(106.71m, result.Longitude);
+
+        Assert.Equal("Example address", await provider.ReverseAddressAsync(
+            result.Latitude, result.Longitude, CancellationToken.None));
+        Assert.Contains("lat=10.75&lng=106.71", handler.Requests[2].RequestUri!.Query);
+    }
+
+    [Fact]
     public async Task Route_parses_distance_and_millisecond_duration_for_a_car()
     {
         var handler = new StubHandler(request =>

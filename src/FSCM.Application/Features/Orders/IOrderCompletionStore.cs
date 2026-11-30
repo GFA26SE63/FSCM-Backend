@@ -7,7 +7,8 @@ public sealed record OrderCompletionView(
     bool PaymentSettled,
     bool HasOpenComplaint,
     DateTimeOffset? DeliveredAt = null,
-    int CompletionGraceDays = 0);
+    int CompletionGraceDays = 0,
+    bool HasCollectedCreditPayment = false);
 
 public interface IOrderCompletionStore
 {

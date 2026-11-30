@@ -62,8 +62,9 @@ public sealed class EntityQuery(EntityQueryAccess access)
 
     public Task<IReadOnlyCollection<FSCM.Application.Features.Picking.CurrentPickingResult>> DeliveryPickingReads(
         [Service] FSCM.Application.Features.Picking.CurrentPickingService service,
+        Guid? warehouseId = null, string? status = null,
         CancellationToken cancellationToken = default) =>
-        service.ListAsync(access.UserId, access.Role, null, null, cancellationToken);
+        service.ListAsync(access.UserId, access.Role, warehouseId, status, cancellationToken);
 
     public Task<FSCM.Application.Features.Shipments.BusyTransportResult> BusyTransportRead(
         [Service] FSCM.Application.Features.Shipments.ShipmentService service,
@@ -103,10 +104,45 @@ public sealed class EntityQuery(EntityQueryAccess access)
         CancellationToken cancellationToken = default) =>
         service.ListAsync(orderId, status, access.UserId, access.Role, cancellationToken);
 
+    public Task<RefundResult> RefundRead(Guid id, [Service] RefundService service,
+        CancellationToken cancellationToken = default) =>
+        service.GetAsync(id, access.UserId, access.Role, cancellationToken);
+
+    public Task<IReadOnlyCollection<RefundObligationResult>> RefundObligationReads(
+        [Service] RefundService service, CancellationToken cancellationToken = default) =>
+        service.ListObligationsAsync(access.UserId, access.Role, cancellationToken);
+
+    public async Task<FSCM.Application.Features.Reports.BusinessPagedList<RefundResult>> RefundPage(
+        int page, int pageSize, string? search, [Service] RefundService service,
+        CancellationToken cancellationToken = default)
+    {
+        if (page is < 1 or > 1_000_000 || pageSize is < 1 or > 100)
+            throw new GraphQLException("Invalid refunds pagination.");
+
+        var rows = await service.ListAsync(null, null, access.UserId, access.Role, cancellationToken);
+        var term = search?.Trim();
+        var filtered = string.IsNullOrEmpty(term) ? rows : rows.Where(row =>
+            row.OrderCode.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            row.Recipient.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            row.Reason.Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var currentPage = Math.Min(page, Math.Max(1, (int)Math.Ceiling(filtered.Count / (double)pageSize)));
+        return new(filtered.Skip((currentPage - 1) * pageSize).Take(pageSize).ToArray(), filtered.Count, currentPage, pageSize);
+    }
+
     public Task<IReadOnlyCollection<GoodsReceiptResult>> GoodsReceiptReads(
         [Service] InventoryService service, Guid? warehouseId = null,
         CancellationToken cancellationToken = default) =>
         service.ListReceiptsAsync(access.UserId, access.Role, warehouseId, cancellationToken);
+
+    public Task<GoodsReceiptResult> GoodsReceiptRead(
+        Guid id, [Service] InventoryService service, CancellationToken cancellationToken = default) =>
+        service.GetReceiptAsync(id, access.UserId, access.Role, cancellationToken);
+
+    public Task<FSCM.Application.Features.Catalog.CatalogPage<FSCM.Application.Features.Catalog.ProductResult>> ProductReads(
+        [Service] FSCM.Application.Features.Catalog.CatalogService service, string? search = null,
+        Guid? categoryId = null, string? status = null, int page = 1, int pageSize = 20,
+        CancellationToken cancellationToken = default) =>
+        service.ListProductsAsync(new(search, categoryId, status, page, pageSize), cancellationToken);
 
     public Task<PagedUserResult> UserReads(
         [Service] IdentityService service, string? search = null, string? role = null,

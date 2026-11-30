@@ -55,7 +55,9 @@ public sealed class OrderCompletionStore(AppDbContext dbContext) : IOrderComplet
             payment is not null && payment.Status == PaymentStatuses.Paid,
             openComplaint,
             deliveredAt,
-            graceDays);
+            graceDays,
+            HasCollectedCreditPayment: payment is { ConfirmedAmount: > 0 } &&
+                string.Equals(order.PaymentMethod, OrderPaymentMethods.Credit, StringComparison.OrdinalIgnoreCase));
     }
 
     public async Task<IReadOnlyCollection<Guid>> ListDeliveredOrderIdsAsync(CancellationToken cancellationToken) =>

@@ -35,8 +35,8 @@ public static class EntityScreenResources
     public static string For(string field) => field switch
     {
         "ComplaintReads" or "ReceiptDiscrepancies" or "ReceiptDiscrepancyItems" or "ReplacementCases" or "ReturnHandlingDocuments" or "ComplaintEvidences" => "Complaints",
-        "RefundReads" or "ManualRefunds" => "Refunds",
-        "GoodsReceiptReads" or "GoodsReceipts" or "GoodsReceiptLines" => "GoodsReceipts",
+        "RefundReads" or "RefundRead" or "RefundObligationReads" or "RefundPage" or "ManualRefunds" => "Refunds",
+        "GoodsReceiptReads" or "GoodsReceiptRead" or "GoodsReceipts" or "GoodsReceiptLines" => "GoodsReceipts",
         "UserReads" or "UserRead" or "UserScopeBatchReads" or "UserAccounts" or "UserWarehouseAssignments" or "UserRegionAssignments" or "AuditLogs" => "Users",
         "RoleDefinitions" or "RolePermissions" or "RoleReads" or "RoleRead" or "ScreenFeatures" => "Roles",
         "RedemptionReads" or "RewardRedemptions" or "RewardRedemptionTotals" => "LoyaltyRedemptions",
@@ -48,7 +48,7 @@ public static class EntityScreenResources
         "RetailerProfiles" or "RetailerProfile" or "RetailerMlorResolution" or "Retailers" or "RetailerSalesAssignments" or "RetailerProductMlors" or "RetailerDeclarationContacts" => "Retailers",
         "Regions" or "SalesGroups" or "SalesGroupMembers" => "Regions",
         "ProductCategories" => "Categories",
-        "Products" or "ProductPrices" => "Products",
+        "Products" or "ProductReads" or "ProductPrices" => "Products",
         "TransitTables" or "TransitTableBands" or "TransitTimeRules" => "TransitTables",
         "ShelfLifeDiscountTables" or "ShelfLifeDiscountTiers" => "ShelfLifeDiscounts",
         "Batches" or "InventoryBalances" or "InventoryTransactions" or "ExpirySweepRuns" => "Inventory",
@@ -80,6 +80,9 @@ public static class EntityReadOperations
         {
             "RoleRead" => ("Roles", "Get"),
             "ScreenFeatures" => ("Roles", "GetScreens"),
+            "RefundRead" => ("Refunds", "Get"),
+            "RefundObligationReads" => ("Refunds", "Obligations"),
+            "GoodsReceiptRead" => ("GoodsReceipts", "Get"),
             "UserRead" or "UserScopeBatchReads" => ("Users", "Get"),
             "OrderRead" => ("Orders", "Get"),
             "WarehouseProfile" => ("Warehouses", "Get"),
