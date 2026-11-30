@@ -92,6 +92,7 @@ public sealed record ConfigurationValueData(string Key, string RawJsonValue);
 
 public static class BusinessConfigurationKeys
 {
+    public const string RetailerCreditTermDays = "retailer.credit_term_days";
     public const string AllocationWeights = "allocation.weights";
     public const string ServiceRadiusMeters = "allocation.service_radius_meters";
     public const string RegionalMinimumStockCartons = "replenishment.regional_minimum_stock_cartons";
@@ -112,6 +113,7 @@ public static class BusinessConfigurationKeys
             [BackgroundJobSettings.DateTrackerKey] = new("object", "Lịch kiểm tra hạn sử dụng lô hàng"),
             [BackgroundJobSettings.InventoryOutboxKey] = new("object", "Xử lý thông báo lô hết hạn"),
             [BackgroundJobSettings.OrderDeadlineKey] = new("object", "Kiểm tra hạn báo giá và thanh toán trả trước"),
+            [RetailerCreditTermDays] = new("array", "Danh sách số ngày kỳ hạn công nợ được phép cấp cho nhà bán lẻ"),
             [AllocationWeights] = new("object", "Trọng số chấm điểm phân bổ theo hạn sử dụng, khoảng cách và độ phủ"),
             [ServiceRadiusMeters] = new("integer", "Bán kính phục vụ tối đa mặc định, tính bằng mét"),
             [DefaultMlorRatio] = new("decimal", "Tỷ lệ hạn sử dụng còn lại tối thiểu mặc định"),
