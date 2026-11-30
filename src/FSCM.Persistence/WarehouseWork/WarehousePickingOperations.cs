@@ -47,8 +47,6 @@ public sealed partial class WarehouseWorkService
             ?? throw PickingOperationException.NotFound("Carton không nằm trong phiếu soạn.");
         var line = await Lines.SingleAsync(x => x.Id == carton.LineId, ct);
         var label = await db.BatchQrLabelRecords.SingleAsync(x => x.Id == carton.LabelId, ct);
-        if (label.Status != "Picked" || label.CurrentWarehouseId != d.WarehouseId)
-            throw PickingOperationException.Conflict("Carton không còn ở trạng thái đã soạn tại kho.");
         if (!string.IsNullOrWhiteSpace(replacementCode))
         {
             var replacement = await db.BatchQrLabelRecords.SingleOrDefaultAsync(x => x.QrCode == replacementCode.Trim(), ct);
@@ -73,16 +71,27 @@ public sealed partial class WarehouseWorkService
             list.Status = "InProgress"; list.ConfirmedAt = null; list.ConfirmedByUserId = null;
             list.Version++; list.UpdatedAt = clock.GetUtcNow();
         }
-        label.Status = "Available"; label.Version++; label.UpdatedAt = clock.GetUtcNow();
-        db.QrLabelEventRecords.Add(new() { Id = Guid.NewGuid(), BatchQrLabelId = label.Id,
-            WarehouseId = d.WarehouseId, PerformedByUserId = actor, OperationKey = $"unpick:{id:N}:{d.Version}",
-            EventType = "Unpicked", FromStatus = "Picked", ToStatus = "Available", Quantity = 1,
-            ReferenceCode = d.Code, Note = reason.Trim(), OccurredAt = clock.GetUtcNow() });
-        Cartons.Remove(carton); // Historical fact is retained in QR_LABEL_EVENT; this table is the active mapping.
+        ReleasePickedCarton(d, label, actor, reason.Trim());
+        Cartons.Remove(carton);
         d.Status = "Open"; d.Version++;
         await db.SaveChangesAsync(ct);
         if (!string.IsNullOrWhiteSpace(replacementCode))
             return await ScanCore(id, replacementCode.Trim(), d.Version, actor, role, ct, line.Id);
         return id;
     }, ct);
+
+    private void ReleasePickedCarton(WarehouseDocument document, BatchQrLabel label, Guid actor, string reason)
+    {
+        if (label.Status != "Picked" || label.CurrentWarehouseId != document.WarehouseId)
+            throw PickingOperationException.Conflict("Carton không còn ở trạng thái đã soạn tại kho.");
+
+        label.Status = "Available";
+        label.Version++;
+        label.UpdatedAt = clock.GetUtcNow();
+        db.QrLabelEventRecords.Add(new() { Id = Guid.NewGuid(), BatchQrLabelId = label.Id,
+            WarehouseId = document.WarehouseId, PerformedByUserId = actor,
+            OperationKey = $"unpick:{document.Id:N}:{label.Id:N}:{document.Version}",
+            EventType = "Unpicked", FromStatus = "Picked", ToStatus = "Available", Quantity = 1,
+            ReferenceCode = document.Code, Note = reason, OccurredAt = clock.GetUtcNow() });
+    }
 }
