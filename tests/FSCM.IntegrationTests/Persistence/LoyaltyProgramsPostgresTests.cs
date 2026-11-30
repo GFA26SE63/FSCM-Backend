@@ -91,6 +91,21 @@ public sealed class LoyaltyProgramsPostgresTests
         Assert.Equal(result.Redemption.Id, replay.Redemption.Id);
         await redemption.CreateAsync(retailer.UserAccountId.Value, new(second.Id, 1, "loyalty-two", null), now, default);
         Assert.Equal(800, balance.CurrentPoints); Assert.Equal(200, balance.HeldPoints);
+        // Receipt confirmation must validate ownership before both transition and replay.
+        await Assert.ThrowsAsync<LoyaltyOperationException>(() => redemption.TransitionAsync(
+            result.Redemption.Id, "Completed", admin.Id, now, default));
+        await Assert.ThrowsAsync<LoyaltyOperationException>(() => redemption.TransitionAsync(
+            result.Redemption.Id, "Completed", retailer.UserAccountId.Value, now, default));
+        await redemption.TransitionAsync(result.Redemption.Id, "Approved", admin.Id, now, default);
+        await redemption.TransitionAsync(result.Redemption.Id, "Delivered", admin.Id, now, default);
+        await redemption.TransitionAsync(result.Redemption.Id, "Completed", retailer.UserAccountId.Value, now, default);
+        await redemption.TransitionAsync(result.Redemption.Id, "Completed", retailer.UserAccountId.Value, now, default);
+        Assert.Equal(800, balance.CurrentPoints); Assert.Equal(100, balance.HeldPoints);
+        Assert.Equal(100, balance.LifetimeRedeemedPoints);
+        await Assert.ThrowsAsync<LoyaltyOperationException>(() => redemption.TransitionAsync(
+            result.Redemption.Id, "Completed", admin.Id, now, default));
+        Assert.Equal(1, await db.LoyaltyTransactionRecords.CountAsync(t =>
+            t.RetailerLoyaltyId == balance.Id && t.TransactionType == "RedemptionCompleted"));
         await Assert.ThrowsAsync<LoyaltyOperationException>(() => redemption.CreateAsync(retailer.UserAccountId.Value, new(outside.Id, 1, "loyalty-outside", null), now, default));
         captureAudit.NewValues = System.Text.Json.JsonSerializer.Serialize(new {
             LoyaltyEligibility = OrderLoyaltyEligibility.Capture(retailer.Id, order.ServerReceivedAt, [best, newer])

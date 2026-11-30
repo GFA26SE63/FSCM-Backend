@@ -119,7 +119,7 @@ public static class ApiPermissionCatalog
         new("LoyaltyRedemptionWorkflow", "Approve", "Admin", "Operator"),
         new("LoyaltyRedemptionWorkflow", "Reject", "Admin", "Operator"),
         new("LoyaltyRedemptionWorkflow", "Deliver", "Admin", "Operator"),
-        new("LoyaltyRedemptionWorkflow", "Complete", "Admin", "Operator"),
+        new("LoyaltyRedemptionWorkflow", "Complete", "Retailer"),
         new("LoyaltyRewards", "List", "Admin", "Operator", "Retailer", "Sales", "SalesManager", "WarehouseKeeper"),
         new("LoyaltyRewards", "Get", "Admin", "Operator", "Retailer", "Sales", "SalesManager", "WarehouseKeeper"),
         new("LoyaltyRewards", "Create", "Admin"),

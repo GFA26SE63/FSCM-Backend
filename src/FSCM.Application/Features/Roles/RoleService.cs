@@ -75,7 +75,7 @@ public sealed class RoleService(
         new ScreenFeatureDto(SystemScreenKeys.MobileRtScan, "Quét QR nhận hàng", "Quét mã QR tem thùng khi nhận hàng để xác thực nguồn gốc và niêm phong", "mobile-retailer", "Nhà bán lẻ di động (Mobile Retailer)"),
         new ScreenFeatureDto(SystemScreenKeys.MobileRtPayments, "Thanh toán & Công nợ", "Thanh toán hóa đơn qua cổng PayOS và đối soát công nợ đại lý", "mobile-retailer", "Nhà bán lẻ di động (Mobile Retailer)"),
         new ScreenFeatureDto(SystemScreenKeys.MobileRtLoyalty, "Thẻ tích điểm thành viên", "Tích lũy điểm thưởng theo giá trị đơn hàng và xếp hạng thành viên", "mobile-retailer", "Nhà bán lẻ di động (Mobile Retailer)"),
-        new ScreenFeatureDto(SystemScreenKeys.MobileRtGifts, "Đổi quà tích điểm", "Chọn quà tặng hấp dẫn trong danh mục và gửi yêu cầu đổi điểm", "mobile-retailer", "Nhà bán lẻ di động (Mobile Retailer)"),
+        new ScreenFeatureDto(SystemScreenKeys.MobileRtGifts, "Đổi quà tích điểm", "Chọn quà, gửi và xem yêu cầu đổi điểm thưởng; xác nhận đã nhận quà sau khi được giao", "mobile-retailer", "Nhà bán lẻ di động (Mobile Retailer)"),
         new ScreenFeatureDto(SystemScreenKeys.MobileRtComplaints, "Khiếu nại & Hỗ trợ", "Gửi phản ánh hàng móp méo / sai lệch và yêu cầu thu hồi hàng", "mobile-retailer", "Nhà bán lẻ di động (Mobile Retailer)"),
 
         // 9. Kho vận di động (Mobile App - Warehouse)
