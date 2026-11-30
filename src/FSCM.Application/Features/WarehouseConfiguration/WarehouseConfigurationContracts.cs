@@ -102,10 +102,16 @@ public static class BusinessConfigurationKeys
     public const string EtaSchedule = "eta.schedule";
     public const string SalesKpi = "reporting.sales_kpi";
     public const string DemoFastScanEnabled = "demo.fast_scan_enabled";
+    public const string PayOsLinkLifetimeMinutes = "payment.payos_link_lifetime_minutes";
+    public const int MaxPayOsLinkLifetimeMinutes = 10080;
 
     public static readonly IReadOnlyDictionary<string, BusinessConfigurationDefinition> Supported =
         new Dictionary<string, BusinessConfigurationDefinition>(StringComparer.Ordinal)
         {
+            [BackgroundJobSettings.AllocationRecoveryKey] = new("object", "Tự động phục hồi phân bổ bị gián đoạn"),
+            [BackgroundJobSettings.DateTrackerKey] = new("object", "Lịch kiểm tra hạn sử dụng lô hàng"),
+            [BackgroundJobSettings.InventoryOutboxKey] = new("object", "Xử lý thông báo lô hết hạn"),
+            [BackgroundJobSettings.OrderDeadlineKey] = new("object", "Kiểm tra hạn báo giá và thanh toán trả trước"),
             [AllocationWeights] = new("object", "Trọng số chấm điểm phân bổ theo hạn sử dụng, khoảng cách và độ phủ"),
             [ServiceRadiusMeters] = new("integer", "Bán kính phục vụ tối đa mặc định, tính bằng mét"),
             [DefaultMlorRatio] = new("decimal", "Tỷ lệ hạn sử dụng còn lại tối thiểu mặc định"),
@@ -114,6 +120,7 @@ public static class BusinessConfigurationKeys
             [OrderBufferStockCartons] = new("integer", "Số thùng tồn kho đệm không dùng để phân bổ đơn hàng"),
             [OrderStepCartons] = new("integer", "Bước số lượng thùng hợp lệ khi tạo đơn hàng"),
             [OrderCompletionGraceDays] = new("integer", "Số ngày chờ không phát sinh khiếu nại sau khi giao trước khi hoàn tất đơn và cộng điểm"),
-            [DemoFastScanEnabled] = new("boolean", "Hiện nút Quét nhanh (demo) ở màn nhập kho, xuất kho và màn nhận hàng của nhà bán lẻ")
+            [PayOsLinkLifetimeMinutes] = new("integer", "Thời hạn link/QR thanh toán PayOS tính bằng phút; 0 là không đặt hạn"),
+            [DemoFastScanEnabled] = new("boolean","Hiện nút Quét nhanh (demo) ở màn nhập kho, xuất kho và màn nhận hàng của nhà bán lẻ")
         };
 }

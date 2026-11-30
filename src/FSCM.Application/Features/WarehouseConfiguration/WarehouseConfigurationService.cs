@@ -411,6 +411,12 @@ public sealed partial class WarehouseConfigurationService(
 
         switch (key)
         {
+            case BackgroundJobSettings.AllocationRecoveryKey:
+            case BackgroundJobSettings.DateTrackerKey:
+            case BackgroundJobSettings.InventoryOutboxKey:
+            case BackgroundJobSettings.OrderDeadlineKey:
+                BackgroundJobSettings.Validate(key, value);
+                break;
             case BusinessConfigurationKeys.AllocationWeights:
                 if (value.ValueKind != JsonValueKind.Object ||
                     !TryGetDecimal(value, "expiry", out var expiry) ||
@@ -434,6 +440,12 @@ public sealed partial class WarehouseConfigurationService(
             case BusinessConfigurationKeys.OrderCompletionGraceDays:
                 if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var graceDays) || graceDays < 0)
                     throw WarehouseConfigurationOperationException.Validation("Order completion grace days must be a non-negative integer.");
+                break;
+            case BusinessConfigurationKeys.PayOsLinkLifetimeMinutes:
+                if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var linkMinutes) ||
+                    linkMinutes < 0 || linkMinutes > BusinessConfigurationKeys.MaxPayOsLinkLifetimeMinutes)
+                    throw WarehouseConfigurationOperationException.Validation(
+                        $"PayOS link lifetime must be a whole number of minutes from 0 to {BusinessConfigurationKeys.MaxPayOsLinkLifetimeMinutes}.");
                 break;
             case BusinessConfigurationKeys.DemoFastScanEnabled:
                 if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))

@@ -14,6 +14,7 @@ using FSCM.Domain.Entities;
 using FSCM.Infrastructure;
 using FSCM.Persistence;
 using FSCM.Persistence.DbContexts;
+using FSCM.Persistence.Shipments;
 using FSCM.IntegrationTests.Fixtures;
 using FSCM.Persistence.WarehouseWork;
 using Microsoft.EntityFrameworkCore;
@@ -97,6 +98,12 @@ public sealed class WarehouseDocumentsPostgresTests
         login.EnsureSuccessStatusCode();
         var factoryClient = new FactoryTestClient(factoryUi, provider);
         Task<T> Factory<T>(Func<FactoryTestClient, Task<T>> action) => action(factoryClient);
+        async Task SetPackagingAsync(int cartonsPerPallet)
+        {
+            using var response = await factoryUi.PostAsJsonAsync("/api/standards/packaging", new
+            { productId = product, cartonsPerPallet, unitsPerCarton = 12 });
+            response.EnsureSuccessStatusCode();
+        }
         await Db(async db => {
             if (!await db.UserWarehouseAssignmentRecords.AnyAsync(a => a.UserAccountId == keeper && a.WarehouseId == destination && a.IsActive))
             {
@@ -109,6 +116,7 @@ public sealed class WarehouseDocumentsPostgresTests
             return 0;
         });
         var today = FactoryTraceabilityService.VietnamDate(DateTimeOffset.UtcNow);
+        await SetPackagingAsync(3);
         var productionData = new SimulateProductionRequest("F01", "A", product, today.AddDays(-1), today.AddDays(6), 2, 3, 12);
         var productionId = await Factory(s => s.SimulateAsync(productionData, "production-key", admin, default));
         Assert.Equal(productionId, await Factory(s => s.SimulateAsync(productionData, "production-key", admin, default)));
@@ -202,6 +210,7 @@ public sealed class WarehouseDocumentsPostgresTests
         await Call(s => s.PostAsync(receiptId, receipt.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
         await Call(s => s.PostAsync(receiptId, receipt.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
         // Another production batch with identical SKU and dates must remain distinct.
+        await SetPackagingAsync(1);
         var secondProductionId = await Factory(s => s.SimulateAsync(productionData with { PalletCount = 1, CartonsPerPallet = 1 }, "production-key-2", admin, default));
         var second = (await Factory(s => s.ListAsync(default))).Single(x => x.Batch.Id == secondProductionId);
         Assert.NotEqual(produced.Batch.Code, second.Batch.Code);
@@ -367,7 +376,23 @@ public sealed class WarehouseDocumentsPostgresTests
         await Call(s => s.PostAsync(groupedIssueId, prepared.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
         Assert.Equal(2, await Db(db => db.InventoryBalanceRecords.Where(b => b.BatchId == batchId).Select(b => b.PhysicalQuantity).SingleAsync()));
         Assert.All(await Db(db => db.SalesOrderRecords.Where(o => orderIds.Contains(o.Id)).ToArrayAsync()), o => Assert.Equal(OrderStatuses.Issued, o.Status));
+        await Db(async db => {
+            foreach (var orderId in orderIds)
+            {
+                var expectedLine = Assert.Single(prepared.Lines, l => l.SalesOrderId == orderId);
+                var expectedCarton = Assert.Single(prepared.Cartons, c => c.LineId == expectedLine.Id);
+                var result = await ShipmentCartonReader.ReadAsync(db, new ShipmentStore(db),
+                    db.ShipmentRecords.AsNoTracking().Where(s => s.WarehouseId == source), orderId, default);
+                var shipment = Assert.Single(result.Shipments);
+                var carton = Assert.Single(result.Cartons);
+                Assert.Equal(shipment.Id, carton.ShipmentId);
+                Assert.Equal(expectedCarton.CartonId, carton.CartonId);
+                Assert.Equal(prepared.Document.Code, carton.DocumentCode);
+            }
+            return 0;
+        });
         // Receive mixed quality and an entirely missing pallet without creating sellable stock for exceptions.
+        await SetPackagingAsync(3);
         var inspectedProduction = await Factory(s => s.SimulateAsync(productionData with { PalletCount = 2, CartonsPerPallet = 3 }, "inspection-production", admin, default));
         await Factory(s => s.DispatchAsync(inspectedProduction, source, default));
         var inspectionBatch = (await Factory(s => s.ListAsync(default))).Single(x => x.Batch.Id == inspectedProduction);
@@ -414,6 +439,7 @@ public sealed class WarehouseDocumentsPostgresTests
         Assert.Equal("Received", acknowledged.Status);
         Assert.Contains("Damaged", acknowledged.ReceiptInspectionJson!);
         Assert.Contains("Missing", acknowledged.ReceiptInspectionJson!);
+        await SetPackagingAsync(1);
         var splitProduction = await Factory(s => s.SimulateAsync(productionData with { PalletCount = 2, CartonsPerPallet = 1 }, "split-dispatch-production", admin, default));
         var split = (await Factory(s => s.ListAsync(default))).Single(x => x.Batch.Id == splitProduction);
         await Factory(s => s.DispatchAsync(splitProduction, source, default, [split.Pallets[0].Id]));

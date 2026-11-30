@@ -51,6 +51,7 @@ public static class DependencyInjection
         services.AddScoped<CatalogService>();
         services.AddScoped<DeliveryService>();
         services.AddScoped<ShipmentService>();
+        services.AddScoped<ShipmentDispatchReadService>();
         services.AddScoped<ReportService>();
         services.AddScoped<FSCM.Application.Features.Dashboard.DashboardService>();
         services.AddScoped<IdentityService>();
@@ -60,6 +61,7 @@ public static class DependencyInjection
         services.AddScoped<InventoryLifecycleService>();
         services.AddScoped<InventoryLockService>();
         services.AddScoped<InventoryOutboxDispatcher>();
+        services.AddScoped<InventoryExpirySweepService>();
         services.AddScoped<IInventoryLifecycleService>(provider => provider.GetRequiredService<InventoryLifecycleService>());
         services.AddScoped<LoyaltyService>();
         services.AddScoped<RewardService>();
@@ -99,6 +101,7 @@ public static class DependencyInjection
         services.AddScoped<TransitTableService>();
         services.AddScoped<DeliveryEtaService>();
         services.AddScoped<WarehouseConfigurationService>();
+        services.AddScoped<BackgroundJobSettings>();
 
         return services;
     }

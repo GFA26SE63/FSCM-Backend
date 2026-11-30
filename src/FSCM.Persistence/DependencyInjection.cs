@@ -95,6 +95,7 @@ public static class DependencyInjection
         services.AddScoped<ICatalogStore, CatalogStore>();
         services.AddScoped<IDeliveryStore, DeliveryStore>();
         services.AddScoped<IShipmentStore, ShipmentStore>();
+        services.AddScoped<IShipmentDispatchReadStore, ShipmentDispatchReadStore>();
         services.AddScoped<IReportStore, ReportStore>();
         services.AddScoped<IBusinessReportStore, BusinessReportStore>();
         services.AddScoped<IWarehouseLogisticsReportStore, WarehouseLogisticsReportStore>();
@@ -104,6 +105,7 @@ public static class DependencyInjection
         services.AddScoped<IRetailerActivationStore, RetailerActivationStore>();
         services.AddScoped<IInventoryStore, InventoryStore>();
         services.AddScoped<IInventoryLifecycleStore, InventoryStore>();
+        services.AddScoped<IBatchExpiryStore, InventoryStore>();
         services.AddScoped<IInventoryOutboxStore, InventoryOutboxStore>();
         services.AddScoped<IInventoryLockStore, InventoryLockStore>();
         services.AddScoped<ILoyaltyStore, LoyaltyStore>();
@@ -127,6 +129,7 @@ public static class DependencyInjection
         services.AddScoped<IPaymentReceiptStore, PaymentReceiptStore>();
         services.AddScoped<IRetailerReceivableStore, RetailerReceivableStore>();
         services.AddScoped<IRetailerDebtPayOsStore, RetailerDebtPayOsStore>();
+        services.AddScoped<IPayOsLinkLifetimeSource, PayOsLinkLifetimeSource>();
         services.AddScoped<IPickingStore, PickingStore>();
         services.AddScoped<FSCM.Persistence.WarehouseWork.WarehouseWorkService>();
         services.AddScoped<FSCM.Persistence.WarehouseWork.FactoryTraceabilityService>();

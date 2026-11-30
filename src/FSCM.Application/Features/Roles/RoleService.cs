@@ -33,6 +33,7 @@ public sealed class RoleService(
         new ScreenFeatureDto(SystemScreenKeys.Readiness, "Điều phối giao hàng", "Chuẩn bị đơn hàng, phân công xe, tài xế và kế hoạch vận chuyển", "warehouse", "Kho vận"),
         new ScreenFeatureDto(SystemScreenKeys.BatchPromo, "Giảm giá theo HSD", "Thiết lập chính sách giảm giá linh hoạt cho các lô hàng cận hạn", "warehouse", "Kho vận"),
         new ScreenFeatureDto(SystemScreenKeys.Disposal, "Hủy hàng hết hạn", "Lập biên bản tiêu hủy, kiểm duyệt và xóa sổ hàng hư hại / hết date", "warehouse", "Kho vận"),
+        new ScreenFeatureDto(SystemScreenKeys.Stocktakes, "Kiểm kê & đối soát kho", "Kiểm đếm tồn kho thực tế, đối soát chênh lệch và duyệt điều chỉnh tồn kho", "warehouse", "Kho vận"),
         new ScreenFeatureDto(SystemScreenKeys.Fleet, "Xe & Tài xế", "Quản lý danh sách phương tiện vận tải và đội ngũ tài xế", "warehouse", "Kho vận"),
 
         // 4. Khách hàng & Khuyến mãi

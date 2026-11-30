@@ -25,6 +25,7 @@ public static class SystemScreenKeys
     public const string Readiness = "readiness";
     public const string BatchPromo = "batchpromo";
     public const string Disposal = "disposal";
+    public const string Stocktakes = "stocktakes";
     public const string Fleet = "fleet";
 
     // Customer & Loyalty
@@ -50,7 +51,7 @@ public static class SystemScreenKeys
     {
         Dashboard, Reports, WarehouseReport, Kpi,
         Orders, Allocation, Debts, Refunds, Complaints,
-        WarehouseInbound, WarehouseFactoryRequests, WarehouseOutbound, WarehouseTransfers, Batches, WarehouseTrace, Readiness, BatchPromo, Disposal, Fleet,
+        WarehouseInbound, WarehouseFactoryRequests, WarehouseOutbound, WarehouseTransfers, Batches, WarehouseTrace, Readiness, BatchPromo, Disposal, Stocktakes, Fleet,
         Retailers, Promos, Loyalty, Redeem, Gifts,
         Regions, Cats, CatMlor, Skus, Whs,
         Users, Roles, Config

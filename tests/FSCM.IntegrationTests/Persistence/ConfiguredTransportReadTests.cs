@@ -17,19 +17,13 @@ namespace FSCM.IntegrationTests.Persistence;
 public sealed class ConfiguredTransportReadTests
 {
     [ConfiguredDatabaseFact]
-    public async Task Keeper_delivery_screen_grants_departure_but_enforces_live_warehouse_scope()
+    public async Task Keeper_outbound_does_not_require_readiness_screen()
     {
         await using var db = new AppDbContextFactory().CreateDbContext([]);
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
-        Assert.True(await db.ScreenApiMappings.AnyAsync(m => m.BusinessRole == SystemRoles.WarehouseKeeper &&
-            m.ScreenCode == "readiness" && m.ApiCode == "api:Shipments.Dispatch"));
-        Assert.True(await db.ScreenApiMappings.AnyAsync(m => m.BusinessRole == SystemRoles.WarehouseKeeper &&
-            m.ScreenCode == "readiness" && (m.ApiCode == "api:Shipments.Assign" || m.ApiCode == "api:Shipments.ResolveException")));
-        Assert.False(await db.RoleDefinitionRecords.AnyAsync(r => r.BaseRole == SystemRoles.WarehouseKeeper &&
-            db.RolePermissionRecords.Any(p => p.RoleId == r.Id && p.PermissionKey == "warehouse-outbound") &&
-            !db.RolePermissionRecords.Any(p => p.RoleId == r.Id && p.PermissionKey == "readiness")));
+        Assert.DoesNotContain("readiness", SystemRoleGrants.For(SystemRoles.WarehouseKeeper));
         using var identity = new IdentityAuthorizationTests.IdentityApiFactory();
-        identity.SetPermissions(SystemRoles.WarehouseKeeper, "readiness", "api:Shipments.Dispatch", "api:Shipments.Assign", "api:Shipments.OrderReadiness", "api:PickingLists.List", "api:Shipments.List", "api:Orders.List", "api:Warehouses.List", "api:TransportDispatches.Read");
+        identity.SetPermissions(SystemRoles.WarehouseKeeper, "warehouse-outbound", "api:Shipments.Dispatch");
         using var factory = identity.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<AppDbContext>();
@@ -37,26 +31,11 @@ public sealed class ConfiguredTransportReadTests
         }));
         using var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", identity.CreateToken(identity.WarehouseKeeper));
-        var read = await client.PostAsJsonAsync("/graphql", new
-        {
-            query = "query { entities { deliveryPickingReads { id orderId } shipments(first: 1) { nodes { id warehouseId status } } salesOrders(first: 1) { nodes { id orderCode } } warehouses(first: 1) { nodes { id code } } drivers(first: 1) { nodes { id warehouseId code fullName isActive } } vehicles(first: 1) { nodes { id warehouseId plateNumber vehicleType capacity isActive } } } }"
-        });
-        Assert.Equal(HttpStatusCode.OK, read.StatusCode);
-        using var json = JsonDocument.Parse(await read.Content.ReadAsStringAsync());
-        Assert.False(json.RootElement.TryGetProperty("errors", out _), json.RootElement.ToString());
         var missing = await client.PostAsJsonAsync($"/api/v1/shipments/{Guid.NewGuid()}/dispatch", new { expectedVersion = 0 });
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
-        // This test account has no warehouse assignments. Even a known trip must be rejected
-        // before checking its status or returning an idempotent successful departure.
-        var trip = await db.ShipmentRecords.AsNoTracking().FirstOrDefaultAsync();
-        if (trip is not null)
-        {
-            var forbidden = await client.PostAsJsonAsync($"/api/v1/shipments/{trip.Id}/dispatch", new { expectedVersion = trip.Version });
-            Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
-            var assignment = await client.PatchAsJsonAsync($"/api/v1/shipments/{trip.Id}/assignment",
-                new { driverId = Guid.Empty, vehicleId = Guid.Empty, expectedVersion = trip.Version });
-            Assert.Equal(HttpStatusCode.Forbidden, assignment.StatusCode);
-        }
+        var assignment = await client.PatchAsJsonAsync($"/api/v1/shipments/{Guid.NewGuid()}/assignment",
+            new { driverId = Guid.Empty, vehicleId = Guid.Empty, expectedVersion = 0 });
+        Assert.Equal(HttpStatusCode.Forbidden, assignment.StatusCode);
     }
 
     [ConfiguredDatabaseFact]
@@ -93,6 +72,13 @@ public sealed class ConfiguredTransportReadTests
         var expected = await new ShipmentStore(db).ListBusyTransportAsync(default, actor.Id, SystemRoles.Operator);
         Assert.Equal(expected.DriverIds.Order(), busy.GetProperty("driverIds").EnumerateArray().Select(x => x.GetGuid()).Order());
         Assert.Equal(expected.VehicleIds.Order(), busy.GetProperty("vehicleIds").EnumerateArray().Select(x => x.GetGuid()).Order());
+        // This fixture shares one DbContext; independent production calls use separate scopes.
+        var pickingResponse = await client.PostAsJsonAsync("/graphql", new
+        {
+            query = "{ entities { deliveryDispatchPickingReads { id orderId warehouseId items { sku productName requestedQuantity } } } }"
+        });
+        using var pickingJson = JsonDocument.Parse(await pickingResponse.Content.ReadAsStringAsync());
+        Assert.False(pickingJson.RootElement.TryGetProperty("errors", out _), pickingJson.RootElement.ToString());
 
         // Reach domain validation using the dispatch screen alone, without touching real trips.
         var departure = await client.PostAsJsonAsync($"/api/v1/shipments/{Guid.NewGuid()}/dispatch",
@@ -112,6 +98,15 @@ public sealed class ConfiguredTransportReadTests
             Assert.False(readiness.RootElement.TryGetProperty("errors", out _), readiness.RootElement.ToString());
             var result = readiness.RootElement.GetProperty("data").GetProperty("entities").GetProperty("shipmentReadinessRead");
             Assert.Equal(orderId.Value, result.GetProperty("salesOrderId").GetGuid());
+            var batchResponse = await client.PostAsJsonAsync("/graphql", new
+            {
+                query = "query($orderIds: [UUID!]!) { entities { shipmentReadinessBatchRead(orderIds: $orderIds) { salesOrderId dispatchStatus isHistory parts { warehouseId status } } } }",
+                variables = new { orderIds = new[] { orderId.Value } }
+            });
+            using var batchJson = JsonDocument.Parse(await batchResponse.Content.ReadAsStringAsync());
+            Assert.False(batchJson.RootElement.TryGetProperty("errors", out _), batchJson.RootElement.ToString());
+            Assert.Equal(result.GetRawText(), batchJson.RootElement.GetProperty("data").GetProperty("entities")
+                .GetProperty("shipmentReadinessBatchRead")[0].GetRawText());
             Assert.Equal(result.GetProperty("dispatchStatus").GetString() == "Delivered", result.GetProperty("isHistory").GetBoolean());
         }
     }

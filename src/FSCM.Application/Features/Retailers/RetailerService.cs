@@ -27,24 +27,32 @@ public sealed class RetailerService(
 
     public async Task<RetailerPage> SearchAsync(
         Guid actorUserId, string actorRole, string? status, string? search, string? scope,
-        int page, int pageSize, CancellationToken cancellationToken)
+        int page, int pageSize, CancellationToken cancellationToken, Guid[]? ids = null)
     {
         if (page < 1 || pageSize is < 1 or > 100)
             throw RetailerOperationException.Validation("Page must be at least 1 and page size must be between 1 and 100.");
         if (!string.IsNullOrWhiteSpace(scope) &&
             !scope.Equals("mine", StringComparison.OrdinalIgnoreCase))
             throw RetailerOperationException.Validation("Scope must be 'mine' when provided.");
-        IReadOnlyCollection<RetailerDetails> items = await ListAsync(actorUserId, actorRole, status, cancellationToken);
+        if (ids?.Length > 100) throw RetailerOperationException.Validation("At most 100 retailer IDs may be requested.");
+        var normalizedStatus = NormalizeStatusFilter(status);
+        var views = ids is null
+            ? await store.ListAsync(actorUserId, actorRole, normalizedStatus, cancellationToken)
+            : await store.ListSelectedAsync(actorUserId, actorRole, ids.Distinct().ToArray(), cancellationToken);
+        IReadOnlyCollection<RetailerView> items = normalizedStatus is null ? views
+            : views.Where(v => v.Retailer.Status == normalizedStatus).ToArray();
         // scope=mine: only the declarations the actor created (Mobile "Khai báo retailer" list).
         if (!string.IsNullOrWhiteSpace(scope))
-            items = items.Where(item => item.DeclaredByUserId == actorUserId).ToArray();
+            items = items.Where(item => item.Retailer.DeclaredByUserId == actorUserId).ToArray();
         search = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
         if (search is not null)
-            items = items.Where(item => item.Code.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                item.Name.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                (item.Address?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false)).ToArray();
-        var ordered = items.OrderBy(item => item.Code, StringComparer.Ordinal).ToArray();
-        return new RetailerPage(ordered.Skip((page - 1) * pageSize).Take(pageSize).ToArray(),
+            items = items.Where(item => item.Retailer.Code.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                item.Retailer.Name.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                (item.Retailer.Address?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false)).ToArray();
+        var ordered = items.OrderBy(item => item.Retailer.Code, StringComparer.Ordinal).ToArray();
+        var pageViews = ordered.Skip((page - 1) * pageSize).Take(pageSize).ToArray();
+        var mlors = await ListMlorLookupAsync(pageViews.Select(v => v.Retailer.Id), false, cancellationToken);
+        return new RetailerPage(pageViews.Select(v => ToDetails(v, mlors.GetValueOrDefault(v.Retailer.Id, []))).ToArray(),
             page, pageSize, ordered.Length);
     }
 
@@ -574,13 +582,9 @@ public sealed class RetailerService(
         retailer.RetailerType = input.RetailerType;
         retailer.ForecastRevenue = input.ForecastRevenue;
         retailer.StoreSizeSquareMeters = input.StoreSizeSquareMeters;
-        retailer.StoreSizeCategory = input.StoreSizeSquareMeters < 30 ? "S" : input.StoreSizeSquareMeters <= 60 ? "M" : "L";
         retailer.PurchasingCapacity = input.PurchasingCapacity;
         retailer.PurchaseFrequencyPerMonth = input.PurchaseFrequencyPerMonth;
         retailer.RequestedCreditTermDays = input.RequestedCreditTermDays;
-        retailer.PotentialStatus = input.ForecastRevenue >= 60_000_000 || input.PurchasingCapacity >= 120 ? "A"
-            : input.ForecastRevenue >= 30_000_000 || input.PurchasingCapacity >= 60 ? "B" : "C";
-        retailer.PotentialScore = null;
         retailer.AssessmentNote = input.AssessmentNote;
         retailer.AssessedByUserId = assessorId;
         retailer.AssessedAt = now;
@@ -611,19 +615,19 @@ public sealed class RetailerService(
         var generalInformation = new RetailerGeneralInformation(item.Name, view.ContactName, view.Phone,
             view.Email, item.Address, view.Location?.Latitude, view.Location?.Longitude,
             view.Location?.ProviderPlaceId, view.Location?.Version ?? 0, item.RetailerType,
-            item.ForecastRevenue ?? 0, item.StoreSizeSquareMeters ?? 0, item.StoreSizeCategory,
+            item.ForecastRevenue ?? 0, item.StoreSizeSquareMeters ?? 0,
             item.PurchasingCapacity ?? 0, item.PurchaseFrequencyPerMonth, item.RequestedCreditTermDays,
-            item.PotentialStatus ?? "C", item.AssessmentNote);
+            item.AssessmentNote);
         var declarations = mlors.Select(ToMlorResult).OrderBy(value => value.Scope)
             .ThenBy(value => value.CategoryCode ?? value.ProductSku, StringComparer.Ordinal).ToArray();
         return new(item.Id, item.RegionId, view.SalesGroupId, view.SalesGroupCode, item.Code, item.Name,
             view.ContactName, view.Phone, view.Email, item.Address,
             view.Location?.Latitude, view.Location?.Longitude, view.Location?.ProviderPlaceId,
             view.Location?.Version ?? 0, item.Status, item.RetailerType,
-            item.ForecastRevenue ?? 0, item.StoreSizeSquareMeters ?? 0, item.StoreSizeCategory,
+            item.ForecastRevenue ?? 0, item.StoreSizeSquareMeters ?? 0,
             item.PurchasingCapacity ?? 0, item.PurchaseFrequencyPerMonth, item.CreditTermDays, item.CreditLimit,
             item.RequestedCreditTermDays,
-            item.PotentialStatus ?? "C", item.AssessmentNote, item.DeclaredByUserId,
+            item.AssessmentNote, item.DeclaredByUserId,
             item.UserAccountId,
             item.ReviewedByUserId, item.ReviewedAt, item.ReviewReason, item.CreatedAt, item.UpdatedAt,
             storefrontImageUrl, generalInformation, declarations, declarations.Length > 0);
@@ -639,7 +643,9 @@ public sealed class RetailerService(
     {
         var retailer = await store.FindForUpdateAsync(retailerId, cancellationToken)
             ?? throw RetailerOperationException.NotFound("Retailer was not found.");
-        // A Retailer may only change their own storefront image; staff roles may change any.
+        // Sales may upload only for a declaration they own; Retailers only for their own account.
+        if (actorRole == SystemRoles.Sales && retailer.DeclaredByUserId != actorUserId)
+            throw RetailerOperationException.Forbidden("You can only update images for your own declarations.");
         if (actorRole == SystemRoles.Retailer && retailer.UserAccountId != actorUserId)
             throw RetailerOperationException.Forbidden("You can only update your own storefront image.");
 
@@ -817,7 +823,6 @@ public sealed class RetailerService(
         retailer.PurchasingCapacity,
         retailer.PurchaseFrequencyPerMonth,
         retailer.RequestedCreditTermDays,
-        retailer.PotentialStatus,
         retailer.AssessmentNote,
         retailer.Status
     });
