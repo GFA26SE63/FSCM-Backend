@@ -320,7 +320,11 @@ public sealed class WarehouseDocumentsPostgresTests
         var movedCarton = inbound.Cartons.First().CartonId;
         var movedTrace = await Factory(s => s.TraceAsync(movedCarton, admin, SystemRoles.Admin, default));
         Assert.Equal(destination, movedTrace.CurrentStock.Single().WarehouseId);
-        Assert.Equal(3, movedTrace.History.Length); // receipt -> stable PXK -> destination receipt
+        Assert.Collection(movedTrace.History,
+            entry => Assert.Equal((receipt.Document.Code, "Posted"), (entry.Code, entry.Status)),
+            entry => Assert.Equal((cancelledIssue.Document.Code, "Cancelled"), (entry.Code, entry.Status)),
+            entry => Assert.Equal((postedTransferIssue.Document.Code, "Posted"), (entry.Code, entry.Status)),
+            entry => Assert.Equal((inbound.Document.Code, "Posted"), (entry.Code, entry.Status)));
         var movedInventory = await Db(db => new FactoryQrInventoryService(db).ListAsync(admin, SystemRoles.Admin,
             destination, movedCarton, "Available", null, 1, 50, default));
         var movedRow = Assert.Single(movedInventory.Items);
