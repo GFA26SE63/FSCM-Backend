@@ -15,6 +15,8 @@ public sealed class Shipment
     public Guid Id { get; set; }
     public Guid SalesOrderId { get; set; }
     public Guid WarehouseId { get; set; }
+    public Guid? ReplacementCaseId { get; set; }
+    public Guid? RetryOfShipmentId { get; set; }
 
     /// <summary>The warehouse run picking list (F92/run-picking) this part was created from.</summary>
     public Guid RunPickingListId { get; set; }
@@ -48,6 +50,7 @@ public sealed class Shipment
     public DateTimeOffset? DispatchedAt { get; set; }
     public DateTimeOffset? ReceivedAt { get; set; }
     public string? ExceptionReason { get; set; }
+    public string? DeliveryOutcomeJson { get; set; }
     public int Version { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }

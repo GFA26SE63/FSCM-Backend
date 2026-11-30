@@ -9,16 +9,18 @@ public sealed record CreateComplaintData(string OrderCode, string Sku, string La
     decimal? AffectedQuantity = null, bool RequiresCollection = false, Guid? RequestId = null);
 public sealed record ResolveComplaintData(string Result, bool Approved = true,
     decimal? ApprovedQuantity = null, string? SettlementMethod = null, int? ExpectedVersion = null,
-    bool WaivePhysicalHandling = false, string? WaiverReason = null);
+    bool WaivePhysicalHandling = false, string? WaiverReason = null, string? ResolutionType = null);
 public sealed record CompleteRequestHandlingData(int ExpectedVersion, decimal ActualQuantity,
     DateTimeOffset CompletedAt, string Note, string EvidenceReference);
 public sealed record ReturnHandlingDocumentResult(Guid Id, string Code, string Kind, string Status,
     decimal ApprovedQuantity, decimal? ActualQuantity, DateTimeOffset? CompletedAt, string? Note, string? EvidenceReference);
+public sealed record PendingComplaintHandling(Guid Id, Guid ActorId, int Version, Guid? WarehouseReceiptId,
+    string? WarehouseReceiptCode, decimal? ActualQuantity, DateTimeOffset? PostedAt);
 
 public sealed record ComplaintTarget(Guid ShipmentId, string ShipmentCode, Guid AllocationId,
     string Sku, string ProductName, string BatchCode, string LabelCode, decimal ExpectedQuantity,
     decimal ReceivedQuantity = 0, decimal RemainingClaimableQuantity = 0, decimal RemainingReturnableQuantity = 0,
-    DateTimeOffset? ClaimDeadline = null);
+    DateTimeOffset? ClaimDeadline = null, bool IsRedelivery = false);
 
 /// <summary>One evidence image of a complaint. <see cref="Url"/> is a short-lived read SAS URL.</summary>
 public sealed record ComplaintEvidenceResult(
@@ -41,9 +43,21 @@ public sealed record ComplaintResult(Guid Id, string Code, string OrderCode, str
     public decimal? HandledQuantity { get; init; }
     public bool RequiresCollection { get; init; }
     public bool PhysicalHandlingCompleted { get; init; }
+    public bool WarehouseReceiptRequired { get; init; }
     public decimal DebtOffsetAmount { get; init; }
     public decimal RefundAmount { get; init; }
     public Guid? RefundId { get; init; }
+    public string? RefundStatus { get; init; }
+    public string? WarehouseReturnStatus { get; init; }
+    public string? WarehouseReturnCode { get; init; }
+    public Guid? WarehouseReturnId { get; init; }
+    public bool ZeroCollectionWaived { get; init; }
+    public decimal? WarehouseReturnReceivedQuantity { get; init; }
+    public string[] ReturnRemainingQrCodes { get; init; } = [];
+    public DateTimeOffset? CollectionRetryAt { get; init; }
+    public int? WarehouseReturnVersion { get; init; }
+    public Guid? ReplacementShipmentId { get; init; }
+    public string? ReplacementStatus { get; init; }
     public int Version { get; init; }
     public IReadOnlyCollection<ReturnHandlingDocumentResult> Documents { get; init; } = [];
 }

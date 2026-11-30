@@ -453,7 +453,8 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
                 .Select(group => new { PickingListId = group.Key, Quantity = group.Sum(item => item.PickedQuantity) })
                 .ToDictionaryAsync(item => item.PickingListId, item => item.Quantity, cancellationToken);
             var currentShipments = await dbContext.ShipmentRecords.AsNoTracking()
-                .Where(item => item.SalesOrderId == orderId).ToArrayAsync(cancellationToken);
+                .Where(item => item.SalesOrderId == orderId && item.ReplacementCaseId == null && item.RetryOfShipmentId == null)
+                .ToArrayAsync(cancellationToken);
             var currentProgress = currentWarehouseIds.Select(warehouseId =>
             {
                 var picking = currentPickingLists.FirstOrDefault(item => item.WarehouseId == warehouseId);

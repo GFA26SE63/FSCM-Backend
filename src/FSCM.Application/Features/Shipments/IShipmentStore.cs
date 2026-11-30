@@ -72,6 +72,13 @@ public interface IShipmentStore
 {
     Task<BusyTransportResult> ListBusyTransportAsync(CancellationToken ct, Guid actorId, string scopeProfile);
     Task<bool> IsDocumentControlledPickingAsync(Guid pickingListId, CancellationToken ct) => Task.FromResult(false);
+    Task<bool> HasWarehouseReturnAsync(Guid shipmentId, CancellationToken ct) => Task.FromResult(false);
+    Task UpdateReplacementAsync(Guid replacementId, bool received, DateTimeOffset now, CancellationToken ct) => Task.CompletedTask;
+    Task<bool> CompleteRedeliveryAsync(Shipment retry, DateTimeOffset now, CancellationToken ct) => Task.FromResult(false);
+    Task<Shipment[]> ListRedeliveriesAsync(Guid shipmentId, CancellationToken ct) => Task.FromResult(Array.Empty<Shipment>());
+    Task<DeliveryLossReport?> GetLossReportAsync(Guid documentId, CancellationToken ct) => Task.FromResult<DeliveryLossReport?>(null);
+    Task<DeliveryWarehouseReturnSummary[]> ListWarehouseReturnsAsync(Guid[] shipmentIds, CancellationToken ct) =>
+        Task.FromResult(Array.Empty<DeliveryWarehouseReturnSummary>());
     Task<bool> CanAccessWarehouseAsync(Guid userId, string role, Guid warehouseId, CancellationToken cancellationToken);
     Task<bool> CanViewOrderAsync(Guid orderId, Guid userId, string role, CancellationToken cancellationToken);
 

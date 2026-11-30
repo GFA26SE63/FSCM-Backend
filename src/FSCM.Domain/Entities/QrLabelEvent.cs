@@ -12,6 +12,7 @@ public sealed class QrLabelEvent
     public string ToStatus { get; set; } = string.Empty;
     public decimal Quantity { get; set; }
     public string? ReferenceCode { get; set; }
+    public string? RedeliveryTraceJson { get; set; }
     public string? Note { get; set; }
     public DateTimeOffset OccurredAt { get; set; }
 }
