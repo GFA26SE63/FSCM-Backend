@@ -19,9 +19,11 @@ public static class AppDatabaseConfiguration
         return candidates.FirstOrDefault(File.Exists);
     }
 
-    public static string ReadConnectionString()
+    public static string ReadConnectionString(string? explicitPath = null)
     {
-        var path = FindAppSettingsPath()
+        var path = explicitPath is null ? FindAppSettingsPath() : Path.GetFullPath(explicitPath);
+        path = path is not null && File.Exists(path) ? path : null;
+        path = path
             ?? throw new InvalidOperationException("The configured API appsettings.json was not found.");
         using var document = JsonDocument.Parse(File.ReadAllText(path), new JsonDocumentOptions
         { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
@@ -33,6 +35,12 @@ public static class AppDatabaseConfiguration
 
 public sealed class AppDbContextFactory : IDesignTimeDbContextFactory<AppDbContext>
 {
-    public AppDbContext CreateDbContext(string[] args) => new(new DbContextOptionsBuilder<AppDbContext>()
-        .UseNpgsql(AppDatabaseConfiguration.ReadConnectionString()).Options);
+    public AppDbContext CreateDbContext(string[] args)
+    {
+        var configIndex = Array.IndexOf(args, "--config");
+        if (configIndex >= 0 && (configIndex + 1 >= args.Length || string.IsNullOrWhiteSpace(args[configIndex + 1])))
+            throw new ArgumentException("--config requires a configuration file path.");
+        return new(new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql(AppDatabaseConfiguration.ReadConnectionString(configIndex >= 0 ? args[configIndex + 1] : null)).Options);
+    }
 }

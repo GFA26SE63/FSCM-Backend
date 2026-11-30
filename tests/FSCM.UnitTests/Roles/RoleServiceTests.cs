@@ -119,7 +119,13 @@ public sealed class RoleServiceTests
         var role = await _service.CreateRoleAsync(new("RT_GIFTS", "Đổi quà", null,
             BaseRole: SystemRoles.Retailer, SelectedScreenCodes: ["mobile-rt-gifts"]), Guid.NewGuid(), default);
         Assert.Contains("api:LoyaltyRedemptions.Create", role.Permissions);
+        Assert.Contains("api:LoyaltyRedemptionWorkflow.Complete", role.Permissions);
         Assert.DoesNotContain("api:LoyaltyRedemptionWorkflow.Approve", role.Permissions);
+        Assert.DoesNotContain("api:LoyaltyRedemptionWorkflow.Deliver", role.Permissions);
+
+        var removed = await _service.UpdateRoleAsync(role.Id,
+            new("Đổi quà", null, SelectedScreenCodes: []), Guid.NewGuid(), default);
+        Assert.DoesNotContain("api:LoyaltyRedemptionWorkflow.Complete", removed.Permissions);
     }
 
     [Fact]

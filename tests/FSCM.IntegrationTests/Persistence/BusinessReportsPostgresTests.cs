@@ -69,7 +69,9 @@ public sealed class BusinessReportsPostgresTests
         var created = await redemptionStore.CreateAsync(retailer.UserAccountId!.Value, new CreateRedemptionData(gift.Id, 1, Guid.NewGuid().ToString(), "test"), now, default);
         await workflow.TransitionAsync(created.Redemption.Id, "Approved", op.Id, now.AddSeconds(1), default);
         await workflow.TransitionAsync(created.Redemption.Id, "Delivered", op.Id, now.AddSeconds(2), default);
-        await workflow.TransitionAsync(created.Redemption.Id, "Completed", op.Id, now.AddSeconds(3), default);
+        await Assert.ThrowsAsync<LoyaltyOperationException>(() => workflow.TransitionAsync(
+            created.Redemption.Id, "Completed", op.Id, now.AddSeconds(3), default));
+        await workflow.TransitionAsync(created.Redemption.Id, "Completed", retailer.UserAccountId.Value, now.AddSeconds(3), default);
 
         var reports = scope.ServiceProvider.GetRequiredService<IBusinessReportStore>();
         foreach (var tab in new[] { "orders", "receipts", "refunds" })

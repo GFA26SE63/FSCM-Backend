@@ -1,6 +1,5 @@
 using System.Security.Claims;
 using FSCM.Application.Features.Loyalty;
-using FSCM.Domain.Authorization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
