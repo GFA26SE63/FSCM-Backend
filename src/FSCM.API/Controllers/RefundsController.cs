@@ -62,7 +62,9 @@ public sealed class RefundsController(RefundService service, ImageUploadService 
     /// <summary>F101: short-lived read URL for an uploaded proof image (Admin/Operator only).</summary>
     [HttpGet("evidence-files/url")]
     [Authorize]
-    public ActionResult<RefundEvidenceUrlResult> EvidenceUrl([FromQuery] string reference)
+    public RefundEvidenceUrlResult EvidenceUrl([FromQuery] string reference) => ReadEvidenceUrl(images, reference);
+
+    internal static RefundEvidenceUrlResult ReadEvidenceUrl(ImageUploadService images, string reference)
     {
         if (string.IsNullOrWhiteSpace(reference) || !reference.StartsWith(EvidencePrefix, StringComparison.Ordinal))
             return new RefundEvidenceUrlResult(null);
