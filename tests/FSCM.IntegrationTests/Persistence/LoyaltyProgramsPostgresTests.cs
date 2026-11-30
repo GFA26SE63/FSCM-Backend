@@ -68,7 +68,9 @@ public sealed class LoyaltyProgramsPostgresTests
         best.IsActive = false; newer.IsActive = false; await db.SaveChangesAsync();
         Assert.Null((await accrual.FindAsync(order.Id, default))!.Program);
         best.IsActive = true; newer.IsActive = true; await db.SaveChangesAsync();
-        var card = await new LoyaltyCardService(new LoyaltyCardStore(db)).GetAsync(admin.Id, SystemRoles.Admin, retailer.Id, default);
+        var card = await new LoyaltyCardService(new LoyaltyCardStore(db),
+            new FSCM.Persistence.Orders.OrderCompletionStore(db), TimeProvider.System)
+            .GetAsync(admin.Id, SystemRoles.Admin, retailer.Id, default);
         Assert.Equal(new[] { best.Id, newer.Id }.Order(), card.EligiblePrograms.Select(p => p.Id).Order());
         Assert.Null(card.PointsExpireAt);
         var balance = await db.RetailerLoyaltyRecords.SingleOrDefaultAsync(b => b.RetailerId == retailer.Id);
