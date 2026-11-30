@@ -37,7 +37,7 @@ public sealed class ComplaintsController(ComplaintService service) : ControllerB
     [HttpPost("{id:guid}/resolve")]
     public Task<ComplaintResult> Resolve(Guid id, ResolveComplaintRequest request, CancellationToken ct) =>
         service.ResolveAsync(id, ActorId(), new(request.Result, request.Approved, request.ApprovedQuantity,
-            request.SettlementMethod, request.ExpectedVersion, request.WaivePhysicalHandling, request.WaiverReason), ct);
+            request.SettlementMethod, request.ExpectedVersion, request.WaivePhysicalHandling, request.WaiverReason, request.ResolutionType), ct);
 
     [HttpGet("{id:guid}")]
     public Task<ComplaintResult> Get(Guid id, CancellationToken ct) => service.GetAsync(id, ActorId(), Role(), ct);
@@ -60,7 +60,7 @@ public sealed class ComplaintsController(ComplaintService service) : ControllerB
     public Task<ComplaintResult> Approve(Guid id, ApproveComplaintRequest request, CancellationToken ct) =>
         service.ResolveAsync(id, ActorId(),
             new(string.IsNullOrWhiteSpace(request.Note) ? "Approved" : request.Note, true, request.ApprovedQuantity,
-                request.SettlementMethod, request.ExpectedVersion, request.WaivePhysicalHandling, request.WaiverReason), ct);
+                request.SettlementMethod, request.ExpectedVersion, request.WaivePhysicalHandling, request.WaiverReason, request.ResolutionType), ct);
 
     [Authorize]
     [HttpPost("{id:guid}/complete-handling")]

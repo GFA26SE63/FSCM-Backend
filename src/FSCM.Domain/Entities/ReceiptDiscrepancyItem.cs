@@ -7,6 +7,7 @@ public sealed class ReceiptDiscrepancyItem
     public Guid Id { get; set; }
     public Guid ReceiptDiscrepancyId { get; set; }
     public Guid? BatchId { get; set; }
+    public Guid? BatchQrLabelId { get; set; }
     public Guid? ShipmentId { get; set; }
     public Guid? AllocationPlanPriceId { get; set; }
     public Guid? AllocationId { get; set; }

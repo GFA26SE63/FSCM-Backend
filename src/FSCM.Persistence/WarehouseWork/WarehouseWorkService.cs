@@ -479,6 +479,20 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         var cartonIds = manifest.Cartons.Select(c => c.Id).ToArray();
         var cachedCartonIds = await db.Set<FactoryCarton>().Where(c => cartonIds.Contains(c.Id)).Select(c => c.Id).ToArrayAsync(ct);
         foreach (var carton in manifest.Cartons.Where(c => !cachedCartonIds.Contains(c.Id))) db.Add(carton);
+        await StockFactoryCartonsAsync(d, manifest with { Batch = fb }, accepted, actor, ct);
+        p.ReceiptInspectionJson = inspectionJson;
+        p.Status = "Received"; p.ReceiptDocumentId = d.Id; p.ReceivedAt = clock.GetUtcNow(); p.Version++;
+        db.Add(new FactoryReceiptSync { PalletId = p.Id, ReceiptDocumentId = d.Id, WarehouseId = d.WarehouseId, ReceivedAt = p.ReceivedAt.Value, ReceiptInspectionJson = inspectionJson });
+        d.Version++;
+        await db.SaveChangesAsync(ct);
+        return d.Id;
+    }
+
+    private async Task StockFactoryCartonsAsync(WarehouseDocument d, PalletManifest manifest, HashSet<string> accepted, Guid actor, CancellationToken ct)
+    {
+        var fb = manifest.Batch;
+        var today = FactoryTraceabilityService.VietnamDate(clock.GetUtcNow());
+        var product = await db.ProductRecords.AsNoTracking().SingleAsync(row => row.Id == fb.ProductId, ct);
         var warehouse = await db.WarehouseRecords.SingleAsync(x => x.Id == d.WarehouseId, ct);
         var batch = await db.BatchRecords.SingleOrDefaultAsync(x => x.WarehouseId == d.WarehouseId &&
             x.FactoryProductionBatchId == fb.Id && x.WarehouseReceiptDate == today, ct);
@@ -516,12 +530,6 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             Event(label, d, actor, "Received", "InTransit", "Available");
         }
         if (quantity > 0) Ledger(d, batch, balance, actor, quantity, 0, InventoryTransactionTypes.PurchaseReceipt);
-        p.ReceiptInspectionJson = inspectionJson;
-        p.Status = "Received"; p.ReceiptDocumentId = d.Id; p.ReceivedAt = clock.GetUtcNow(); p.Version++;
-        db.Add(new FactoryReceiptSync { PalletId = p.Id, ReceiptDocumentId = d.Id, WarehouseId = d.WarehouseId, ReceivedAt = p.ReceivedAt.Value, ReceiptInspectionJson = inspectionJson });
-        d.Version++;
-        await db.SaveChangesAsync(ct);
-        return d.Id;
     }
 
     public Task<Guid> CancelRequestAsync(Guid id, int version, Guid actor, string role, CancellationToken ct) =>
@@ -715,14 +723,15 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             SourceId = d.Id, ReferenceCode = d.Code, PhysicalQuantityDelta = physical, ReservedQuantityDelta = reserved,
             PhysicalQuantityAfter = balance.PhysicalQuantity, ReservedQuantityAfter = balance.ReservedQuantity,
             AvailableQuantityAfter = balance.AvailableQuantity, OccurredAt = clock.GetUtcNow() });
-    private async Task<T> Atomic<T>(Func<Task<T>> operation, CancellationToken ct)
+    private async Task<T> Atomic<T>(Func<Task<T>> operation, CancellationToken ct,
+        IsolationLevel isolationLevel = IsolationLevel.Serializable)
     {
         try
         {
             return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
             {
                 db.ChangeTracker.Clear();
-                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await using var tx = await db.Database.BeginTransactionAsync(isolationLevel, ct);
                 var result = await operation();
                 await tx.CommitAsync(ct);
                 return result;

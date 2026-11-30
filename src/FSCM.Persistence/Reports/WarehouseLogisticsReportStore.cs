@@ -60,8 +60,9 @@ public sealed class WarehouseLogisticsReportStore(AppDbContext db) : IWarehouseL
         // Not limited to the period: sales history fills the best-seller list, write-offs are the "Hủy" column.
         var lifetime = await db.InventoryTransactionRecords.AsNoTracking()
             .Where(t => warehouseIds.Contains(t.WarehouseId)
-                && (t.TransactionType == InventoryTransactionTypes.SalesIssue
-                    || t.TransactionType == InventoryTransactionTypes.WriteOff))
+                && (t.TransactionType == InventoryTransactionTypes.WriteOff ||
+                    t.TransactionType == InventoryTransactionTypes.SalesIssue && !db.ShipmentRecords.Any(shipment =>
+                        shipment.Id == t.SourceId && shipment.RetryOfShipmentId != null)))
             .GroupBy(t => new { t.WarehouseId, t.ProductId, t.TransactionType })
             .Select(g => new WarehouseLogisticsMovementRow(g.Key.WarehouseId, g.Key.ProductId, g.Key.TransactionType,
                 g.Sum(t => t.PhysicalQuantityDelta)))

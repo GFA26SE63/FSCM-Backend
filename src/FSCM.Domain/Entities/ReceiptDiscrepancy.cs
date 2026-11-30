@@ -22,7 +22,9 @@ public sealed class ReceiptDiscrepancy
     public decimal? ApprovedQuantity { get; set; }
     public decimal? HandledQuantity { get; set; }
     public bool RequiresCollection { get; set; }
+    public bool ZeroCollectionWaived { get; set; }
     public bool PhysicalHandlingCompleted { get; set; }
+    public bool WarehouseReceiptRequired { get; set; }
     public bool FinancialAdjustmentApplied { get; set; }
     public decimal DebtOffsetAmount { get; set; }
     public decimal RefundAmount { get; set; }

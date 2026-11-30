@@ -440,6 +440,44 @@ public sealed class WarehouseDocumentsPostgresTests
         Assert.Contains("Damaged", acknowledged.ReceiptInspectionJson!);
         Assert.Contains("Missing", acknowledged.ReceiptInspectionJson!);
         await SetPackagingAsync(1);
+        var postedSource = await Call(s => s.GetAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        var lateCode = missingManifest.Cartons[0].Code;
+        var supplementRequest = new InspectedPalletRequest(missingManifest.Pallet.Code, postedSource.Document.Version, [],
+            Supplement: new(Guid.NewGuid(), missingManifest.Pallet.Code, [lateCode], "Late carton"));
+        var supplementalReceipt = await Call(s => s.ReceiveFactorySupplementAsync(inspectionReceipt,
+            supplementRequest, keeper, SystemRoles.WarehouseKeeper, default));
+        Assert.Equal(supplementalReceipt, await Call(s => s.ReceiveFactorySupplementAsync(inspectionReceipt,
+            supplementRequest, keeper, SystemRoles.WarehouseKeeper, default)));
+        Assert.Single((await Call(s => s.GetAsync(supplementalReceipt, keeper, SystemRoles.WarehouseKeeper, default))).Cartons);
+        var originalReports = await Call(s => s.ReceiptReportsAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        var supplemented = Assert.Single(originalReports, row => row.PalletCode == missingManifest.Pallet.Code);
+        Assert.Equal(3, supplemented.Cartons.Count(row => row.Disposition == "Missing"));
+        Assert.Equal(2, supplemented.MissingCartonCodes!.Length);
+        await SetPackagingAsync(2);
+        var freshProduction = await Factory(s => s.SimulateAsync(productionData with { PalletCount = 1, CartonsPerPallet = 2 },
+            "replacement-pallet", admin, default));
+        await Factory(s => s.DispatchAsync(freshProduction, source, default));
+        var fresh = (await Factory(s => s.ListAsync(default))).Single(row => row.Batch.Id == freshProduction).Pallets.Single();
+        var previewReceipt = await Call(s => s.CreateFactoryAsync(new(source), "replacement-preview", keeper, SystemRoles.WarehouseKeeper, default));
+        var replacementManifest = await Call(s => s.PreviewPalletAsync(previewReceipt, fresh.Code, keeper, SystemRoles.WarehouseKeeper, default));
+        postedSource = await Call(s => s.GetAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        var receivedReplacement = await Call(s => s.ReceiveFactorySupplementAsync(inspectionReceipt,
+            supplementRequest with { PalletCode = fresh.Code, ExpectedVersion = postedSource.Document.Version,
+                Supplement = new(Guid.NewGuid(), missingManifest.Pallet.Code, [replacementManifest.Cartons[0].Code], "Replacement carton") },
+            keeper, SystemRoles.WarehouseKeeper, default));
+        Assert.NotEqual(supplementalReceipt, receivedReplacement);
+        var latestReport = Assert.Single(await Call(s => s.ReceiptReportsAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default)),
+            row => row.PalletCode == missingManifest.Pallet.Code);
+        Assert.Single(latestReport.MissingCartonCodes!);
+        Assert.Equal(2, latestReport.Supplements!.Length);
+        postedSource = await Call(s => s.GetAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        await Call(s => s.ReceiveFactorySupplementAsync(inspectionReceipt,
+            supplementRequest with { PalletCode = fresh.Code, ExpectedVersion = postedSource.Document.Version,
+                Supplement = new(Guid.NewGuid(), missingManifest.Pallet.Code, [replacementManifest.Cartons[1].Code], "Replacement carton arrived later") },
+            keeper, SystemRoles.WarehouseKeeper, default));
+        Assert.Empty(Assert.Single(await Call(s => s.ReceiptReportsAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default)),
+            row => row.PalletCode == missingManifest.Pallet.Code).MissingCartonCodes!);
+        await SetPackagingAsync(1);
         var splitProduction = await Factory(s => s.SimulateAsync(productionData with { PalletCount = 2, CartonsPerPallet = 1 }, "split-dispatch-production", admin, default));
         var split = (await Factory(s => s.ListAsync(default))).Single(x => x.Batch.Id == splitProduction);
         await Factory(s => s.DispatchAsync(splitProduction, source, default, [split.Pallets[0].Id]));

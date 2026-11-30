@@ -1,6 +1,10 @@
 using System.Security.Claims;
 using FSCM.Application.Features.Picking;
 using FSCM.API.Infrastructure;
+using FSCM.Application.Features.QrLabels;
+using FSCM.Application.Features.Payments;
+using FSCM.Application.Features.Refunds;
+using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Authorization;
 using FSCM.Persistence.WarehouseWork;
 using Microsoft.AspNetCore.Authorization;
@@ -19,6 +23,48 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     public object IssueWorkflow() => new { Version = 2, IssueBeforeScan = true, StableIssueId = true };
     [HttpGet]
     public Task<WarehouseWorkResult[]> List(CancellationToken ct) => service.ListAsync(Actor, Role, ct);
+    [HttpGet("returns")]
+    public Task<WarehouseReturnResult[]> ListReturns(CancellationToken ct) => service.ListReturnsAsync(Actor, Role, ct);
+    [HttpPost("returns")]
+    public Task<WarehouseReturnResult> OpenReturn(OpenWarehouseReturnRequest request, CancellationToken ct) =>
+        service.OpenReturnAsync(request, Actor, Role, ct);
+    [HttpPost("returns/{id:guid}/collect")]
+    public Task<WarehouseReturnResult> CollectReturn(Guid id, CollectWarehouseReturnRequest request, CancellationToken ct) =>
+        service.CollectReturnAsync(id, request, Actor, Role, ct);
+    [HttpPost("replacement-issues/{id:guid}")]
+    public Task<ShipmentResult> IssueReplacement(Guid id, IssueReplacementRequest request, CancellationToken ct) =>
+        service.IssueReplacementAsync(id, request, Actor, Role, ct);
+    [HttpPost("delivery-loss/{id:guid}")]
+    public Task<WarehouseReturnResult> ReportDeliveryLoss(Guid id, ReportDeliveryLossRequest request, CancellationToken ct) =>
+        service.ReportDeliveryLossAsync(id, request, Actor, Role, ct);
+    [HttpPost("delivery-loss/{id:guid}/confirm")]
+    public Task<WarehouseReturnResult> ConfirmDeliveryLoss(Guid id, ConfirmDeliveryLossRequest request, CancellationToken ct) =>
+        service.ConfirmDeliveryLossAsync(id, request, Actor, Role, ct);
+    [HttpGet("redelivery-issues")]
+    public Task<RedeliveryIssueCandidate[]> ListRedeliveryIssues(CancellationToken ct) =>
+        service.ListRedeliveryIssuesAsync(Actor, Role, ct);
+    [HttpPost("redelivery-issues/{id:guid}")]
+    public Task<ShipmentResult> IssueRedelivery(Guid id, IssueRedeliveryRequest request, CancellationToken ct) =>
+        service.IssueRedeliveryAsync(id, request, Actor, Role, ct);
+    [HttpPost("returns/{id:guid}/zero-collection")]
+    public Task<WarehouseReturnResult> ResolveZeroCollection(Guid id, ZeroCollectionRequest request, CancellationToken ct) =>
+        service.ResolveZeroCollectionAsync(id, request, Actor, Role, ct);
+    [HttpGet("replacement-issues")]
+    public Task<ReplacementIssueCandidate[]> ListReplacementIssues(CancellationToken ct) =>
+        service.ListReplacementIssuesAsync(Actor, Role, ct);
+    [HttpPost("returns/{id:guid}/inspect")]
+    public Task<WarehouseReturnResult> InspectReturn(Guid id, InspectWarehouseReturnRequest request, CancellationToken ct) =>
+        service.InspectReturnAsync(id, request, Actor, Role, ct);
+    [HttpPost("returns/{id:guid}/post")]
+    public Task<WarehouseReturnResult> PostReturn(Guid id, PostWarehouseReturnRequest request, CancellationToken ct) =>
+        service.PostReturnAsync(id, request, Actor, Role, ct);
+    [HttpPost("returns/{id:guid}/dispose")]
+    public Task<WarehouseReturnResult> DisposeReturn(Guid id, DisposeWarehouseReturnRequest request, CancellationToken ct) =>
+        service.DisposeReturnAsync(id, request, Actor, Role, ct);
+    [HttpPost("returns/{id:guid}/close-undelivered")]
+    public Task<WarehouseReturnResult> CloseUndeliveredReturn(Guid id, CloseUndeliveredReturnRequest request, [FromServices] PaymentService payments,
+        [FromServices] IPaymentPlanService paymentPlan, [FromServices] RefundService refunds, CancellationToken ct) =>
+        service.CloseUndeliveredReturnAsync(id, request, Actor, Role, payments, paymentPlan, refunds, ct);
     [HttpGet("{id:guid}")]
     public Task<WarehouseWorkResult> Get(Guid id, CancellationToken ct) => service.GetAsync(id, Actor, Role, ct);
     [HttpGet("factory-pending")]
@@ -86,7 +132,9 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [HttpPost("{id:guid}/receive-pallet")]
     [Authorize]
     public async Task<WarehouseWorkResult> ReceivePallet(Guid id, InspectedPalletRequest request, CancellationToken ct) =>
-        await Get(await service.ReceiveInspectedPalletAsync(id, request, Actor, Role, ct), ct);
+        await Get(request.Supplement is null
+            ? await service.ReceiveInspectedPalletAsync(id, request, Actor, Role, ct)
+            : await service.ReceiveFactorySupplementAsync(id, request, Actor, Role, ct), ct);
     public sealed record ScanRequest(string CartonId, int ExpectedVersion);
     public sealed record PostRequest(int ExpectedVersion);
     public sealed record RemoveCartonRequest(string CartonCode, string? ReplacementCode, string Reason, int ExpectedVersion);
