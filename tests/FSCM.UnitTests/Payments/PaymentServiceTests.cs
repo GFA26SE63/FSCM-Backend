@@ -110,11 +110,12 @@ public sealed class PaymentServiceTests
     }
 
     [Fact]
-    public async Task Full_credit_collection_rechecks_completion_and_closes_delivered_order()
+    public async Task Full_credit_collection_closes_delivered_order_during_complaint_window()
     {
         var fixture = new Fixture();
         fixture.CompletionStore.Views[fixture.Order.Id] = new(
-            fixture.Order.Id, OrderStatuses.Delivered, PaymentSettled: true, HasOpenComplaint: false);
+            fixture.Order.Id, OrderStatuses.Delivered, PaymentSettled: true, HasOpenComplaint: false,
+            DeliveredAt: Now.AddHours(-1), CompletionGraceDays: 3, HasCollectedCreditPayment: true);
 
         await fixture.CollectAsync(
             Guid.NewGuid(), SystemRoles.Operator, PaymentCollectionMethods.BankTransfer);
