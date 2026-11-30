@@ -34,7 +34,9 @@ public sealed class GiftReceiptConfirmationApiTests
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", identity.CreateToken(user));
             Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(path, null)).StatusCode);
         }
-        Assert.Equal(0, store.Calls);
+        // Dynamic permissions allow entry; resource ownership rejects staff in the store.
+        Assert.Equal(2, store.Calls);
+        Assert.Equal(0, store.CompletedCount);
         client.DefaultRequestHeaders.Authorization = new("Bearer", identity.CreateToken(other));
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(path, null)).StatusCode);
         client.DefaultRequestHeaders.Authorization = new("Bearer", identity.CreateToken(owner));

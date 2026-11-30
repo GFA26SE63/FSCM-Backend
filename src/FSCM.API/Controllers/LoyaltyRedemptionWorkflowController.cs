@@ -1,6 +1,5 @@
 using System.Security.Claims;
 using FSCM.Application.Features.Loyalty;
-using FSCM.Domain.Authorization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -18,7 +17,6 @@ public sealed class LoyaltyRedemptionWorkflowController(RedemptionWorkflowServic
     [HttpPost("{id:guid}/deliver")]
     public Task<RedemptionResult> Deliver(Guid id, CancellationToken ct) => service.DeliverAsync(id, ActorId(), ct);
     [HttpPost("{id:guid}/complete")]
-    [Authorize(Roles = SystemRoles.Retailer)]
     public Task<RedemptionResult> Complete(Guid id, CancellationToken ct) => service.CompleteAsync(id, ActorId(), ct);
 
     private Guid ActorId() => Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id)

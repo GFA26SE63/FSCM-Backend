@@ -23,9 +23,9 @@ load the latest assigned grants.
 - Business REST actions require both an appropriate screen grant and their
   exact `api:<Controller>.<Action>` grant. There are 284 registered operations.
   Unknown operations fail closed. Controllers use authenticated policies without
-  hardcoded role allowlists, except explicit business invariants: gift receipt
-  confirmation requires the Retailer profile and ownership of the request.
-  Even Admin cannot confirm receipt on the retailer's behalf.
+  hardcoded role allowlists. Gift receipt confirmation additionally checks ownership
+  in the persistence workflow. Even Admin cannot confirm receipt on another
+  account's behalf.
 - GraphQL authorizes each selected entity field, including aliases, before
   resolving it. Queries continue to apply server-side warehouse, territory,
   retailer and ownership filters. Shared warehouse endpoints additionally check
@@ -58,7 +58,7 @@ transaction as the permission change.
 
 `mobile-rt-gifts` includes `api:LoyaltyRedemptionWorkflow.Complete`.
 Selecting/saving this screen grants the operation; removing the screen revokes it.
-The endpoint still requires Retailer ownership and Delivered state. Portal staff
+The workflow still requires retailer ownership and Delivered state. Portal staff
 retain approval/rejection/delivery recording, not customer receipt confirmation.
 
 From the backend directory, apply the data-only permission migration with:
