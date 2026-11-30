@@ -417,6 +417,13 @@ public sealed partial class WarehouseConfigurationService(
             case BackgroundJobSettings.OrderDeadlineKey:
                 BackgroundJobSettings.Validate(key, value);
                 break;
+            case BusinessConfigurationKeys.RetailerCreditTermDays:
+                if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is < 1 or > 100 ||
+                    value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.Number || !item.TryGetInt32(out var days) || days is < 0 or > 3650) ||
+                    value.EnumerateArray().Select(item => item.GetInt32()).Distinct().Count() != value.GetArrayLength() ||
+                    !value.EnumerateArray().Any(item => item.GetInt32() == 0))
+                    throw WarehouseConfigurationOperationException.Validation("Credit terms must contain unique whole days from 0 to 3650, including 0 (prepaid).");
+                break;
             case BusinessConfigurationKeys.AllocationWeights:
                 if (value.ValueKind != JsonValueKind.Object ||
                     !TryGetDecimal(value, "expiry", out var expiry) ||
