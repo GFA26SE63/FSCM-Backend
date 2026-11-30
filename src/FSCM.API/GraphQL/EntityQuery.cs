@@ -226,7 +226,7 @@ public sealed class EntityQuery(EntityQueryAccess access)
     public IQueryable<SalesGroupMember> SalesGroupMembers([Service] IEntityQueryService source) => source.Query<SalesGroupMember>(access);
     [UsePaging(typeof(DomainEntityObjectType<Retailer>), ConnectionName = "EntityRetailers", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<Retailer> Retailers([Service] IEntityQueryService source, string? search = null) =>
-        RetailerSearch.Apply(source.Query<Retailer>(access), source.Query<RetailerDeclarationContact>(access), search);
+        source.SearchRetailers(access, search);
     [UsePaging(typeof(DomainEntityObjectType<RetailerSalesAssignment>), ConnectionName = "EntityRetailerSalesAssignments", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<RetailerSalesAssignment> RetailerSalesAssignments([Service] IEntityQueryService source) => source.Query<RetailerSalesAssignment>(access);
     [UsePaging(typeof(DomainEntityObjectType<RetailerProductMlor>), ConnectionName = "EntityRetailerProductMlors", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
