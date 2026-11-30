@@ -17,7 +17,7 @@ internal sealed class EnumCodeConverter(string family) : ValueConverter<string, 
             ["InventoryTransactionType"] = ["PurchaseReceipt", "CustomerReturnReceipt", "AdjustmentIncrease", "SalesIssue", "ReplacementIssue", "WriteOff", "AdjustmentDecrease", "OrderReserve", "OrderRelease", "TransferReserve", "TransferRelease"],
             ["ClaimStatus"] = ["Submitted", "UnderReview", "Rejected", "Approved", "Resolved", "Cancelled"],
             ["ClaimResolutionType"] = ["Replacement", "FinancialAdjustment"],
-            ["ReplacementStatus"] = ["Approved", "Preparing", "Shipped", "Received"],
+            ["ReplacementStatus"] = ["Approved", "Preparing", "Shipped", "Received", "Cancelled"],
             ["PickingStatus"] = ["Pending", "InProgress", "Completed", "Exception"]
         };
 

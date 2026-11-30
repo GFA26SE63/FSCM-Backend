@@ -228,7 +228,8 @@ public sealed class PaymentService(
         string operationKey,
         Guid actorUserId,
         string actorRole,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool closedUndeliveredShipment = false)
     {
         operationKey = NormalizeOperationKey(operationKey);
         var reason = string.IsNullOrWhiteSpace(data.Reason)
@@ -256,7 +257,7 @@ public sealed class PaymentService(
         {
             var view = await store.FindByOrderAsync(orderId, true, transactionCancellationToken)
                 ?? throw PaymentOperationException.NotFound("Payment was not found.");
-            if (!view.Payment.DeliveredDate.HasValue)
+            if (!view.Payment.DeliveredDate.HasValue && !closedUndeliveredShipment)
                 throw PaymentOperationException.Conflict(
                     "A payment obligation can only be adjusted after complete receipt.");
             if (view.Payment.Version != data.ExpectedVersion)
