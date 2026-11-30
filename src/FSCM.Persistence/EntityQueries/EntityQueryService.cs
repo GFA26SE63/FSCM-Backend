@@ -12,6 +12,15 @@ public sealed class EntityQueryService(AppDbContext dbContext) : IEntityQuerySer
     public IQueryable<TEntity> Query<TEntity>(EntityQueryAccess access) where TEntity : class =>
         OrderByPrimaryKey(QueryWithGrants<TEntity>(access));
 
+    public IQueryable<Retailer> SearchRetailers(EntityQueryAccess access, string? search)
+    {
+        var retailers = Query<Retailer>(access);
+        // Only the existence of a phone on an already-visible retailer can affect the result.
+        var accounts = dbContext.UserAccountRecords.AsNoTracking().Where(account =>
+            retailers.Any(retailer => retailer.UserAccountId == account.Id));
+        return RetailerSearch.Apply(retailers, accounts, search);
+    }
+
     private IQueryable<TEntity> OrderByPrimaryKey<TEntity>(IQueryable<TEntity> query) where TEntity : class
     {
         var key = dbContext.Model.FindEntityType(typeof(TEntity))?.FindPrimaryKey()
