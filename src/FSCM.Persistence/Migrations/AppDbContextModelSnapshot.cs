@@ -3559,6 +3559,9 @@ namespace FSCM.Persistence.Migrations
                     b.Property<Guid?>("BatchId")
                         .HasColumnType("uuid");
 
+                    b.Property<string[]>("CartonCodes")
+                        .HasColumnType("text[]");
+
                     b.Property<string>("EvidenceBlobUrl")
                         .HasColumnType("text");
 
