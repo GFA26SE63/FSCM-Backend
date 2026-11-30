@@ -154,7 +154,12 @@ public sealed class InternalTransferService(IInternalTransferStore store, TimePr
         Guid userId, string reason, CancellationToken cancellationToken) => ChangeDecisionAsync(id,
             expectedVersion, operationKey, userId, false, reason, cancellationToken);
 
-    public async Task<InternalTransferResult> DispatchAsync(
+    public Task<InternalTransferResult> DispatchAsync(
+        Guid id, DispatchInternalTransferData data, string operationKey, Guid userId, string role,
+        CancellationToken cancellationToken) =>
+        store.ExecuteDispatchAsync(token => DispatchCoreAsync(id, data, operationKey, userId, role, token), cancellationToken);
+
+    private async Task<InternalTransferResult> DispatchCoreAsync(
         Guid id, DispatchInternalTransferData data, string operationKey, Guid userId, string role,
         CancellationToken cancellationToken)
     {

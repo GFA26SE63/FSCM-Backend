@@ -1,7 +1,8 @@
+using System.Data;
 using FSCM.Application.Features.Picking;
-using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
+using FSCM.Persistence.Shipments;
 using Microsoft.EntityFrameworkCore;
 
 namespace FSCM.Persistence.WarehouseWork;
@@ -26,10 +27,7 @@ public sealed partial class WarehouseWorkService
         var quantity = await db.Set<WarehouseTransferItem>().Where(x => x.WarehouseTransferId == id).SumAsync(x => x.DispatchedQuantity, ct);
         if (vehicle.Capacity < quantity)
             throw PickingOperationException.Conflict("Sức chứa xe không đủ cho số carton cần luân chuyển.");
-        var busy = await db.Set<WarehouseTransfer>().AnyAsync(x => x.Id != id && x.Status == "InTransit" &&
-            (x.DriverId == driverId || x.VehicleId == vehicleId), ct) ||
-            await db.ShipmentRecords.AnyAsync(x => x.Status == ShipmentStatuses.Delivering &&
-                (x.DriverId == driverId || x.VehicleId == vehicleId), ct);
+        var busy = await TransportOccupancy.IsBusyAsync(db, driverId, vehicleId, null, id, ct);
         if (busy) throw PickingOperationException.Conflict("Xe hoặc tài xế đang thực hiện chuyến khác.");
         var now = clock.GetUtcNow();
         transfer.DriverId = driver.Id; transfer.VehicleId = vehicle.Id;
@@ -41,7 +39,7 @@ public sealed partial class WarehouseWorkService
             FromStatus = "Approved", ToStatus = "InTransit", Note = "Đã gán xe và tài xế.", OccurredAt = now });
         await db.SaveChangesAsync(ct);
         return true;
-    }, ct);
+    }, ct, IsolationLevel.ReadCommitted);
 
     private async Task EnsureTransferMayReceiveAsync(WarehouseDocument issue, CancellationToken ct)
     {

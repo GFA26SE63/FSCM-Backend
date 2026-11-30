@@ -4,6 +4,7 @@ using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
+using FSCM.Persistence.Shipments;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -25,14 +26,21 @@ public sealed class InternalTransferStore(AppDbContext dbContext) : IInternalTra
     public Task<Vehicle?> FindVehicleAsync(Guid id, CancellationToken cancellationToken) =>
         dbContext.VehicleRecords.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
 
-    public async Task<bool> IsTransportResourceBusyAsync(Guid driverId, Guid vehicleId, Guid? excludedTransferId, CancellationToken cancellationToken)
+    public Task<bool> IsTransportResourceBusyAsync(Guid driverId, Guid vehicleId, Guid? excludedTransferId, CancellationToken cancellationToken) =>
+        TransportOccupancy.IsBusyAsync(dbContext, driverId, vehicleId, null, excludedTransferId, cancellationToken);
+
+    public async Task<InternalTransferResult> ExecuteDispatchAsync(
+        Func<CancellationToken, Task<InternalTransferResult>> operation, CancellationToken cancellationToken)
     {
-        var activeShipment = await dbContext.ShipmentRecords.AnyAsync(item =>
-            (item.DriverId == driverId || item.VehicleId == vehicleId) &&
-            item.Status == "Delivering", cancellationToken);
-        return activeShipment || await dbContext.WarehouseTransferRecords.AnyAsync(item =>
-            item.Id != excludedTransferId && (item.DriverId == driverId || item.VehicleId == vehicleId) &&
-            item.Status == InternalTransferStatuses.InTransit, cancellationToken);
+        if (dbContext.Database.CurrentTransaction is not null) return await operation(cancellationToken);
+        return await dbContext.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            dbContext.ChangeTracker.Clear();
+            await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+            var result = await operation(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return result;
+        });
     }
 
     public async Task<TransferInventoryView?> FindInventoryForUpdateAsync(Guid batchId, CancellationToken cancellationToken)

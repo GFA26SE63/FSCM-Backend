@@ -16,6 +16,7 @@ public sealed class QrLabelEventConfiguration : IEntityTypeConfiguration<QrLabel
         builder.Property(entity => entity.ToStatus).HasMaxLength(30).IsRequired();
         builder.Property(entity => entity.Quantity).HasPrecision(18, 3).IsRequired();
         builder.Property(entity => entity.ReferenceCode).HasMaxLength(100).IsRequired(false);
+        builder.Property(entity => entity.RedeliveryTraceJson).HasColumnType("jsonb");
         builder.Property(entity => entity.Note).HasMaxLength(500).IsRequired(false);
         builder.Property(entity => entity.OccurredAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.HasIndex(entity => entity.OperationKey).IsUnique();

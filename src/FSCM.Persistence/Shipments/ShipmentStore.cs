@@ -1,4 +1,6 @@
 using System.Data;
+using System.Text.Json;
+using FSCM.Persistence.WarehouseWork;
 using FSCM.Application.Features.InternalTransfers;
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Picking;
@@ -16,10 +18,9 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
 {
     public async Task<BusyTransportResult> ListBusyTransportAsync(CancellationToken ct, Guid actorId, string scopeProfile)
     {
-        var shipments = await dbContext.ShipmentRecords.AsNoTracking()
-            .Where(item => item.Status == ShipmentStatuses.Delivering &&
-                (scopeProfile == SystemRoles.Admin || scopeProfile == SystemRoles.Operator ||
-                 ReportingScopeQueries.ManagedWarehouses(dbContext, actorId).Any(w => w.Id == item.WarehouseId)))
+        var shipments = await TransportOccupancy.Shipments(dbContext).AsNoTracking()
+            .Where(item => scopeProfile == SystemRoles.Admin || scopeProfile == SystemRoles.Operator ||
+                 ReportingScopeQueries.ManagedWarehouses(dbContext, actorId).Any(w => w.Id == item.WarehouseId))
             .Select(item => new { item.DriverId, item.VehicleId }).ToArrayAsync(ct);
         var transfers = await dbContext.WarehouseTransferRecords.AsNoTracking()
             .Where(item => item.Status == InternalTransferStatuses.InTransit &&
@@ -35,6 +36,26 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
     public Task<bool> IsDocumentControlledPickingAsync(Guid pickingListId, CancellationToken ct) =>
         dbContext.WarehouseDocumentLines.AnyAsync(l => l.PickingListId == pickingListId &&
             dbContext.WarehouseDocuments.Any(d => d.Id == l.DocumentId && d.Kind == "Request" && d.Status != "Cancelled"), ct);
+    public Task<bool> HasWarehouseReturnAsync(Guid shipmentId, CancellationToken ct) =>
+        dbContext.Set<WarehouseReturnReceipt>().AnyAsync(row => (row.SourceKind == "Delivery" || row.SourceKind == "DeliveryLoss") && row.SourceId == shipmentId, ct);
+    public Task<DeliveryWarehouseReturnSummary[]> ListWarehouseReturnsAsync(Guid[] shipmentIds, CancellationToken ct) =>
+        dbContext.Set<WarehouseReturnReceipt>().AsNoTracking().Where(row => (row.SourceKind == "Delivery" || row.SourceKind == "DeliveryLoss") && shipmentIds.Contains(row.ShipmentId))
+            .Select(row => new DeliveryWarehouseReturnSummary(row.Id, row.ShipmentId, row.Code, row.Status, row.ReceivedQuantity,
+                row.Version, row.PostedAt, row.SettlementAt, row.DebtOffsetAmount, row.RefundAmount, row.RefundId, row.SourceKind)).ToArrayAsync(ct);
+    public async Task<DeliveryLossReport?> GetLossReportAsync(Guid documentId, CancellationToken ct)
+    {
+        var report = await (from receipt in dbContext.Set<WarehouseReturnReceipt>().AsNoTracking()
+                            join audit in dbContext.AuditLogRecords.AsNoTracking() on receipt.Id equals audit.EntityId
+                            where receipt.Id == documentId && receipt.SourceKind == "DeliveryLoss" &&
+                                audit.EntityName == nameof(WarehouseReturnReceipt) && audit.Action == "DeliveryLossReported"
+                            select new { receipt.CartonsJson, audit.Reason, audit.NewValues }).SingleOrDefaultAsync(ct);
+        if (report is null) return null;
+        using var values = JsonDocument.Parse(report.NewValues ?? "{}");
+        var evidence = values.RootElement.TryGetProperty("Evidence", out var item) ? item.GetString() : null;
+        var cartons = JsonSerializer.Deserialize<WarehouseReturnCarton[]>(report.CartonsJson) ?? [];
+        return new DeliveryLossReport(report.Reason, evidence, cartons.Select(carton => carton.QrCode).ToArray());
+    }
+
     public Task<bool> CanAccessWarehouseAsync(Guid userId, string role, Guid warehouseId, CancellationToken cancellationToken) =>
         role is SystemRoles.Admin or SystemRoles.Operator
             ? Task.FromResult(true)
@@ -88,6 +109,17 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
     public async Task<IReadOnlyCollection<ShipmentLabelView>> ListLabelsAsync(
         Guid shipmentId, bool forUpdate, CancellationToken cancellationToken)
     {
+        var replacement = await dbContext.ShipmentRecords.AsNoTracking().Where(row => row.Id == shipmentId && (row.ReplacementCaseId != null || row.RetryOfShipmentId != null))
+            .Select(row => row.ShipmentCode).SingleOrDefaultAsync(cancellationToken);
+        if (replacement is not null)
+        {
+            var labelIds = dbContext.QrLabelEventRecords.Where(row => row.EventType == QrLabelEventTypes.Issued && row.ReferenceCode == replacement)
+                .Select(row => row.BatchQrLabelId);
+            var replacementLabels = dbContext.BatchQrLabelRecords.Where(row => labelIds.Contains(row.Id));
+            if (!forUpdate) replacementLabels = replacementLabels.AsNoTracking();
+            return await replacementLabels.OrderBy(row => row.QrCode).Select(row => new ShipmentLabelView(row, row.BatchId))
+                .ToArrayAsync(cancellationToken);
+        }
         var shipmentInfo = await (
             from shipment in dbContext.ShipmentRecords.AsNoTracking()
             join list in dbContext.PickingListRecords.AsNoTracking()
@@ -178,7 +210,7 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
         {
             var exists = await dbContext.ShipmentRecords.AsNoTracking().AnyAsync(shipment =>
                 shipment.SalesOrderId == source.SalesOrderId &&
-                shipment.WarehouseId == source.WarehouseId, cancellationToken);
+                shipment.WarehouseId == source.WarehouseId && shipment.ReplacementCaseId == null && shipment.RetryOfShipmentId == null, cancellationToken);
             if (!exists) results.Add(source);
         }
         return results;
@@ -204,23 +236,56 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
 
     public async Task<IReadOnlyCollection<Shipment>> ListByOrderAsync(Guid orderId, CancellationToken cancellationToken) =>
         await dbContext.ShipmentRecords.AsNoTracking()
-            .Where(item => item.SalesOrderId == orderId)
+            .Where(item => item.SalesOrderId == orderId && item.ReplacementCaseId == null && item.RetryOfShipmentId == null)
             .OrderBy(item => item.ShipmentCode).ToArrayAsync(cancellationToken);
+
+    public Task<Shipment[]> ListRedeliveriesAsync(Guid shipmentId, CancellationToken ct) =>
+        dbContext.ShipmentRecords.AsNoTracking().Where(row => row.RetryOfShipmentId == shipmentId).ToArrayAsync(ct);
+
+    public async Task<bool> CompleteRedeliveryAsync(Shipment retry, DateTimeOffset now, CancellationToken ct)
+    {
+        var root = await dbContext.ShipmentRecords.SingleAsync(row => row.Id == retry.RetryOfShipmentId, ct);
+        if (root.Status != ShipmentStatuses.Exception)
+            throw ShipmentOperationException.Conflict("Phần giao gốc đã được chốt.");
+        var earlier = await dbContext.ShipmentRecords.AsNoTracking()
+            .Where(row => row.RetryOfShipmentId == root.Id && row.Id != retry.Id).SumAsync(row => row.ReceivedQuantity, ct);
+        var received = root.ReceivedQuantity + earlier + retry.ReceivedQuantity;
+        root.Version++;
+        root.UpdatedAt = now;
+        if (received != root.TotalQuantity) return false;
+        root.ReceivedQuantity = received;
+        root.ReceivedAt = now;
+        root.Status = ShipmentStatuses.Received;
+        root.ExceptionReason = null;
+        return true;
+    }
 
     public Task<Driver?> FindDriverAsync(Guid id, CancellationToken cancellationToken) =>
         dbContext.DriverRecords.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
 
+    public async Task UpdateReplacementAsync(Guid replacementId, bool received, DateTimeOffset now, CancellationToken ct)
+    {
+        var replacement = await dbContext.Set<ReplacementCase>().SingleAsync(row => row.Id == replacementId, ct);
+        replacement.Status = received ? "Received" : "Shipped";
+        replacement.UpdatedAt = now;
+        replacement.Version++;
+        if (!received)
+        {
+            replacement.ShippedAt = now;
+            return;
+        }
+        replacement.ReceivedAt = now;
+        var claim = await dbContext.ReceiptDiscrepancyRecords.SingleAsync(row => row.Id == replacement.ReceiptDiscrepancyId, ct);
+        claim.Status = "Resolved";
+        claim.ResolvedAt = now;
+        claim.Version++;
+    }
+
     public Task<Vehicle?> FindVehicleAsync(Guid id, CancellationToken cancellationToken) =>
         dbContext.VehicleRecords.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
 
-    public async Task<bool> IsTransportResourceBusyAsync(Guid driverId, Guid vehicleId, Guid? excludedShipmentId, CancellationToken cancellationToken)
-    {
-        var activeShipment = await dbContext.ShipmentRecords.AnyAsync(item => item.Id != excludedShipmentId &&
-            (item.DriverId == driverId || item.VehicleId == vehicleId) &&
-            item.Status == ShipmentStatuses.Delivering, cancellationToken);
-        return activeShipment || await dbContext.WarehouseTransferRecords.AnyAsync(item =>
-            (item.DriverId == driverId || item.VehicleId == vehicleId) && item.Status == InternalTransferStatuses.InTransit, cancellationToken);
-    }
+    public Task<bool> IsTransportResourceBusyAsync(Guid driverId, Guid vehicleId, Guid? excludedShipmentId, CancellationToken cancellationToken) =>
+        TransportOccupancy.IsBusyAsync(dbContext, driverId, vehicleId, excludedShipmentId, null, cancellationToken);
 
     /// <summary>
     /// What one shipment takes out of stock, traced back from the picking split to the hold that
@@ -377,6 +442,34 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
                 allocation.AllocatedQuantity == 0 ? 0 : allocation.NetAmount / allocation.AllocatedQuantity * item.PickedQuantity))
             .ToArrayAsync(cancellationToken);
 
+        if (shipment.ReplacementCaseId is { } replacementId)
+        {
+            var original = await (from replacement in dbContext.Set<ReplacementCase>().AsNoTracking()
+                                  join item in dbContext.ReceiptDiscrepancyItemRecords on replacement.ReceiptDiscrepancyId equals item.ReceiptDiscrepancyId
+                                  join allocation in dbContext.AllocationRecords on item.AllocationId equals allocation.Id
+                                  join line in dbContext.SalesOrderLineRecords on allocation.SalesOrderLineId equals line.Id
+                                  where replacement.Id == replacementId select line).SingleAsync(cancellationToken);
+            var labels = await ListLabelsAsync(shipment.Id, false, cancellationToken);
+            var batchIds = labels.Select(row => row.BatchId).Distinct().ToArray();
+            var codes = await dbContext.BatchRecords.Where(row => batchIds.Contains(row.Id))
+                .ToDictionaryAsync(row => row.Id, row => row.BatchCode, cancellationToken);
+            lines = labels.GroupBy(row => row.BatchId).Select(group => new ShipmentLineView(original.Id, original.LineNumber, original.ProductId,
+                original.SkuSnapshot, original.ProductNameSnapshot, group.Key, codes[group.Key], group.Sum(row => row.Label.Quantity), 0, 0)).ToArray();
+        }
+        else if (shipment.RetryOfShipmentId.HasValue)
+        {
+            var labels = await ListLabelsAsync(shipment.Id, false, cancellationToken);
+            var batchIds = labels.Select(row => row.BatchId).Distinct().ToArray();
+            var batches = await dbContext.BatchRecords.Where(row => batchIds.Contains(row.Id)).ToDictionaryAsync(row => row.Id, cancellationToken);
+            var orderLines = await dbContext.SalesOrderLineRecords.Where(row => row.SalesOrderId == order.Id).ToArrayAsync(cancellationToken);
+            lines = labels.GroupBy(row => row.BatchId).Select(group =>
+            {
+                var batch = batches[group.Key];
+                var line = orderLines.Single(row => row.ProductId == batch.ProductId);
+                return new ShipmentLineView(line.Id, line.LineNumber, line.ProductId, line.SkuSnapshot, line.ProductNameSnapshot,
+                    batch.Id, batch.BatchCode, group.Sum(row => row.Label.Quantity), 0, 0);
+            }).ToArray();
+        }
         var receipt = await dbContext.ReceiptConfirmationRecords.AsNoTracking()
             .SingleOrDefaultAsync(item => item.ShipmentId == shipment.Id, cancellationToken);
         ShipmentReceiptView? receiptView = null;
