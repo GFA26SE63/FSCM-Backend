@@ -12,6 +12,7 @@ using Microsoft.EntityFrameworkCore;
 namespace FSCM.API.Controllers;
 
 public sealed record FmcgCategoryEntry(string Name, string Description);
+public sealed record FmcgCategoryCatalogResult(int Version, DateTimeOffset? UpdatedAt, FmcgCategoryCatalogDocument Document);
 public sealed record FmcgCategoryCatalogDocument(IReadOnlyCollection<FmcgCategoryEntry> Categories);
 public sealed record FmcgCategoryEvaluationRequest(string Name, string? Description);
 public sealed record FmcgCategoryEvaluationResult(bool IsFmcgRelated, IReadOnlyCollection<string> MatchedCategories, int CatalogVersion);
@@ -24,15 +25,19 @@ public sealed class FmcgCategoryCatalogController(AppDbContext db, TimeProvider 
     internal const string Key = "FmcgCategoryCatalogJson";
 
     [HttpGet]
-    public async Task<IActionResult> Get(CancellationToken ct)
-    {
-        var row = await ActiveQuery().FirstOrDefaultAsync(ct);
-        return Ok(row is null ? new { version = 0, updatedAt = (DateTimeOffset?)null, document = new FmcgCategoryCatalogDocument([]) }
-            : new { row.Version, row.UpdatedAt, document = Parse(row.ConfigValue) });
-    }
+    public Task<FmcgCategoryCatalogResult> Get(CancellationToken ct) => ReadCurrentAsync(db, ct);
 
     [HttpGet("history"), Authorize]
-    public async Task<IReadOnlyCollection<FmcgCategoryCatalogVersionResult>> History(CancellationToken ct) =>
+    public Task<IReadOnlyCollection<FmcgCategoryCatalogVersionResult>> History(CancellationToken ct) => ReadHistoryAsync(db, ct);
+
+    internal static async Task<FmcgCategoryCatalogResult> ReadCurrentAsync(AppDbContext db, CancellationToken ct)
+    {
+        var row = await db.SystemConfigurationRecords.AsNoTracking()
+            .Where(x => x.ConfigKey == Key && x.IsActive).OrderByDescending(x => x.Version).FirstOrDefaultAsync(ct);
+        return row is null ? new(0, null, new([])) : new(row.Version, row.UpdatedAt, Parse(row.ConfigValue));
+    }
+
+    internal static async Task<IReadOnlyCollection<FmcgCategoryCatalogVersionResult>> ReadHistoryAsync(AppDbContext db, CancellationToken ct) =>
         await db.SystemConfigurationRecords.AsNoTracking().Where(x => x.ConfigKey == Key).OrderByDescending(x => x.Version)
             .Select(x => new FmcgCategoryCatalogVersionResult(x.Version, x.UpdatedAt, x.UpdatedByUserId, x.IsActive)).ToArrayAsync(ct);
 
@@ -71,5 +76,4 @@ public sealed class FmcgCategoryCatalogController(AppDbContext db, TimeProvider 
     private static string? Validate(FmcgCategoryCatalogDocument d) => d.Categories.Count == 0 ? "Danh sách categories không được rỗng." : d.Categories.Any(x => x is null || string.IsNullOrWhiteSpace(x.Name) || string.IsNullOrWhiteSpace(x.Description)) ? "Mỗi category phải có name và description." : d.Categories.GroupBy(x => Normalize(x.Name)).Any(x => x.Count() > 1) ? "Tên category không được trùng nhau." : null;
     private static bool IsMatch(string haystack, FmcgCategoryEntry x) { if (haystack.Length == 0) return false; var name = Normalize(x.Name); return haystack.Contains(name) || name.Contains(haystack) || name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(t => t.Length >= 3 && haystack.Contains(t)) || Normalize(x.Description).Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(t => t.Length >= 5 && haystack.Contains(t)); }
     private static string Normalize(string? value) => new string((value ?? "").Normalize(NormalizationForm.FormD).Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray()).Normalize(NormalizationForm.FormC).Trim().ToLowerInvariant();
-    private IQueryable<SystemConfiguration> ActiveQuery() => db.SystemConfigurationRecords.AsNoTracking().Where(x => x.ConfigKey == Key && x.IsActive).OrderByDescending(x => x.Version);
 }

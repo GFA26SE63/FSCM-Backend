@@ -71,7 +71,8 @@ public sealed class OrderCompletionService(
                 "Đơn còn khiếu nại đang xử lý.", cancellationToken);
         }
 
-        if (view.CompletionGraceDays > 0 && view.DeliveredAt is { } deliveredAt)
+        // Collecting a credit payment closes the order to new complaints.
+        if (!view.HasCollectedCreditPayment && view.CompletionGraceDays > 0 && view.DeliveredAt is { } deliveredAt)
         {
             var eligibleAt = deliveredAt.AddDays(view.CompletionGraceDays);
             if (timeProvider.GetUtcNow() < eligibleAt)
