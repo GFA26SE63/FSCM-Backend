@@ -1,18 +1,23 @@
 using FSCM.Application;
+using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.InventoryLocks;
+using FSCM.Application.Features.Orders;
+using FSCM.Application.Features.Picking;
 using FSCM.Application.Features.QrLabels;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Infrastructure;
 using FSCM.IntegrationTests.Fixtures;
 using FSCM.Persistence;
+using FSCM.Persistence.AllocationRuns;
 using FSCM.Persistence.DbContexts;
 using FSCM.Persistence.WarehouseWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using System.Net.Http.Json;
 
 namespace FSCM.IntegrationTests.Persistence;
 
@@ -35,6 +40,9 @@ public sealed class ProductionRecallPostgresTests
         }).Build();
         var services = new ServiceCollection().AddLogging().AddSingleton<IConfiguration>(config);
         services.AddApplicationServices().AddPersistenceServices(config).AddInfrastructureServices(config);
+        var factory = new RecallFactoryStub();
+        using var factoryClient = new HttpClient(factory) { BaseAddress = new Uri("http://localhost/") };
+        services.AddSingleton<IFactoryGateway>(new FactoryHttpGateway(factoryClient));
         services.AddScoped<WorkflowDatabaseFixture>();
         await using var provider = services.BuildServiceProvider();
         await using var scope = provider.CreateAsyncScope();
@@ -45,9 +53,10 @@ public sealed class ProductionRecallPostgresTests
         var operatorUser = await db.UserAccountRecords.SingleAsync(user => user.Email == "operator@fscm.local");
         var keeper = await db.UserAccountRecords.SingleAsync(user => user.Email == "warehouse.keeper@fscm.local");
         var retailer = await db.UserAccountRecords.SingleAsync(user => user.Email == "retailer@fscm.local");
-        var order = await db.SalesOrderRecords.FirstAsync();
+        var orderLine = await db.SalesOrderLineRecords.FirstAsync();
+        var order = await db.SalesOrderRecords.SingleAsync(row => row.Id == orderLine.SalesOrderId);
         var warehouses = await db.WarehouseRecords.OrderBy(row => row.Code).Take(2).ToArrayAsync();
-        var product = await db.ProductRecords.FirstAsync();
+        var product = await db.ProductRecords.SingleAsync(row => row.Id == orderLine.ProductId);
         var now = DateTimeOffset.UtcNow;
         var today = DateOnly.FromDateTime(now.UtcDateTime);
 
@@ -71,6 +80,7 @@ public sealed class ProductionRecallPostgresTests
         var transferredStock = NewStock(lot, warehouses[1]);
         var otherStock = NewStock(otherLot, warehouses[0]);
         db.AddRange(stock, transferredStock, otherStock);
+        db.AddRange(NewBalance(stock), NewBalance(transferredStock), NewBalance(otherStock));
         var root = NewLabel(stock, "CID-RECALL-01", QrLabelStatuses.Split, 3);
         var unrelated = NewLabel(otherStock, "CID-RECALL-010", QrLabelStatuses.Available, 1);
         db.AddRange(root, unrelated);
@@ -103,6 +113,22 @@ public sealed class ProductionRecallPostgresTests
         Assert.Equal(warehouses[1].Code, warehouseTarget.WarehouseCode);
         Assert.Equal(order.OrderCode, retailerTarget.OrderCode);
         Assert.Equal(order.RetailerNameSnapshot, retailerTarget.RetailerName);
+        var orderStore = scope.ServiceProvider.GetRequiredService<IOrderStore>();
+        var allocationStore = new AllocationRunStore(db);
+        var realTimeStore = scope.ServiceProvider.GetRequiredService<IRealTimeAllocationStore>();
+        var pickingStore = scope.ServiceProvider.GetRequiredService<IPickingStore>();
+        var inventory = scope.ServiceProvider.GetRequiredService<IInventoryStore>();
+        var candidates = await orderStore.ListCandidatesAsync(product.Id, default);
+        Assert.True(candidates.Single(row => row.Batch.Id == stock.Id).ProductionRecallHeld);
+        Assert.False(candidates.Single(row => row.Batch.Id == otherStock.Id).ProductionRecallHeld);
+        var available = await allocationStore.ListAvailableStockAsync([product.Id], today, default);
+        Assert.DoesNotContain(available, row => row.Batch.Id == stock.Id || row.Batch.Id == transferredStock.Id);
+        Assert.Contains(available, row => row.Batch.Id == otherStock.Id);
+        var realTime = (await realTimeStore.LoadForUpdateAsync(order.Id, default))!;
+        Assert.Equal(0m, realTime.Candidates.Single(row => row.Batch.Id == stock.Id).IssuableQuantity);
+        Assert.Equal(otherStock.Quantity, realTime.Candidates.Single(row => row.Batch.Id == otherStock.Id).IssuableQuantity);
+        Assert.True((await pickingStore.FindBatchPickStateAsync(stock.Id, default))!.HasLockRequiringResolution);
+        Assert.Equal(stock.Quantity, (await inventory.FindBatchInventoryAsync(stock.Id, default))!.ActiveLockedQuantity);
         await Assert.ThrowsAsync<InventoryOperationException>(() =>
             service.CreateAsync(new(lot.Code, "Duplicate"), operatorUser.Id, default));
         await Assert.ThrowsAsync<InventoryOperationException>(() =>
@@ -164,6 +190,32 @@ public sealed class ProductionRecallPostgresTests
         Assert.Equal(3, closed.Case.TargetCount);
         Assert.Equal(0, (await service.ListAsync(default)).Single(row => row.Id == closed.Case.Id).PendingCount);
 
+        // The factory can report a valid production code before the first pallet has reached a warehouse.
+        var incomingLot = NewLot(3);
+        const string incomingQr = "CID-RECALL-INCOMING";
+        factory.Trace = new(incomingLot, incomingLot.Sku, null, null, null, [], [incomingQr], [warehouses[0].Id]);
+        var inbound = await service.CreateAsync(new(incomingLot.Code, "Hold before receiving"), operatorUser.Id, default);
+        var incoming = Assert.Single(inbound.Targets);
+        Assert.Equal(incomingQr, incoming.QrCode);
+        Assert.Equal("FactoryPending", incoming.LabelStatus);
+        await Assert.ThrowsAsync<InventoryOperationException>(() =>
+            service.CloseAsync(inbound.Case.Id, inbound.Case.Version, operatorUser.Id, default));
+
+        var incomingStock = NewStock(incomingLot, warehouses[0]);
+        var incomingPallet = new FactoryPallet { Id = Guid.NewGuid(), ProductionBatchId = incomingLot.Id, Code = "PID-RECALL-INCOMING" };
+        db.AddRange(incomingStock, NewBalance(incomingStock), incomingPallet, NewLabel(incomingStock, incomingQr, QrLabelStatuses.Available, 1),
+            new FactoryCarton { Id = Guid.NewGuid(), PalletId = incomingPallet.Id, Code = incomingQr, Sequence = 1 });
+        await db.SaveChangesAsync();
+        Assert.True(await db.RecallHeldBatches.AnyAsync(row => row.Id == incomingStock.Id));
+        Assert.DoesNotContain(await allocationStore.ListAvailableStockAsync([product.Id], today, default),
+            row => row.Batch.Id == incomingStock.Id);
+        Assert.True(await db.RecallHeldBatches.AnyAsync(row => row.Id == stock.Id));
+        Assert.False(await db.RecallHeldBatches.AnyAsync(row => row.Id == otherStock.Id));
+        inbound = await service.RefreshAsync(inbound.Case.Id, inbound.Case.Version, operatorUser.Id, default);
+        var received = Assert.Single(inbound.Targets);
+        Assert.Equal(incoming.Id, received.Id);
+        Assert.Equal(incomingStock.Id, received.BatchId);
+
         FactoryProductionBatch NewLot(int sequence) => new()
         {
             Id = Guid.NewGuid(), Code = $"BID-RECALL-{sequence}", FactoryCode = "RECALL", ProductionLine = "A",
@@ -178,11 +230,26 @@ public sealed class ProductionRecallPostgresTests
             Quantity = 3, ProductionDate = source.ProductionDate, ExpirationDate = source.ExpirationDate,
             ExpiryStatus = "Normal", StockStatus = "Available", Version = 1, CreatedAt = now, UpdatedAt = now
         };
+        InventoryBalance NewBalance(Batch batch) => new()
+        {
+            Id = Guid.NewGuid(), BatchId = batch.Id, PhysicalQuantity = batch.Quantity,
+            AvailableQuantity = batch.Quantity, Version = 1, UpdatedAt = now
+        };
         BatchQrLabel NewLabel(Batch batch, string qr, string status, decimal quantity, BatchQrLabel? parent = null) => new()
         {
             Id = Guid.NewGuid(), BatchId = batch.Id, CurrentWarehouseId = batch.WarehouseId, QrCode = qr,
             ParentLabelId = parent?.Id, RootLabelId = parent?.Id, Status = status, Quantity = quantity,
             Version = 1, GeneratedAt = now, UpdatedAt = now
         };
+    }
+
+    private sealed class RecallFactoryStub : HttpMessageHandler
+    {
+        public FactorySourceTrace? Trace { get; set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(Trace is { } trace && request.RequestUri?.Query == $"?code={trace.Batch.Code}"
+                ? new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = JsonContent.Create(trace) }
+                : new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
     }
 }

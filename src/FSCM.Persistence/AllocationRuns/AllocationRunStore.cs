@@ -75,7 +75,8 @@ public sealed class AllocationRunStore(AppDbContext dbContext) : IAllocationRunS
         return await dbContext.BatchRecords.AsNoTracking()
             .Where(batch => ids.Contains(batch.ProductId)
                 && batch.ExpiryStatus != BatchExpiryStatuses.Expired
-                && batch.ExpirationDate > businessDate)
+                && batch.ExpirationDate > businessDate
+                && !dbContext.RecallHeldBatches.Any(held => held.Id == batch.Id))
             .Join(dbContext.InventoryBalanceRecords.AsNoTracking(),
                 batch => batch.Id, balance => balance.BatchId,
                 (batch, balance) => new { batch, balance })
@@ -153,6 +154,7 @@ public sealed class AllocationRunStore(AppDbContext dbContext) : IAllocationRunS
             .Where(pool => pool.AllocationRunId == runId && pool.RemainingQuantity > 0)
             .Join(dbContext.BatchRecords.AsNoTracking(),
                 pool => pool.BatchId, batch => batch.Id, (pool, batch) => new { pool, batch })
+            .Where(item => !dbContext.RecallHeldBatches.Any(held => held.Id == item.batch.Id))
             .Join(dbContext.WarehouseRecords.AsNoTracking(),
                 item => item.pool.WarehouseId, warehouse => warehouse.Id,
                 (item, warehouse) => new PlannerBatch(
@@ -282,11 +284,13 @@ public sealed class AllocationRunStore(AppDbContext dbContext) : IAllocationRunS
             .GroupBy(item => item.BatchId)
             .Select(group => new { BatchId = group.Key, Locked = group.Sum(item => item.LockedQuantity) })
             .ToDictionaryAsync(item => item.BatchId, item => item.Locked, cancellationToken);
+        var recalled = (await dbContext.RecallHeldBatches.Where(batch => batchIds.Contains(batch.Id))
+            .Select(batch => batch.Id).ToArrayAsync(cancellationToken)).ToHashSet();
 
         return rows
             .Select(item => new ReservableAllocation(
                 item.allocation, item.batch, item.balance, heldSet.Contains(item.allocation.Id),
-                lockedByBatch.GetValueOrDefault(item.batch.Id)))
+                recalled.Contains(item.batch.Id) ? item.balance.PhysicalQuantity : lockedByBatch.GetValueOrDefault(item.batch.Id)))
             .ToArray();
     }
 

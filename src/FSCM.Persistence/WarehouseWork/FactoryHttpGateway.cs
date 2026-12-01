@@ -17,6 +17,7 @@ public interface IFactoryGateway
     Task<PalletManifest> ManifestAsync(string code, CancellationToken ct);
     Task<FactorySourceTrace> TraceAsync(string code, CancellationToken ct);
     Task<Guid> AcknowledgeReceiptAsync(FactoryReceiptSync receipt, CancellationToken ct);
+    Task AcknowledgeSupplementAsync(FactoryReceiptSupplementSync receipt, CancellationToken ct);
     Task<FactoryPalletDispatchInfo[]> PalletDispatchInfoAsync(Guid[] palletIds, CancellationToken ct);
 }
 
@@ -55,9 +56,19 @@ public sealed class FactoryHttpGateway(HttpClient http) : IFactoryGateway
             throw PickingOperationException.Conflict("Traceability chưa xác nhận chi tiết kiểm đếm; cần cập nhật dịch vụ nguồn.");
         return response.Id;
     }
+    public async Task AcknowledgeSupplementAsync(FactoryReceiptSupplementSync receipt, CancellationToken ct)
+    {
+        var response = await Send<SupplementAcknowledgement>(HttpMethod.Post, "api/integration/receipt-supplements", new {
+            receipt.ReceiptDocumentId, receipt.ReceiptCode, receipt.OriginalReceiptDocumentId, receipt.OriginalPalletId,
+            receipt.ReceivedPalletId, receipt.WarehouseId, receipt.CoveredCartonCodes, receipt.ReceivedCartonCodes, receipt.ReceivedAt
+        }, ct);
+        if (response.Id != receipt.ReceiptDocumentId)
+            throw PickingOperationException.Conflict("Traceability chưa xác nhận đúng phiếu nhận bổ sung.");
+    }
     public Task<FactoryPalletDispatchInfo[]> PalletDispatchInfoAsync(Guid[] palletIds, CancellationToken ct) =>
         palletIds.Length == 0 ? Task.FromResult(Array.Empty<FactoryPalletDispatchInfo>()) :
         Send<FactoryPalletDispatchInfo[]>(HttpMethod.Get, "api/integration/pallets/dispatch-info?" +
             string.Join("&", palletIds.Distinct().Select(id => $"palletIds={id:D}")), null, ct);
     private sealed record Acknowledgement(Guid Id, string? ReceiptInspectionJson);
+    private sealed record SupplementAcknowledgement(Guid Id);
 }

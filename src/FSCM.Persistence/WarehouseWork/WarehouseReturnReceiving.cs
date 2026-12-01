@@ -239,7 +239,7 @@ public sealed partial class WarehouseWorkService
         }
         foreach (var group in newlyReceived.Where(row => row.Disposition == AcceptedReturn).GroupBy(row => row.BatchId))
         {
-            await AddReturnedStockAsync(receipt, group.Key, group.Sum(row => row.Quantity), actor, now, ct);
+            await AddReturnedStockAsync(receipt, group.Key, group.Sum(row => row.Quantity), actor, now, ct, checkProductionRecall: false);
         }
         receipt.ReceivedQuantity = received;
         receipt.CartonsJson = JsonSerializer.Serialize(finalized);
@@ -259,10 +259,10 @@ public sealed partial class WarehouseWorkService
     }, ct);
 
     private async Task AddReturnedStockAsync(WarehouseReturnReceipt receipt, Guid batchId, decimal quantity,
-        Guid actor, DateTimeOffset now, CancellationToken ct)
+        Guid actor, DateTimeOffset now, CancellationToken ct, bool checkProductionRecall = true)
     {
         var batch = await db.BatchRecords.SingleAsync(row => row.Id == batchId, ct);
-        await ValidBatch(batch, receipt.WarehouseId, ct);
+        await ValidBatch(batch, receipt.WarehouseId, ct, checkProductionRecall);
         var balance = await db.InventoryBalanceRecords.SingleAsync(row => row.BatchId == batch.Id, ct);
         balance.PhysicalQuantity += quantity;
         balance.AvailableQuantity = balance.PhysicalQuantity - balance.ReservedQuantity;
