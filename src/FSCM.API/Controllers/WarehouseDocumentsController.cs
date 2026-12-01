@@ -62,6 +62,12 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [HttpPost("returns/{id:guid}/dispose")]
     public Task<WarehouseReturnResult> DisposeReturn(Guid id, DisposeWarehouseReturnRequest request, CancellationToken ct) =>
         service.DisposeReturnAsync(id, request, Actor, Role, ct);
+    [HttpGet("{id:guid}/quarantine")]
+    public Task<DocumentQuarantineCarton[]> ListDocumentQuarantine(Guid id, CancellationToken ct) =>
+        service.ListDocumentQuarantineAsync(id, Actor, Role, ct);
+    [HttpPost("{id:guid}/quarantine/resolve")]
+    public async Task<WarehouseWorkResult> ResolveDocumentQuarantine(Guid id, ResolveDocumentQuarantineRequest request, CancellationToken ct) =>
+        await Get(await service.ResolveDocumentQuarantineAsync(id, request, Actor, Role, ct), ct);
     [HttpPost("returns/{id:guid}/close-undelivered")]
     public Task<WarehouseReturnResult> CloseUndeliveredReturn(Guid id, CloseUndeliveredReturnRequest request, [FromServices] PaymentService payments,
         [FromServices] IPaymentPlanService paymentPlan, [FromServices] RefundService refunds, CancellationToken ct) =>
@@ -137,13 +143,15 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
             ? await service.ReceiveInspectedPalletAsync(id, request, Actor, Role, ct)
             : await service.ReceiveFactorySupplementAsync(id, request, Actor, Role, ct), ct);
     public sealed record ScanRequest(string CartonId, int ExpectedVersion);
-    public sealed record PostRequest(int ExpectedVersion, ReceiptCartonInspection[]? CartonExceptions = null);
-    public sealed record RemoveCartonRequest(string CartonCode, string? ReplacementCode, string Reason, int ExpectedVersion);
+    public sealed record PostRequest(int ExpectedVersion, ReceiptCartonInspection[]? CartonExceptions = null,
+        TransferReceiptSupplementRequest? TransferSupplement = null);
+    public sealed record RemoveCartonRequest(string CartonCode, string? ReplacementCode, string Reason, int ExpectedVersion,
+        string? QuarantineLocation = null);
     [HttpPost("{id:guid}/remove-carton")]
     [Authorize]
     public async Task<WarehouseWorkResult> RemoveCarton(Guid id, RemoveCartonRequest request, CancellationToken ct) =>
         await Get(await service.RemoveCartonAsync(id, request.CartonCode, request.ReplacementCode,
-            request.Reason, request.ExpectedVersion, Actor, Role, ct), ct);
+            request.Reason, request.ExpectedVersion, Actor, Role, ct, request.QuarantineLocation), ct);
     [HttpPost("{id:guid}/picking-shortages")]
     public async Task<WarehouseWorkResult> ReportPickingShortage(Guid id, ReportPickingShortageRequest request, CancellationToken ct) =>
         await Get(await service.ReportPickingShortageAsync(id, request, Actor, Role, ct), ct);
@@ -194,8 +202,15 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
         await Get(await service.ScanAsync(id, request.CartonId, request.ExpectedVersion, Actor, Role, ct), ct);
     [HttpPost("{id:guid}/post")]
     [Authorize]
-    public async Task<WarehouseWorkResult> Post(Guid id, PostRequest request, CancellationToken ct) =>
-        await Get(await service.PostAsync(id, request.ExpectedVersion, Actor, Role, ct, request.CartonExceptions), ct);
+    public async Task<WarehouseWorkResult> Post(Guid id, PostRequest request, CancellationToken ct)
+    {
+        if (request.TransferSupplement is null)
+            return await Get(await service.PostAsync(id, request.ExpectedVersion, Actor, Role, ct, request.CartonExceptions), ct);
+        if (request.CartonExceptions is { Length: > 0 })
+            throw PickingOperationException.Validation("Ghi nhận bổ sung và ghi kết quả kiểm đếm bằng các thao tác riêng.");
+        await service.ReceiveTransferSupplementAsync(id, request.ExpectedVersion, request.TransferSupplement, Actor, Role, ct);
+        return await Get(id, ct);
+    }
     [HttpGet("{id:guid}/labels")]
     public async Task<ContentResult> Labels(Guid id, CancellationToken ct) =>
         Content(await print.Labels(id, Actor, Role, ct), "text/html; charset=utf-8");

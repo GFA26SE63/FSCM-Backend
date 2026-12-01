@@ -92,6 +92,14 @@ public sealed class WarehouseDocumentsPostgresTests
         { await using var context = new FactoryDbContext(new DbContextOptionsBuilder<FactoryDbContext>().UseNpgsql(traceTarget.ConnectionString).Options); return await action(context); }
         var keeper = await Db(db => db.UserAccountRecords.Where(u => u.Email == "warehouse.keeper@fscm.local").Select(u => u.Id).SingleAsync());
         var admin = await Db(db => db.UserAccountRecords.Where(u => u.Email == "admin@fscm.local").Select(u => u.Id).SingleAsync());
+        Assert.True(await Db(db => (from permission in db.RolePermissionRecords
+            join role in db.RoleDefinitionRecords on permission.RoleId equals role.Id
+            where role.Code == SystemRoles.WarehouseKeeper && role.IsSystem &&
+                permission.PermissionKey == "api:WarehouseDocuments.ListDocumentQuarantine"
+            select permission).AnyAsync()));
+        Assert.False(await Db(db => db.ScreenApiMappings.AnyAsync(mapping =>
+            mapping.BusinessRole == SystemRoles.WarehouseKeeper &&
+            mapping.ApiCode == "api:WarehouseDocuments.ResolveDocumentQuarantine")));
         var product = await Db(db => db.ProductRecords.Where(p => p.Sku == "SKU001").Select(p => p.Id).SingleAsync());
         var source = await Db(db => db.WarehouseRecords.Where(w => w.Code == "WH-HCM-01").Select(w => w.Id).SingleAsync());
         var destination = await Db(db => db.WarehouseRecords.Where(w => w.Id != source).Select(w => w.Id).FirstAsync());
@@ -467,6 +475,22 @@ public sealed class WarehouseDocumentsPostgresTests
         Assert.Equal("Available", await Db(db => db.BatchQrLabelRecords.Where(l => l.QrCode == originalCarton).Select(l => l.Status).SingleAsync()));
         Assert.Equal(4, await Db(db => db.InventoryBalanceRecords.Where(b => b.BatchId == batchId).Select(b => b.PhysicalQuantity).SingleAsync()));
 
+        await Call(s => s.RemoveCartonAsync(groupedIssueId, replacementCode, null, "Damaged carton",
+            prepared.Document.Version, keeper, SystemRoles.WarehouseKeeper, default, "Q-PICK"));
+        var heldPicking = await Call(s => s.GetAsync(groupedIssueId, keeper, SystemRoles.WarehouseKeeper, default));
+        var held = Assert.Single(await Call(s => s.ListDocumentQuarantineAsync(groupedIssueId, keeper, SystemRoles.WarehouseKeeper, default)));
+        Assert.Equal("Q-PICK", held.Location);
+        Assert.Equal(QrLabelStatuses.Quarantined, await Db(db => db.BatchQrLabelRecords
+            .Where(l => l.QrCode == replacementCode).Select(l => l.Status).SingleAsync()));
+        var release = new ResolveDocumentQuarantineRequest(heldPicking.Document.Version, held.Id, true, "QA inspection passed");
+        await Assert.ThrowsAsync<PickingOperationException>(() =>
+            Call(s => s.ResolveDocumentQuarantineAsync(groupedIssueId, release, keeper, SystemRoles.WarehouseKeeper, default)));
+        await Call(s => s.ResolveDocumentQuarantineAsync(groupedIssueId, release, admin, SystemRoles.Admin, default));
+        await Call(s => s.ResolveDocumentQuarantineAsync(groupedIssueId, release, admin, SystemRoles.Admin, default));
+        heldPicking = await Call(s => s.GetAsync(groupedIssueId, keeper, SystemRoles.WarehouseKeeper, default));
+        await Call(s => s.ScanAsync(groupedIssueId, replacementCode, heldPicking.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+        prepared = await Call(s => s.GetAsync(groupedIssueId, keeper, SystemRoles.WarehouseKeeper, default));
+
         Assert.Equal(2, prepared.Lines.Select(l => l.SalesOrderId).Distinct().Count());
         var postedIssue = await Call(s => s.PostAsync(groupedIssueId, prepared.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
         Assert.Equal(groupedIssueId, postedIssue);
@@ -543,6 +567,43 @@ public sealed class WarehouseDocumentsPostgresTests
         Assert.Equal(0, await Db(db => db.InventoryTransactionRecords.CountAsync(tx => tx.SourceId == exceptionReceipt)));
         Assert.Equal(0, await Db(db => db.Set<WarehouseTransferItem>().Where(i => i.WarehouseTransferId == exceptionDispatch.Id)
             .Select(i => i.ReceivedQuantity).SingleAsync()));
+
+        var lateVersion = closedExceptions.Document.Version;
+        var lateCarton = new TransferReceiptSupplementRequest(missing.CartonCode, "Tìm thấy thùng trên xe");
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call(s => s.ReceiveTransferSupplementAsync(
+            exceptionReceipt, lateVersion, lateCarton with { CartonCode = damaged.CartonCode }, keeper, SystemRoles.WarehouseKeeper, default)));
+        var lateReceiptId = await Call(s => s.ReceiveTransferSupplementAsync(
+            exceptionReceipt, lateVersion, lateCarton, keeper, SystemRoles.WarehouseKeeper, default));
+        Assert.NotEqual(exceptionReceipt, lateReceiptId);
+        Assert.Equal(lateReceiptId, await Call(s => s.ReceiveTransferSupplementAsync(
+            exceptionReceipt, lateVersion, lateCarton, keeper, SystemRoles.WarehouseKeeper, default)));
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call(s => s.ReceiveTransferSupplementAsync(
+            exceptionReceipt, lateVersion, lateCarton with { Reason = "Kết quả khác" }, keeper, SystemRoles.WarehouseKeeper, default)));
+        var originalAfterLate = await Call(s => s.GetAsync(exceptionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        Assert.Equal(missing.Reason, Assert.Single(originalAfterLate.Cartons, c => c.ReceiptDisposition == "Missing").ReceiptReason);
+        Assert.Equal(lateReceiptId, Assert.Single(originalAfterLate.TransferSupplements!).ReceiptId);
+        var lateReceipt = await Call(s => s.GetAsync(lateReceiptId, keeper, SystemRoles.WarehouseKeeper, default));
+        Assert.Equal("Posted", lateReceipt.Document.Status);
+        Assert.Equal(missingLabel.Id, Assert.Single(lateReceipt.Cartons).LabelId);
+        var receivedLabel = await Db(db => db.BatchQrLabelRecords.SingleAsync(l => l.Id == missingLabel.Id));
+        Assert.Equal(destination, receivedLabel.CurrentWarehouseId);
+        Assert.Equal(QrLabelStatuses.Available, receivedLabel.Status);
+        Assert.Equal(1, await Db(db => db.InventoryTransactionRecords.Where(tx => tx.SourceId == lateReceiptId)
+            .Select(tx => tx.PhysicalQuantityDelta).SingleAsync()));
+        Assert.Equal(1, await Db(db => db.Set<WarehouseTransferItem>().Where(i => i.WarehouseTransferId == exceptionDispatch.Id)
+            .Select(i => i.ReceivedQuantity).SingleAsync()));
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call(s => s.ReceiveTransferSupplementAsync(
+            exceptionReceipt, originalAfterLate.Document.Version, lateCarton, keeper, SystemRoles.WarehouseKeeper, default)));
+        var quarantinedTransfer = Assert.Single(await Call(s =>
+            s.ListDocumentQuarantineAsync(exceptionReceipt, keeper, SystemRoles.WarehouseKeeper, default)));
+        var disposeTransfer = new ResolveDocumentQuarantineRequest(originalAfterLate.Document.Version,
+            quarantinedTransfer.Id, false, "Thùng hỏng đã tiêu hủy");
+        await Call(s => s.ResolveDocumentQuarantineAsync(exceptionReceipt, disposeTransfer, admin, SystemRoles.Admin, default));
+        await Call(s => s.ResolveDocumentQuarantineAsync(exceptionReceipt, disposeTransfer, admin, SystemRoles.Admin, default));
+        Assert.Equal(QrLabelStatuses.Invalidated, await Db(db => db.BatchQrLabelRecords
+            .Where(label => label.QrCode == damaged.CartonCode).Select(label => label.Status).SingleAsync()));
+        Assert.Equal(0, await Db(db => db.InventoryTransactionRecords.CountAsync(tx => tx.SourceId == exceptionReceipt)));
+
         // Receive mixed quality and an entirely missing pallet without creating sellable stock for exceptions.
         await SetPackagingAsync(3);
         var inspectedProduction = await Factory(s => s.SimulateAsync(productionData with { PalletCount = 2, CartonsPerPallet = 3 }, "inspection-production", admin, default));
@@ -605,6 +666,48 @@ public sealed class WarehouseDocumentsPostgresTests
         var supplemented = Assert.Single(originalReports, row => row.PalletCode == missingManifest.Pallet.Code);
         Assert.Equal(3, supplemented.Cartons.Count(row => row.Disposition == "Missing"));
         Assert.Equal(2, supplemented.MissingCartonCodes!.Length);
+        Assert.Equal("Pending", Assert.Single(supplemented.Supplements!).TraceabilitySyncStatus);
+        async Task<int> DeliverReceiptNotifications()
+        {
+            await using var scope = provider.CreateAsyncScope();
+            return await scope.ServiceProvider.GetRequiredService<FactoryReceiptSyncDispatcher>().DispatchAsync(default);
+        }
+        var firstNotification = await Db(db => db.Set<FactoryReceiptSupplementSync>().AsNoTracking()
+            .SingleAsync(row => row.ReceiptDocumentId == supplementalReceipt));
+        Assert.Null(firstNotification.SyncedAt);
+        Assert.Equal(0, firstNotification.Attempts);
+        integrationClient.DefaultRequestHeaders.Remove("X-Traceability-Key");
+        try
+        {
+            Assert.Equal(0, await DeliverReceiptNotifications());
+        }
+        finally
+        {
+            integrationClient.DefaultRequestHeaders.Add("X-Traceability-Key", StandaloneFactoryFixture.IntegrationKey);
+        }
+        var retryNotification = await Db(db => db.Set<FactoryReceiptSupplementSync>().SingleAsync(row => row.ReceiptDocumentId == supplementalReceipt));
+        Assert.Null(retryNotification.SyncedAt);
+        Assert.NotNull(retryNotification.NextAttemptAt);
+        Assert.Equal(1, retryNotification.Attempts);
+        Assert.Equal("Retrying", Assert.Single(Assert.Single(
+            await Call(s => s.ReceiptReportsAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default)),
+            row => row.PalletCode == missingManifest.Pallet.Code).Supplements!).TraceabilitySyncStatus);
+        await Db(db => db.Set<FactoryReceiptSupplementSync>().Where(row => row.ReceiptDocumentId == supplementalReceipt)
+            .ExecuteUpdateAsync(update => update.SetProperty(row => row.NextAttemptAt, (DateTimeOffset?)null)));
+        Assert.Equal(1, await DeliverReceiptNotifications());
+        Assert.Equal(0, await DeliverReceiptNotifications());
+        Assert.Equal("Synced", Assert.Single(Assert.Single(
+            await Call(s => s.ReceiptReportsAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default)),
+            row => row.PalletCode == missingManifest.Pallet.Code).Supplements!).TraceabilitySyncStatus);
+        var replayGateway = new FactoryHttpGateway(integrationClient);
+        await replayGateway.AcknowledgeSupplementAsync(firstNotification, default);
+        firstNotification.ReceiptCode += "-wrong";
+        await Assert.ThrowsAsync<PickingOperationException>(() => replayGateway.AcknowledgeSupplementAsync(firstNotification, default));
+        var afterLate = Assert.Single((await Factory(s => s.DetailAsync(inspectedProduction, default))).Pallets,
+            row => row.Pallet.Id == missingManifest.Pallet.Id);
+        Assert.Equal(3, afterLate.ReceiptReconciliation!.InitialMissingCount);
+        Assert.Equal(2, afterLate.ReceiptReconciliation.OutstandingCartonCodes.Length);
+        Assert.Single(afterLate.ReceiptReconciliation.Supplements);
         await SetPackagingAsync(2);
         var freshProduction = await Factory(s => s.SimulateAsync(productionData with { PalletCount = 1, CartonsPerPallet = 2 },
             "replacement-pallet", admin, default));
@@ -622,6 +725,11 @@ public sealed class WarehouseDocumentsPostgresTests
             row => row.PalletCode == missingManifest.Pallet.Code);
         Assert.Single(latestReport.MissingCartonCodes!);
         Assert.Equal(2, latestReport.Supplements!.Length);
+        Assert.Equal(2, await DeliverReceiptNotifications());
+        var afterFirstReplacement = Assert.Single((await Factory(s => s.DetailAsync(freshProduction, default))).Pallets);
+        Assert.Equal(1, afterFirstReplacement.ReceiptReconciliation!.InitialMissingCount);
+        Assert.Single(afterFirstReplacement.ReceiptReconciliation.OutstandingCartonCodes);
+        Assert.Single(afterFirstReplacement.ReceiptReconciliation.Supplements);
         postedSource = await Call(s => s.GetAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
         await Call(s => s.ReceiveFactorySupplementAsync(inspectionReceipt,
             supplementRequest with { PalletCode = fresh.Code, ExpectedVersion = postedSource.Document.Version,
@@ -629,6 +737,34 @@ public sealed class WarehouseDocumentsPostgresTests
             keeper, SystemRoles.WarehouseKeeper, default));
         Assert.Empty(Assert.Single(await Call(s => s.ReceiptReportsAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default)),
             row => row.PalletCode == missingManifest.Pallet.Code).MissingCartonCodes!);
+        Assert.Equal(1, await DeliverReceiptNotifications());
+        var resolvedOriginal = Assert.Single((await Factory(s => s.DetailAsync(inspectedProduction, default))).Pallets,
+            row => row.Pallet.Id == missingManifest.Pallet.Id);
+        Assert.Empty(resolvedOriginal.ReceiptReconciliation!.OutstandingCartonCodes);
+        Assert.Equal(3, resolvedOriginal.ReceiptReconciliation.Supplements.Length);
+        Assert.Equal(afterLate.Pallet.ReceiptInspectionJson, resolvedOriginal.Pallet.ReceiptInspectionJson);
+        var resolvedReplacement = Assert.Single((await Factory(s => s.DetailAsync(freshProduction, default))).Pallets);
+        Assert.Empty(resolvedReplacement.ReceiptReconciliation!.OutstandingCartonCodes);
+        Assert.Equal(2, resolvedReplacement.ReceiptReconciliation.Supplements.Length);
+        var factoryDispatch = await factoryUi.GetFromJsonAsync<Fscm.Traceability.Models.FactoryDispatchNoteDetail>(
+            $"/api/dispatches/{resolvedOriginal.Pallet.DispatchNoteId}");
+        Assert.Empty(Assert.Single(factoryDispatch!.Pallets, row => row.PalletId == missingManifest.Pallet.Id)
+            .ReceiptReconciliation!.OutstandingCartonCodes);
+        var factoryHold = Assert.Single(await Call(s =>
+            s.ListDocumentQuarantineAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default)));
+        var latestInspection = await Call(s => s.GetAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        var releaseFactory = new ResolveDocumentQuarantineRequest(latestInspection.Document.Version, factoryHold.Id, true, "Hàng đạt sau kiểm định");
+        await Call(s => s.ResolveDocumentQuarantineAsync(inspectionReceipt, releaseFactory, admin, SystemRoles.Admin, default));
+        await Call(s => s.ResolveDocumentQuarantineAsync(inspectionReceipt, releaseFactory, admin, SystemRoles.Admin, default));
+        Assert.Equal(QrLabelStatuses.Available, await Db(db => db.BatchQrLabelRecords
+            .Where(label => label.QrCode == factoryHold.CartonCode).Select(label => label.Status).SingleAsync()));
+        Assert.Equal(1, await Db(db => db.InventoryTransactionRecords
+            .Where(tx => tx.SourceId == inspectionReceipt && tx.TransactionType == InventoryTransactionTypes.AdjustmentIncrease)
+            .Select(tx => tx.PhysicalQuantityDelta).SingleAsync()));
+        var originalInspection = Assert.Single(await Call(s => s.ReceiptReportsAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default)),
+            row => row.PalletCode == manifest.Pallet.Code);
+        Assert.Equal("Damaged", Assert.Single(originalInspection.Cartons, row => row.CartonCode == factoryHold.CartonCode).Disposition);
+
         await SetPackagingAsync(1);
         var splitProduction = await Factory(s => s.SimulateAsync(productionData with { PalletCount = 2, CartonsPerPallet = 1 }, "split-dispatch-production", admin, default));
         var split = (await Factory(s => s.ListAsync(default))).Single(x => x.Batch.Id == splitProduction);
@@ -638,6 +774,34 @@ public sealed class WarehouseDocumentsPostgresTests
         await Assert.ThrowsAsync<HttpRequestException>(() => Factory(s => s.DispatchAsync(splitProduction, destination, default, [split.Pallets[0].Id])));
         Assert.Equal(source, await FactoryDb(db => db.Set<FactoryPallet>().Where(p => p.Id == split.Pallets[0].Id).Select(p => p.DestinationWarehouseId).SingleAsync()));
         Assert.Equal(destination, await FactoryDb(db => db.Set<FactoryPallet>().Where(p => p.Id == split.Pallets[1].Id).Select(p => p.DestinationWarehouseId).SingleAsync()));
+
+        var recalledProduction = await Factory(s => s.SimulateAsync(productionData with { PalletCount = 2, CartonsPerPallet = 1 },
+            "recalled-production", admin, default));
+        var recalled = (await Factory(s => s.ListAsync(default))).Single(row => row.Batch.Id == recalledProduction);
+        var departedPallet = recalled.Pallets[0];
+        var packedPallet = recalled.Pallets[1];
+        await Factory(s => s.DispatchAsync(recalledProduction, source, default, [departedPallet.Id]));
+        await using var recallScope = provider.CreateAsyncScope();
+        var recalls = recallScope.ServiceProvider.GetRequiredService<ProductionRecallService>();
+        var recall = await recalls.CreateAsync(new(recalled.Batch.Code, "Kiểm thử giữ lô khi pallet đang đi"), admin, default);
+        Assert.Equal(2, recall.Case.PendingCount);
+        var deniedDispatch = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            Factory(s => s.DispatchAsync(recalledProduction, source, default, [packedPallet.Id])));
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, deniedDispatch.StatusCode);
+        Assert.Equal("Packed", await FactoryDb(db => db.Set<FactoryPallet>().Where(p => p.Id == packedPallet.Id).Select(p => p.Status).SingleAsync()));
+
+        var heldReceipt = await Call(s => s.CreateFactoryAsync(new(source), "recalled-receipt", keeper, SystemRoles.WarehouseKeeper, default));
+        var heldScan = await Call(s => s.ScanReceiptPalletAsync(heldReceipt, new(departedPallet.Code, 1, "Camera"), keeper,
+            SystemRoles.WarehouseKeeper, "Integration phone", default));
+        Assert.True(heldScan.ProductionRecallHeld);
+        var heldCarton = Assert.Single(heldScan.Manifest!.Cartons);
+        await Call(s => s.ReceiveInspectedPalletAsync(heldReceipt, new(departedPallet.Code, heldScan.DocumentVersion,
+            [new(heldCarton.Code, "Accepted", null, null)], heldScan.Id), keeper, SystemRoles.WarehouseKeeper, default));
+        var heldStock = await Db(db => db.RecallHeldBatches.SingleAsync(batch => batch.FactoryProductionBatchId == recalledProduction));
+        Assert.Equal(1, heldStock.Quantity);
+        recall = await recalls.RefreshAsync(recall.Case.Id, recall.Case.Version, admin, default);
+        Assert.Equal(heldStock.Id, Assert.Single(recall.Targets, row => row.QrCode == heldCarton.Code).BatchId);
+        Assert.Single(recall.Targets, row => row.LabelStatus == "FactoryPending");
 
         // A single PO and warehouse can now have an issued part and an independent backorder.
         await SetPackagingAsync(6);
