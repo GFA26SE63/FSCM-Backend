@@ -36,6 +36,8 @@ for attempt in {1..90}; do
       jq -r '.records[] | select(.type == "Stage" or .type == "Job" or .result == "failed") |
         [.name, .state, (.result // "pending"), (.log.id // "")] | @tsv' "$response_file"
       jq -r '.records[] | .issues[]? | select(.type == "error") | .message' "$response_file"
+      jq -r '.records[] | select((.type + " " + .name) | test("approval|check.?point|environment"; "i")) |
+        [.name, .type, .state, (.result // "pending")] | @tsv' "$response_file"
       if [[ "$status" == completed && "$result" != succeeded ]]; then
         mapfile -t failed_logs < <(jq -r '[.records[] | select(.type == "Task" and .result == "failed" and .log.id != null) | .log.id] | unique[]' "$response_file")
         for log_id in "${failed_logs[@]}"; do
