@@ -54,6 +54,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<GoodsReceipt> GoodsReceiptRecords => Set<GoodsReceipt>();
     public DbSet<GoodsReceiptLine> GoodsReceiptLineRecords => Set<GoodsReceiptLine>();
     public DbSet<Batch> BatchRecords => Set<Batch>();
+    public IQueryable<Batch> RecallHeldBatches =>
+        BatchRecords.Where(batch => batch.FactoryProductionBatchId.HasValue &&
+            Set<ProductionRecall>().Any(recall => recall.ProductionBatchId == batch.FactoryProductionBatchId));
     public DbSet<BatchQrLabel> BatchQrLabelRecords => Set<BatchQrLabel>();
     public DbSet<QrLabelEvent> QrLabelEventRecords => Set<QrLabelEvent>();
     public DbSet<InventoryBalance> InventoryBalanceRecords => Set<InventoryBalance>();

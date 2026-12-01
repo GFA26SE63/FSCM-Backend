@@ -145,6 +145,8 @@ public sealed class AllocationDeliveryGuard(IOrderStore store, AllocationPolicyS
             {
                 var position = positions.SingleOrDefault(item => item.Batch.Id == outgoing.BatchId &&
                     item.Warehouse.Id == shipment.Shipment.WarehouseId);
+                if (position?.ProductionRecallHeld == true)
+                    throw ShipmentOperationException.Conflict($"Lô {outgoing.BatchCode} đang bị giữ để thu hồi.");
                 if (position is null || position.ActiveLockedQuantity > 0 || position.Batch.ExpiryStatus == BatchExpiryStatuses.Expired ||
                     !engine.Allocate(new(line.SkuSnapshot, outgoing.Quantity, product.ShelfLifeHours,
                             line.MlorMinimumLifeRatio, deadline, line.MlorMinimumLifeHours),
@@ -174,6 +176,8 @@ public sealed class AllocationDeliveryGuard(IOrderStore store, AllocationPolicyS
                         p.WarehouseLatitude, p.WarehouseLongitude)).ToArray(), clock.GetUtcNow(), ct);
             foreach (var allocation in line.Allocations)
             {
+                if (positions.Any(p => p.Batch.Id == allocation.BatchId && p.ProductionRecallHeld))
+                    throw OrderOperationException.Conflict($"Lô đã phân bổ của {line.Line.SkuSnapshot} đang bị giữ để thu hồi.");
                 var candidate = candidates.SingleOrDefault(c => c.BatchId == allocation.BatchId);
                 if (candidate is null || !engine.Allocate(new(line.Line.SkuSnapshot, allocation.AllocatedQuantity,
                         product.ShelfLifeHours, line.Line.MlorMinimumLifeRatio, view.Order.RequestedDeliveryDate, line.Line.MlorMinimumLifeHours),

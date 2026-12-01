@@ -73,8 +73,9 @@ public sealed class WarehouseLogisticsReportStore(AppDbContext db) : IWarehouseL
             where warehouseIds.Contains(batch.WarehouseId) && balance.PhysicalQuantity > 0
             select new WarehouseLogisticsBatchRow(batch.WarehouseId, batch.ProductId, batch.ExpirationDate,
                 balance.PhysicalQuantity,
-                db.InventoryLockRecords.Where(l => l.BatchId == batch.Id && l.Status == InventoryLockStatuses.Active)
-                    .Sum(l => (decimal?)l.LockedQuantity) ?? 0m))
+                 db.RecallHeldBatches.Any(held => held.Id == batch.Id) ? balance.PhysicalQuantity :
+                     db.InventoryLockRecords.Where(l => l.BatchId == batch.Id && l.Status == InventoryLockStatuses.Active)
+                         .Sum(l => (decimal?)l.LockedQuantity) ?? 0m))
             .ToArrayAsync(ct);
 
         var productIds = movements.Select(m => m.ProductId)
