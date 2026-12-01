@@ -35,7 +35,8 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
 
     public Task<bool> IsDocumentControlledPickingAsync(Guid pickingListId, CancellationToken ct) =>
         dbContext.WarehouseDocumentLines.AnyAsync(l => l.PickingListId == pickingListId &&
-            dbContext.WarehouseDocuments.Any(d => d.Id == l.DocumentId && d.Kind == "Request" && d.Status != "Cancelled"), ct);
+            dbContext.WarehouseDocuments.Any(d => d.Id == l.DocumentId && d.Reason == "Order" &&
+                (d.Kind == "Request" && d.Status != "Cancelled" || d.Kind == "Issue" || d.Kind == "Picking")), ct);
     public Task<bool> HasWarehouseReturnAsync(Guid shipmentId, CancellationToken ct) =>
         dbContext.Set<WarehouseReturnReceipt>().AnyAsync(row => (row.SourceKind == "Delivery" || row.SourceKind == "DeliveryLoss") && row.SourceId == shipmentId, ct);
     public Task<DeliveryWarehouseReturnSummary[]> ListWarehouseReturnsAsync(Guid[] shipmentIds, CancellationToken ct) =>

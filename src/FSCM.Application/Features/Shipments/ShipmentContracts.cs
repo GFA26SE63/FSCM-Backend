@@ -56,7 +56,9 @@ public sealed record ShipmentReadinessPartResult(
     string WarehouseCode,
     string Status,
     string? ExceptionReason,
-    bool RequiresDeliveryFollowup = false);
+    bool RequiresDeliveryFollowup = false,
+    Guid? PickingListId = null,
+    int BackorderPart = 0);
 
 public sealed record OrderShipmentReadinessResult(
     Guid SalesOrderId,
@@ -147,6 +149,7 @@ public sealed record ShipmentResult(
     IReadOnlyCollection<string>? DemoQrCodes = null)
 {
     public DeliveryOutcomeSummary? DeliveryOutcome { get; init; }
+    public int BackorderPart { get; init; }
     public decimal? RetryQuantity { get; init; }
     public DeliveryWarehouseReturnSummary? WarehouseReturn { get; init; }
     public DeliveryWarehouseReturnSummary? LossDocument { get; init; }

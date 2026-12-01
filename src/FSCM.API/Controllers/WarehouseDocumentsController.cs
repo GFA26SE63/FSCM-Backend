@@ -159,6 +159,20 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [HttpPost("picking-lot-offers/{orderId:guid}/{offerId:guid}")]
     public Task<bool> DecidePickingLot(Guid orderId, Guid offerId, DecidePickingLotRequest request, CancellationToken ct) =>
         service.DecidePickingLotAsync(orderId, offerId, request, Actor, Role, ct);
+    [HttpPost("{id:guid}/picking-backorder")]
+    public Task<Guid[]> SplitPickingBackorder(Guid id, SplitPickingBackorderRequest request, CancellationToken ct) =>
+        service.SplitPickingBackorderAsync(id, request, Actor, Role, ct);
+    [HttpPost("{id:guid}/backorder-stop")]
+    public Task<BackorderStopOffer> ProposeBackorderStop(Guid id, ProposeBackorderStopRequest request, CancellationToken ct) =>
+        service.ProposeBackorderStopAsync(id, request, Actor, Role, ct);
+    [HttpGet("backorder-stop-offers/{orderId:guid}")]
+    public Task<BackorderStopOffer[]> ListBackorderStops(Guid orderId, CancellationToken ct) =>
+        service.ListBackorderStopsAsync(orderId, Actor, Role, ct);
+    [HttpPost("backorder-stop-offers/{orderId:guid}/{offerId:guid}")]
+    public Task<BackorderStopDecision> DecideBackorderStop(Guid orderId, Guid offerId, DecideBackorderStopRequest request,
+        [FromServices] PaymentService payments, [FromServices] IPaymentPlanService paymentPlan,
+        [FromServices] RefundService refunds, CancellationToken ct) =>
+        service.DecideBackorderStopAsync(orderId, offerId, request, Actor, Role, payments, paymentPlan, refunds, ct);
     [HttpPost("{id:guid}/picking-shortages/{shortageId:guid}/acknowledge")]
     public async Task<WarehouseWorkResult> AcknowledgePickingShortage(Guid id, Guid shortageId,
         AcknowledgePickingShortageRequest request, CancellationToken ct) =>

@@ -281,7 +281,8 @@ public sealed partial class ShipmentService(
             .Select(item => new ShipmentReadinessPartResult(
                 item.Shipment.Id, item.Shipment.ShipmentCode, item.Warehouse.Id, item.Warehouse.Code,
                 item.Shipment.Status, item.Shipment.ExceptionReason,
-                item.Shipment.DispatchedAt.HasValue && !item.Shipment.ReceivedAt.HasValue))
+                item.Shipment.DispatchedAt.HasValue && !item.Shipment.ReceivedAt.HasValue,
+                item.Shipment.PickingListId, item.Shipment.BackorderPart))
             .ToArray();
 
         var expected = await store.ListExpectedWarehousesAsync(order.Id, cancellationToken);
@@ -497,8 +498,10 @@ public sealed partial class ShipmentService(
             var allIssued = siblings.All(item =>
                 item.Id == view.Shipment.Id ||
                 item.Status is ShipmentStatuses.Issued or ShipmentStatuses.Delivering
-                    or ShipmentStatuses.Received);
-            if (allIssued && await EveryWarehouseHasPartAsync(view.Order.Id, siblings, transactionCancellationToken))
+                    or ShipmentStatuses.Received or ShipmentStatuses.ClosedUndelivered ||
+                item.Status == ShipmentStatuses.Exception && item.ReceivedAt.HasValue);
+            if (allIssued && view.Order.Status is not (OrderStatuses.Delivering or OrderStatuses.Delivered or OrderStatuses.Completed) &&
+                await EveryWarehouseHasPartAsync(view.Order.Id, siblings, transactionCancellationToken))
             {
                 var order = await store.FindOrderForUpdateAsync(view.Order.Id, transactionCancellationToken)
                     ?? throw ShipmentOperationException.NotFound("Order was not found.");
@@ -1022,6 +1025,7 @@ public sealed partial class ShipmentService(
         {
             DeliveryOutcome = outcome?.Summary is { } summary ? summary with { ScheduledRetryAt = log.ScheduledRetryAt } : null,
             ReplacementCaseId = view.Shipment.ReplacementCaseId,
+            BackorderPart = view.Shipment.BackorderPart,
             RetryOfShipmentId = view.Shipment.RetryOfShipmentId,
             RetryQuantity = view.Shipment.Status == ShipmentStatuses.Delivering && log.Attempts.Length != 0
                 ? view.Shipment.TotalQuantity - view.Shipment.ReceivedQuantity

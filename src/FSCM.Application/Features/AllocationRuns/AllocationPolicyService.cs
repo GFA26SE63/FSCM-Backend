@@ -131,7 +131,8 @@ public sealed class AllocationDeliveryGuard(IOrderStore store, AllocationPolicyS
         var arrival = route.EstimatedArrivalAt;
         var arrivalDate = DateOnly.FromDateTime(arrival.ToOffset(TimeSpan.FromHours(7)).DateTime);
         var engine = new AllocationEngine(await policy.WeightsAsync(ct));
-        var deadline = !useOriginalDeadline || shipment.Shipment.ReplacementCaseId.HasValue || shipment.Shipment.RetryOfShipmentId.HasValue
+        var deadline = !useOriginalDeadline || shipment.Shipment.ReplacementCaseId.HasValue ||
+            shipment.Shipment.RetryOfShipmentId.HasValue || shipment.Shipment.BackorderPart > 0
             ? null : view.Order.RequestedDeliveryDate;
         foreach (var group in shipment.Lines.GroupBy(item => item.OrderLineId))
         {
