@@ -113,34 +113,34 @@ public sealed class PaymentStore(AppDbContext dbContext) : IPaymentStore
                     retailer.Id == order.RetailerId && retailer.UserAccountId == actorUserId))),
             _ => query.Where(_ => false)
         };
-        var orderIds = await query.OrderBy(item => item.DueDate).ThenBy(item => item.CreatedAt)
-            .Select(item => item.SalesOrderId).ToArrayAsync(cancellationToken);
-        var results = new List<PaymentView>(orderIds.Length);
-        foreach (var orderId in orderIds)
-        {
-            var view = await FindByOrderAsync(orderId, false, cancellationToken);
-            if (view is not null) results.Add(view);
-        }
-        return results;
+        return await ReadPaymentViews(query, cancellationToken);
     }
 
     public async Task<IReadOnlyCollection<PaymentView>> ListCreditForRetailerAsync(
         Guid retailerId, CancellationToken cancellationToken)
     {
-        var orderIds = await (from payment in dbContext.PaymentRecords.AsNoTracking()
-                              join order in dbContext.SalesOrderRecords.AsNoTracking()
-                                  on payment.SalesOrderId equals order.Id
-                              where order.RetailerId == retailerId && payment.Method == OrderPaymentMethods.Credit
-                              select payment.SalesOrderId)
-            .ToArrayAsync(cancellationToken);
-        var results = new List<PaymentView>(orderIds.Length);
-        foreach (var orderId in orderIds)
-        {
-            var view = await FindByOrderAsync(orderId, false, cancellationToken);
-            if (view is not null) results.Add(view);
-        }
-        return results;
+        var payments = dbContext.PaymentRecords.AsNoTracking()
+            .Where(payment => payment.Method == OrderPaymentMethods.Credit &&
+                dbContext.SalesOrderRecords.Any(order =>
+                    order.Id == payment.SalesOrderId && order.RetailerId == retailerId));
+        return await ReadPaymentViews(payments, cancellationToken);
     }
+
+    private Task<PaymentView[]> ReadPaymentViews(IQueryable<Payment> payments, CancellationToken ct) =>
+        (from payment in payments
+         join order in dbContext.SalesOrderRecords.AsNoTracking() on payment.SalesOrderId equals order.Id
+         join retailer in dbContext.RetailerRecords.AsNoTracking() on order.RetailerId equals retailer.Id
+         orderby payment.DueDate, payment.CreatedAt
+         select new PaymentView(payment, order, retailer,
+             dbContext.ManualRefundRecords
+                 .Where(refund => refund.PaymentId == payment.Id && RefundStatuses.Open.Contains(refund.Status))
+                 .Sum(refund => (decimal?)refund.Amount) ?? 0,
+             dbContext.ManualRefundRecords
+                 .Where(refund => refund.PaymentId == payment.Id && refund.Status == RefundStatuses.Refunded)
+                 .Sum(refund => (decimal?)refund.Amount) ?? 0,
+             dbContext.ReceiptDiscrepancyRecords.Any(dispute =>
+                 dispute.SalesOrderId == order.Id && dispute.ResolvedAt == null)))
+        .ToArrayAsync(ct);
 
     public Task<bool> CanViewAsync(
         PaymentView view,

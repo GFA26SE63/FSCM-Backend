@@ -53,7 +53,8 @@ public sealed record UserSummary(
     bool IsActive,
     string IdentityProvider,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    DateTimeOffset? LockedUntil = null);
 
 public sealed record PagedUserResult(
     IReadOnlyCollection<UserSummary> Items,
@@ -82,7 +83,8 @@ public sealed record AuthenticatedUser(
     IReadOnlyCollection<string>? Permissions = null,
     Guid? RoleDefinitionId = null,
     string? RoleCode = null,
-    string? RoleName = null)
+    string? RoleName = null,
+    DateTimeOffset? LockedUntil = null)
 {
     public IReadOnlyCollection<string> Permissions { get; init; } = Permissions ?? Array.Empty<string>();
 }
