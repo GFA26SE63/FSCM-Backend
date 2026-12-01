@@ -112,6 +112,13 @@ public sealed class IdentityStore(AppDbContext dbContext) : IIdentityStore
             credential => credential.UserAccountId == userId,
             cancellationToken);
 
+    public async Task<IReadOnlyDictionary<Guid, DateTimeOffset>> GetLoginLockoutsAsync(
+        Guid[] userIds, DateTimeOffset now, CancellationToken ct) =>
+        await dbContext.UserCredentials.AsNoTracking()
+            .Where(credential => userIds.Contains(credential.UserAccountId) && credential.LockoutEndAt > now)
+            .Select(credential => new { credential.UserAccountId, credential.LockoutEndAt })
+            .ToDictionaryAsync(credential => credential.UserAccountId, credential => credential.LockoutEndAt!.Value, ct);
+
     public Task<RefreshToken?> FindRefreshTokenAsync(
         string tokenHash,
         CancellationToken cancellationToken) =>
@@ -344,6 +351,11 @@ public sealed class IdentityStore(AppDbContext dbContext) : IIdentityStore
     public async Task SaveChangesAsync(CancellationToken cancellationToken)
     {
         try { await dbContext.SaveChangesAsync(cancellationToken); }
+        catch (DbUpdateConcurrencyException)
+        {
+            dbContext.ChangeTracker.Clear();
+            throw IdentityOperationException.Conflict("Thông tin tài khoản vừa thay đổi. Vui lòng thử lại.");
+        }
         catch (DbUpdateException exception) when (exception.InnerException is PostgresException
             { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: var constraint } &&
             constraint is "IX_USER_ACCOUNT_Phone" or "IX_USER_ACCOUNT_Email")

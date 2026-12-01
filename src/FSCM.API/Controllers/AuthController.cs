@@ -132,10 +132,29 @@ public sealed class AuthController(
     }
 
     [Authorize]
+    [HttpPost("password/change/verify")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> VerifyCurrentPassword(VerifyCurrentPasswordRequest request, CancellationToken ct)
+    {
+        await identityService.VerifyCurrentPasswordAsync(CurrentUserId(), request.CurrentPassword, ct);
+        return NoContent();
+    }
+
+    [Authorize]
+    [HttpPost("password/change")]
+    [ProducesResponseType<AuthenticationResult>(StatusCodes.Status200OK)]
+    public Task<AuthenticationResult> ChangePassword(ChangePasswordRequest request, CancellationToken ct) =>
+        identityService.ChangePasswordAsync(CurrentUserId(), request.CurrentPassword, request.NewPassword,
+            request.ConfirmPassword, GetRemoteIpAddress(), ct);
+
+    [Authorize]
     [HttpGet("me")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType<AuthenticatedUser>(StatusCodes.Status200OK)]
-    public Task<AuthenticatedUser> Me(CancellationToken cancellationToken)
+    public Task<AuthenticatedUser> Me(CancellationToken cancellationToken) =>
+        identityService.GetCurrentUserAsync(CurrentUserId(), cancellationToken);
+
+    private Guid CurrentUserId()
     {
         var userIdValue = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (!Guid.TryParse(userIdValue, out var userId))
@@ -143,7 +162,7 @@ public sealed class AuthController(
             throw IdentityOperationException.InvalidToken();
         }
 
-        return identityService.GetCurrentUserAsync(userId, cancellationToken);
+        return userId;
     }
 
     private string? GetRemoteIpAddress() => HttpContext.Connection.RemoteIpAddress?.ToString();
