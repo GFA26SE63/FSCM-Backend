@@ -33,6 +33,31 @@ public sealed class FactoryReceiptSyncDispatcher(AppDbContext db, FactoryTraceab
             message.Attempts++;
             await db.SaveChangesAsync(ct);
         }
+        // Deliver each supplement after the original inspection ACKs for both pallets.
+        var supplements = await db.Set<FactoryReceiptSupplementSync>()
+            .Where(x => x.SyncedAt == null && (x.NextAttemptAt == null || x.NextAttemptAt <= now) &&
+                !db.Set<FactoryReceiptSync>().Any(ack => ack.SyncedAt == null &&
+                    (ack.PalletId == x.OriginalPalletId || ack.PalletId == x.ReceivedPalletId)))
+            .OrderBy(x => x.ReceivedAt).ThenBy(x => x.ReceiptDocumentId).Take(100).ToArrayAsync(ct);
+        foreach (var message in supplements)
+        {
+            try
+            {
+                await factory.AcknowledgeSupplementAsync(message, ct);
+                message.SyncedAt = clock.GetUtcNow();
+                message.LastError = null;
+                message.NextAttemptAt = null;
+                synced++;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception e)
+            {
+                message.LastError = e.GetType().Name;
+                message.NextAttemptAt = clock.GetUtcNow().AddMinutes(Math.Pow(2, Math.Min(message.Attempts, 8)));
+            }
+            message.Attempts++;
+            await db.SaveChangesAsync(ct);
+        }
         return synced;
     }
 }

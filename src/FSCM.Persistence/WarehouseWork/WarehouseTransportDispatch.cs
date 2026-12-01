@@ -18,6 +18,9 @@ public sealed partial class WarehouseWorkService
             throw PickingOperationException.Conflict("Điều phối không ở trạng thái chờ gán xe và tài xế.");
         if (transfer.Version != expectedVersion)
             throw PickingOperationException.Conflict("Điều phối đã thay đổi; tải lại và thử lại.");
+        if (await db.Set<WarehouseTransferItem>().AnyAsync(item => item.WarehouseTransferId == id &&
+            db.RecallHeldBatches.Any(batch => batch.Id == item.SourceBatchId), ct))
+            throw PickingOperationException.Conflict("Chuyến có lô sản xuất đang bị giữ để thu hồi.");
         var driver = await db.Set<Driver>().SingleOrDefaultAsync(x => x.Id == driverId, ct)
             ?? throw PickingOperationException.NotFound("Không tìm thấy tài xế.");
         var vehicle = await db.Set<Vehicle>().SingleOrDefaultAsync(x => x.Id == vehicleId, ct)
@@ -54,8 +57,11 @@ public sealed partial class WarehouseWorkService
     {
         if (await db.Set<WarehouseTransfer>().AnyAsync(x => x.SourceIssueDocumentId == issue.Id, ct)) return;
         var now = clock.GetUtcNow();
+        var businessDate = FactoryTraceabilityService.VietnamDate(now);
+        var number = await NextWarehouseBusinessNumberAsync("DPL", businessDate, ct);
+        var code = FormattableString.Invariant($"DPL-{businessDate:yyyyMMdd}-{number:D4}");
         var transfer = new WarehouseTransfer { Id = Guid.NewGuid(), SourceIssueDocumentId = issue.Id,
-            TransferCode = $"DPL-{issue.Id:N}"[..20], SourceWarehouseId = issue.WarehouseId,
+            TransferCode = code, SourceWarehouseId = issue.WarehouseId,
             DestinationWarehouseId = issue.DestinationWarehouseId!.Value, CreatedByUserId = actor,
             ApprovedByUserId = actor, Status = "Approved", Note = issue.Note, Version = 1,
             RequestedAt = now, ApprovedAt = now, CreatedAt = now, UpdatedAt = now };

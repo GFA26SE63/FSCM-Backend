@@ -137,6 +137,7 @@ public sealed class PickingStore(AppDbContext dbContext) : IPickingStore
                 dbContext.InventoryLockRecords.AsNoTracking()
                     .Where(l => l.BatchId == batchId && l.Status == "Active")
                     .Sum(l => (decimal?)l.LockedQuantity) ?? 0m,
+                dbContext.RecallHeldBatches.Any(held => held.Id == batchId) ||
                 dbContext.InventoryLockRecords.AsNoTracking()
                     .Any(l => l.BatchId == batchId && l.Status == "Active" && l.RequiresResolution)))
             .SingleOrDefaultAsync(cancellationToken);

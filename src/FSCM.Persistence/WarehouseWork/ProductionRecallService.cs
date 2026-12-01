@@ -2,6 +2,7 @@ using System.Data;
 using System.Text.Json;
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.InventoryLocks;
+using FSCM.Application.Features.Picking;
 using FSCM.Application.Features.QrLabels;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
@@ -21,18 +22,20 @@ public sealed record ProductionRecallSummary(Guid Id, string Bid, string Product
     DateTimeOffset OpenedAt, DateTimeOffset? ClosedAt, int Version, int PendingCount, int TargetCount);
 public sealed record ProductionRecallStaff(Guid Id, string Name, string Role);
 public sealed record ProductionRecallTargetView(Guid Id, string RootQrCode, string QrCode, decimal Quantity,
-    string LabelStatus, Guid BatchId, string BatchCode, string WarehouseCode, string WarehouseName, string? OrderCode,
+    string LabelStatus, Guid? BatchId, string? BatchCode, string? WarehouseCode, string? WarehouseName, string? OrderCode,
     string? RetailerName, bool Superseded, Guid? AssignedToUserId, string? AssignedToName, string? Outcome,
     string? Note, string? EvidenceReference, string? DocumentReference, DateTimeOffset? ResolvedAt);
 public sealed record ProductionRecallDetail(
     ProductionRecallSummary Case, ProductionRecallTargetView[] Targets, ProductionRecallStaff[] Staff);
 
-public sealed class ProductionRecallService(AppDbContext db, TimeProvider clock)
+public sealed class ProductionRecallService(AppDbContext db, IFactoryGateway factory, TimeProvider clock)
 {
     private const string Locked = "Locked";
     private const string Returned = "Returned";
     private const string Disposed = "Disposed";
     private const string Unavailable = "Unavailable";
+    private const string FactoryPending = "FactoryPending";
+    private const string FactorySecured = "FactorySecured";
 
     private DbSet<ProductionRecall> Cases => db.Set<ProductionRecall>();
     private DbSet<ProductionRecallTarget> Targets => db.Set<ProductionRecallTarget>();
@@ -49,6 +52,10 @@ public sealed class ProductionRecallService(AppDbContext db, TimeProvider clock)
         Summaries(Cases.AsNoTracking().OrderBy(recall => recall.ClosedAt != null)
             .ThenByDescending(recall => recall.OpenedAt)).ToArrayAsync(ct);
 
+    public Task<Guid[]> ListHeldProductionIdsAsync(Guid[] batchIds, CancellationToken ct) =>
+        Cases.AsNoTracking().Where(recall => batchIds.Contains(recall.ProductionBatchId))
+            .Select(recall => recall.ProductionBatchId).Distinct().ToArrayAsync(ct);
+
     private IQueryable<UserAccount> EligibleStaff() =>
         db.UserAccountRecords.AsNoTracking().Where(user => user.IsActive &&
             (user.Role == SystemRoles.Admin || user.Role == SystemRoles.Operator ||
@@ -59,8 +66,10 @@ public sealed class ProductionRecallService(AppDbContext db, TimeProvider clock)
         var header = await Summaries(Cases.AsNoTracking().Where(recall => recall.Id == id)).SingleOrDefaultAsync(ct)
             ?? throw InventoryOperationException.NotFound("Không tìm thấy hồ sơ thu hồi.");
         var targets = await (from target in Targets.AsNoTracking()
-            join stock in db.BatchRecords.AsNoTracking() on target.BatchId equals stock.Id
-            join warehouse in db.WarehouseRecords.AsNoTracking() on target.WarehouseId equals warehouse.Id
+            join stock in db.BatchRecords.AsNoTracking() on target.BatchId equals (Guid?)stock.Id into stocks
+            from stock in stocks.DefaultIfEmpty()
+            join warehouse in db.WarehouseRecords.AsNoTracking() on target.WarehouseId equals (Guid?)warehouse.Id into warehouses
+            from warehouse in warehouses.DefaultIfEmpty()
             join order in db.SalesOrderRecords.AsNoTracking() on target.SalesOrderId equals (Guid?)order.Id into orders
             from order in orders.DefaultIfEmpty()
             join staff in db.UserAccountRecords.AsNoTracking() on target.AssignedToUserId equals (Guid?)staff.Id into assignees
@@ -68,7 +77,8 @@ public sealed class ProductionRecallService(AppDbContext db, TimeProvider clock)
             where target.CaseId == id
             orderby target.Superseded, target.Outcome != null, target.RootQrCode, target.QrCode
             select new ProductionRecallTargetView(target.Id, target.RootQrCode, target.QrCode, target.Quantity,
-                target.LabelStatus, target.BatchId, stock.BatchCode, warehouse.Code, warehouse.Name, order == null ? null : order.OrderCode,
+                target.LabelStatus, target.BatchId, stock == null ? null : stock.BatchCode,
+                warehouse == null ? null : warehouse.Code, warehouse == null ? null : warehouse.Name, order == null ? null : order.OrderCode,
                 order == null ? null : order.RetailerNameSnapshot, target.Superseded, target.AssignedToUserId,
                 staff == null ? null : staff.FullName, target.Outcome, target.OutcomeNote, target.EvidenceReference,
                 target.DocumentReference, target.ResolvedAt)).ToArrayAsync(ct);
@@ -81,21 +91,26 @@ public sealed class ProductionRecallService(AppDbContext db, TimeProvider clock)
     {
         var bid = Required(request.Bid, 80, "Mã BID");
         var reason = Required(request.Reason, 500, "Lý do thu hồi");
+        var cachedBatch = await db.Set<FactoryProductionBatch>().AsNoTracking().SingleOrDefaultAsync(batch => batch.Code == bid, ct);
+        var source = await ReadFactorySourceAsync(bid, required: cachedBatch is null, ct, useCachedOnFailure: true);
         var id = await InTransactionAsync(async () =>
         {
             var productionId = await db.Set<FactoryProductionBatch>().Where(batch => batch.Code == bid)
-                .Select(batch => (Guid?)batch.Id).SingleOrDefaultAsync(ct)
-                ?? throw InventoryOperationException.NotFound("Không tìm thấy BID chính xác trong danh mục nhập kho FSCM.");
+                .Select(batch => (Guid?)batch.Id).SingleOrDefaultAsync(ct);
+            if (!productionId.HasValue)
+            {
+                if (source is null) throw InventoryOperationException.NotFound("Không tìm thấy mã BID chính xác.");
+                db.Add(source.Batch);
+                productionId = source.Batch.Id;
+            }
             if (await Cases.AnyAsync(recall => recall.ProductionBatchId == productionId && recall.ClosedAt == null, ct))
                 throw InventoryOperationException.Conflict("BID này đã có hồ sơ thu hồi đang mở.");
             var recall = new ProductionRecall
             {
-                Id = Guid.NewGuid(), ProductionBatchId = productionId, Reason = reason,
+                Id = Guid.NewGuid(), ProductionBatchId = productionId.Value, Reason = reason,
                 OpenedByUserId = actor, OpenedAt = clock.GetUtcNow()
             };
-            var targets = await RefreshTargetsAsync(recall, actor, ct);
-            if (targets.Count == 0)
-                throw InventoryOperationException.NotFound("Chưa có tem thùng của BID này trong hệ thống kho FSCM.");
+            var targets = await RefreshTargetsAsync(recall, actor, ct, source);
             Cases.Add(recall);
             Audit(recall.Id, actor, "Opened", new { Bid = bid, TargetCount = targets.Count }, reason);
             await db.SaveChangesAsync(ct);
@@ -104,8 +119,29 @@ public sealed class ProductionRecallService(AppDbContext db, TimeProvider clock)
         return await GetAsync(id, ct);
     }
 
+    private async Task<FactorySourceTrace?> ReadFactorySourceAsync(string bid, bool required, CancellationToken ct,
+        bool useCachedOnFailure = false)
+    {
+        try
+        {
+            var trace = await factory.TraceAsync(bid, ct);
+            if (trace.Batch.Code != bid || trace.Carton is not null || trace.Pallet is not null || trace.Unit is not null)
+                throw InventoryOperationException.NotFound("Không tìm thấy mã BID chính xác.");
+            return trace;
+        }
+        catch (PickingOperationException e) when (!required &&
+            (e.Code == "not_found" || useCachedOnFailure && (e.Code is "service_unavailable" or "bad_gateway")))
+        {
+            return null;
+        }
+        catch (PickingOperationException e) when (e.Code == "not_found")
+        {
+            throw InventoryOperationException.NotFound("Không tìm thấy mã BID chính xác.");
+        }
+    }
+
     public Task<ProductionRecallDetail> RefreshAsync(Guid id, int version, Guid actor, CancellationToken ct) =>
-        ChangeAsync(id, version, actor, "Refreshed", (_, _, _) => Task.CompletedTask, ct);
+        ChangeAsync(id, version, actor, "Refreshed", (_, _, _) => Task.CompletedTask, ct, refreshFactory: true);
 
     public Task<ProductionRecallDetail> AssignAsync(Guid id, Guid targetId, AssignProductionRecallRequest request,
         Guid actor, CancellationToken ct) =>
@@ -146,19 +182,26 @@ public sealed class ProductionRecallService(AppDbContext db, TimeProvider clock)
             recall.ClosedAt = now;
             recall.ClosedByUserId = actor;
             return Task.CompletedTask;
-        }, ct);
+        }, ct, refreshFactory: true);
 
     private async Task<ProductionRecallDetail> ChangeAsync(Guid id, int version, Guid actor, string action,
         Func<List<ProductionRecallTarget>, ProductionRecall, DateTimeOffset, Task> change,
-        CancellationToken ct, Guid? targetId = null, Guid? assigneeId = null)
+        CancellationToken ct, Guid? targetId = null, Guid? assigneeId = null, bool refreshFactory = false)
     {
+        FactorySourceTrace? source = null;
+        if (refreshFactory)
+        {
+            var bid = await Summaries(Cases.AsNoTracking().Where(row => row.Id == id)).Select(row => row.Bid).SingleOrDefaultAsync(ct)
+                ?? throw InventoryOperationException.NotFound("Không tìm thấy hồ sơ thu hồi.");
+            source = await ReadFactorySourceAsync(bid, required: false, ct);
+        }
         await InTransactionAsync(async () =>
         {
             var recall = await Cases.SingleOrDefaultAsync(item => item.Id == id, ct)
                 ?? throw InventoryOperationException.NotFound("Không tìm thấy hồ sơ thu hồi.");
             if (recall.ClosedAt is not null || recall.Version != version)
                 throw InventoryOperationException.Conflict("Hồ sơ đã đóng hoặc đã thay đổi. Tải lại trước khi thao tác.");
-            var targets = await RefreshTargetsAsync(recall, actor, ct);
+            var targets = await RefreshTargetsAsync(recall, actor, ct, source);
             await RefreshLocksAsync(targets, actor, ct);
             await change(targets, recall, clock.GetUtcNow());
             recall.Version++;
@@ -170,7 +213,7 @@ public sealed class ProductionRecallService(AppDbContext db, TimeProvider clock)
     }
 
     private async Task<List<ProductionRecallTarget>> RefreshTargetsAsync(
-        ProductionRecall recall, Guid actor, CancellationToken ct)
+        ProductionRecall recall, Guid actor, CancellationToken ct, FactorySourceTrace? source = null)
     {
         var roots = from carton in db.Set<FactoryCarton>().AsNoTracking()
             join pallet in db.Set<FactoryPallet>().AsNoTracking() on carton.PalletId equals pallet.Id
@@ -198,20 +241,31 @@ public sealed class ProductionRecallService(AppDbContext db, TimeProvider clock)
             }).ToArrayAsync(ct);
 
         var targets = await Targets.Where(row => row.CaseId == recall.Id).ToListAsync(ct);
-        var byLabel = targets.ToDictionary(row => row.LabelId);
-        foreach (var row in targets) row.Superseded = true;
+        var byLabel = targets.Where(row => row.LabelId.HasValue).ToDictionary(row => row.LabelId!.Value);
+        var pendingFactory = targets.Where(row => !row.LabelId.HasValue).ToDictionary(row => row.QrCode);
+        foreach (var row in targets.Where(row => row.LabelId.HasValue)) row.Superseded = true;
         foreach (var row in labelRows)
         {
             var label = row.Label;
             if (!byLabel.TryGetValue(label.Id, out var target))
             {
-                target = new ProductionRecallTarget
+                if (pendingFactory.TryGetValue(row.RootQrCode, out var pending) && label.Id == (label.RootLabelId ?? label.Id))
                 {
-                    Id = Guid.NewGuid(), CaseId = recall.Id, LabelId = label.Id,
-                    RootQrCode = row.RootQrCode, QrCode = label.QrCode
-                };
-                Targets.Add(target);
-                targets.Add(target);
+                    target = pending;
+                    target.LabelId = label.Id;
+                    pendingFactory.Remove(row.RootQrCode);
+                    if (target.Outcome is not null) ClearOutcome(target, actor, "RecallCustodyChanged");
+                }
+                else
+                {
+                    target = new ProductionRecallTarget
+                    {
+                        Id = Guid.NewGuid(), CaseId = recall.Id, LabelId = label.Id,
+                        RootQrCode = row.RootQrCode, QrCode = label.QrCode
+                    };
+                    Targets.Add(target);
+                    targets.Add(target);
+                }
             }
             else if (target.Outcome switch
             {
@@ -229,6 +283,21 @@ public sealed class ProductionRecallService(AppDbContext db, TimeProvider clock)
             target.LabelStatus = label.Status;
             target.Quantity = label.Quantity;
             target.SalesOrderId = row.OrderId;
+        }
+        var receivedRoots = labelRows.Select(row => row.RootQrCode).ToHashSet();
+        foreach (var pending in pendingFactory.Values)
+            pending.Superseded = receivedRoots.Contains(pending.QrCode);
+
+        foreach (var code in (source?.CartonCodes ?? []).Distinct())
+        {
+            if (receivedRoots.Contains(code) || pendingFactory.ContainsKey(code)) continue;
+            var target = new ProductionRecallTarget
+            {
+                Id = Guid.NewGuid(), CaseId = recall.Id, RootQrCode = code, QrCode = code,
+                LabelStatus = FactoryPending, Quantity = 1
+            };
+            Targets.Add(target);
+            targets.Add(target);
         }
         return targets;
     }
@@ -268,6 +337,11 @@ public sealed class ProductionRecallService(AppDbContext db, TimeProvider clock)
     {
         switch (outcome)
         {
+            case FactorySecured:
+                if (target.LabelId.HasValue || target.LabelStatus != FactoryPending || document is not null)
+                    throw InventoryOperationException.Validation("Chỉ xác nhận giữ tại nguồn cho tem chưa vào kho FSCM.");
+                return null;
+
             case Locked:
                 var inventoryLock = Guid.TryParse(document, out var lockId)
                     ? await db.InventoryLockRecords.AsNoTracking().SingleOrDefaultAsync(row => row.Id == lockId, ct) : null;

@@ -273,7 +273,10 @@ public sealed class S1BMasterDataApiTests
             .GetProperty("businessConfigurations").EnumerateArray()).GetProperty("key").GetString());
 
         client.DefaultRequestHeaders.Authorization = Bearer(identity.Admin, identity);
-        Assert.Equal(5, (await client.GetFromJsonAsync<JsonElement>("/api/v1/configurations")).GetArrayLength());
+        // Admin sees the stored rows plus built-in defaults: email templates, OTP policy and password-reset policy.
+        var expectedAdminRows = warehouseStore.Current.Count +
+            FSCM.Application.Features.WarehouseConfiguration.EmailTemplates.Defaults.Count + 2;
+        Assert.Equal(expectedAdminRows, (await client.GetFromJsonAsync<JsonElement>("/api/v1/configurations")).GetArrayLength());
         var adminGraphResponse = await client.PostAsJsonAsync("/graphql", new
         {
             query = "query { businessConfigurations { key value version } }"
@@ -281,7 +284,7 @@ public sealed class S1BMasterDataApiTests
         var adminGraphBody = await adminGraphResponse.Content.ReadAsStringAsync();
         var adminGraph = JsonDocument.Parse(adminGraphBody).RootElement;
         Assert.False(adminGraph.TryGetProperty("errors", out _), adminGraphBody);
-        Assert.Equal(5, adminGraph.GetProperty("data").GetProperty("businessConfigurations").GetArrayLength());
+        Assert.Equal(expectedAdminRows, adminGraph.GetProperty("data").GetProperty("businessConfigurations").GetArrayLength());
     }
 
     private static AuthenticationHeaderValue Bearer(

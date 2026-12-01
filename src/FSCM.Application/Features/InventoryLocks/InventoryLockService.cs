@@ -69,6 +69,8 @@ public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider
             ?? throw InventoryLockOperationException.NotFound("Inventory lock was not found.");
         await EnsureWarehouseAccessAsync(actorUserId, actorRole, inventoryLock.WarehouseId, cancellationToken);
 
+        if (inventoryLock.Reason == InventoryLockReasons.PickingQuarantine)
+            throw InventoryLockOperationException.Conflict("Xử lý tem cách ly từ chứng từ kho gốc.");
         if (inventoryLock.Status == InventoryLockStatuses.Released)
             return ToResult((await store.FindAsync(inventoryLock.Id, cancellationToken))!);
         if (inventoryLock.Status != InventoryLockStatuses.Active)

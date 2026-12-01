@@ -529,6 +529,9 @@ public sealed class RetailerServiceTests
         public Task SendRetailerActivationOtpAsync(string email, string name, string otp, CancellationToken token) =>
             Task.CompletedTask;
 
+        public Task SendPasswordResetAsync(string email, string name, string resetLink, int lifetimeMinutes, CancellationToken token) =>
+            Task.CompletedTask;
+
         public Task SendRetailerAccountCreatedAsync(RetailerAccountCreatedEmail email, CancellationToken token)
         {
             if (Fail) throw new HttpRequestException("Brevo returned HTTP 503.");

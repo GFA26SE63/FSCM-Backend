@@ -354,11 +354,11 @@ public sealed class PaymentService(
                 throw PaymentOperationException.Conflict("Cửa hàng chưa được duyệt kỳ hạn công nợ.");
             if (creditPolicy is not null)
                 await creditPolicy.EnsureEligibleAsync(view.Retailer, view.Payment.AdjustedAmount, token);
-            if (view.Payment.PayOsPaymentLinkId is not null || view.Payment.PayOsOrderCode is not null)
-                throw PaymentOperationException.Conflict(
-                    "Đơn đã có giao dịch PayOS. Cần xác nhận hủy giao dịch đó trước khi đổi phương thức.");
+            var closedCheckout = await CloseUnpaidPrepaidCheckoutAsync(view.Payment, token);
             var now = timeProvider.GetUtcNow();
             view.Payment.Method = OrderPaymentMethods.Credit;
+            if (closedCheckout is not null)
+                view.Payment.PayOsLinkStatus = closedCheckout;
             view.Payment.Version++;
             view.Payment.UpdatedAt = now;
             view.Order.PaymentMethod = OrderPaymentMethods.Credit;
@@ -372,7 +372,7 @@ public sealed class PaymentService(
                 Action = "PaymentMethodChangedToCredit",
                 OldValues = JsonSerializer.Serialize(new { Method = OrderPaymentMethods.Prepaid }),
                 NewValues = JsonSerializer.Serialize(new {
-                    view.Payment.Method, view.Order.CreditTermDays, view.Payment.Version
+                    view.Payment.Method, view.Order.CreditTermDays, view.Payment.Version, view.Payment.PayOsLinkStatus
                 }),
                 Reason = "Retailer chuyển từ trả trước chưa thu tiền sang công nợ được duyệt.",
                 CreatedAt = now
@@ -383,6 +383,45 @@ public sealed class PaymentService(
         }, cancellationToken);
         store.ClearTracking();
         return await GetByOrderAsync(orderId, actorUserId, actorRole, cancellationToken);
+    }
+
+    private async Task<string?> CloseUnpaidPrepaidCheckoutAsync(Payment payment, CancellationToken ct)
+    {
+        if (payment.PayOsOrderCode is null && payment.PayOsPaymentLinkId is null)
+            return null;
+        if (payment.PayOsOrderCode is not { } orderCode || string.IsNullOrWhiteSpace(payment.PayOsPaymentLinkId))
+            throw PaymentOperationException.Conflict("Không thể xác minh mã QR PayOS của đơn này.");
+
+        var current = await payOsGateway.GetPaymentLinkStatusAsync(orderCode, ct);
+        var status = UnpaidCheckoutStatus(payment, current);
+        if (status is "CANCELLED" or "EXPIRED") return status;
+        if (status != "PENDING")
+            throw PaymentOperationException.Conflict("Giao dịch PayOS đang được xử lý. Hãy kiểm tra lại sau.");
+
+        PayOsPaymentLinkStatus closed;
+        try
+        {
+            closed = await payOsGateway.CancelPaymentLinkAsync(orderCode, "Retailer switched to credit", ct);
+        }
+        catch (PaymentOperationException)
+        {
+            // A lost response or a payment made during cancellation may have changed the link.
+            closed = await payOsGateway.GetPaymentLinkStatusAsync(orderCode, ct);
+            if (UnpaidCheckoutStatus(payment, closed) == "PENDING") throw;
+        }
+        status = UnpaidCheckoutStatus(payment, closed);
+        return status is "CANCELLED" or "EXPIRED" ? status
+            : throw PaymentOperationException.Conflict("Chưa xác nhận được mã QR đã đóng. Hãy thử lại.");
+    }
+
+    private static string UnpaidCheckoutStatus(Payment payment, PayOsPaymentLinkStatus link)
+    {
+        if (link.OrderCode != payment.PayOsOrderCode || link.PaymentLinkId != payment.PayOsPaymentLinkId)
+            throw PaymentOperationException.Gateway("payOS returned a different payment link.");
+        var status = link.Status.ToUpperInvariant();
+        if (status == "PAID" || link.AmountPaid > 0 || link.Transactions?.Any(transfer => transfer.Amount > 0) == true)
+            throw PaymentOperationException.Conflict("PayOS đã ghi nhận tiền cho đơn này. Không thể chuyển sang công nợ.");
+        return status;
     }
 
     public async Task<PayOsCheckoutResult> CreatePayOsCheckoutAsync(

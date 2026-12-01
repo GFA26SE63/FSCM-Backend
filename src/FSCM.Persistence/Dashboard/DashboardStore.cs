@@ -351,7 +351,8 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                 join warehouse in db.WarehouseRecords.AsNoTracking() on batch.WarehouseId equals warehouse.Id
                 join product in db.ProductRecords.AsNoTracking() on batch.ProductId equals product.Id
                 where allowedWarehouses.Contains(batch.WarehouseId)
-                let locked = db.InventoryLockRecords.Where(l => l.BatchId == batch.Id && l.Status == "Active").Sum(l => (decimal?)l.LockedQuantity) ?? 0m
+                let locked = db.RecallHeldBatches.Any(held => held.Id == batch.Id) ? balance.PhysicalQuantity :
+                    db.InventoryLockRecords.Where(l => l.BatchId == batch.Id && l.Status == "Active").Sum(l => (decimal?)l.LockedQuantity) ?? 0m
                 let available = batch.ExpirationDate < today ? 0m : Math.Max(0m, balance.PhysicalQuantity - balance.ReservedQuantity - locked)
                 select new { batch.Id, batch.BatchCode, batch.ExpirationDate, warehouseId = warehouse.Id, warehouse.Code, warehouse.Name,
                     warehouse.RegionId, ProductId = product.Id,
