@@ -286,22 +286,37 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             {
                 var required = await Lines.Where(x => x.DocumentId == id).SumAsync(x => x.Quantity, ct);
                 if (await Cartons.CountAsync(x => x.DocumentId == id && x.ScannedAt.HasValue, ct) == required)
-                {
-                    var listIds = await Lines.Where(x => x.DocumentId == id).Select(x => x.PickingListId!.Value).Distinct().ToArrayAsync(ct);
-                    foreach (var listId in listIds)
-                    {
-                        var list = await db.PickingListRecords.AsNoTracking().SingleAsync(x => x.Id == listId, ct);
-                        await picking.CompleteAsync(list.PickingCode, new(list.Version, null, null), actor, role, ct, documentWorkflow: true);
-                    }
-                    db.ChangeTracker.Clear(); d = await Find(id, ct);
-                    foreach (var shipment in await db.ShipmentRecords.Where(x => listIds.Contains(x.PickingListId ?? Guid.Empty) && x.Status == ShipmentStatuses.WaitingToPick).ToArrayAsync(ct))
-                    { shipment.TotalQuantity = await db.PickingItemRecords.Where(i => i.PickingListId == shipment.PickingListId).SumAsync(i => i.PickedQuantity, ct); shipment.Status = ShipmentStatuses.Ready; shipment.ReadyAt = clock.GetUtcNow(); shipment.Version++; shipment.UpdatedAt = clock.GetUtcNow(); }
-                    d.Status = "Prepared"; d.Version++;
-                    await db.SaveChangesAsync(ct);
-                }
+                    await PrepareOrderPickingAsync(id, actor, role, ct);
             }
             return id;
         }
+
+    private async Task PrepareOrderPickingAsync(Guid id, Guid actor, string role, CancellationToken ct)
+    {
+        var listIds = await Lines.Where(row => row.DocumentId == id).Select(row => row.PickingListId!.Value).Distinct().ToArrayAsync(ct);
+        foreach (var listId in listIds)
+        {
+            var list = await db.PickingListRecords.AsNoTracking().SingleAsync(row => row.Id == listId, ct);
+            await picking.CompleteAsync(list.PickingCode, new(list.Version, null, null), actor, role, ct, documentWorkflow: true);
+        }
+        db.ChangeTracker.Clear();
+        var document = await Find(id, ct);
+        var now = clock.GetUtcNow();
+        var waiting = await db.ShipmentRecords.Where(row => listIds.Contains(row.PickingListId ?? Guid.Empty) &&
+            row.Status == ShipmentStatuses.WaitingToPick).ToArrayAsync(ct);
+        foreach (var shipment in waiting)
+        {
+            shipment.TotalQuantity = await db.PickingItemRecords.Where(row => row.PickingListId == shipment.PickingListId)
+                .SumAsync(row => row.PickedQuantity, ct);
+            shipment.Status = ShipmentStatuses.Ready;
+            shipment.ReadyAt = now;
+            shipment.Version++;
+            shipment.UpdatedAt = now;
+        }
+        document.Status = "Prepared";
+        document.Version++;
+        await db.SaveChangesAsync(ct);
+    }
 
     public Task<Guid> PostAsync(Guid id, int version, Guid actor, string role, CancellationToken ct,
         ReceiptCartonInspection[]? cartonExceptions = null) =>

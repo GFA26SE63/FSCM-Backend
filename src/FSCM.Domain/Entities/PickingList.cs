@@ -8,6 +8,7 @@ public sealed class PickingList
     public string PickingCode { get; set; } = string.Empty;
     public Guid PurchaseOrderId { get; set; }
     public Guid WarehouseId { get; set; }
+    public int BackorderPart { get; set; }
     public Guid? AssignedToUserId { get; set; }
     public string Status { get; set; } = string.Empty;
     public DateTimeOffset? StartedAt { get; set; }

@@ -2817,6 +2817,9 @@ namespace FSCM.Persistence.Migrations
                     b.Property<Guid?>("AssignedToUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<int>("BackorderPart")
+                        .HasColumnType("integer");
+
                     b.Property<DateTimeOffset?>("ConfirmedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -2861,7 +2864,7 @@ namespace FSCM.Persistence.Migrations
 
                     b.HasIndex("WarehouseId");
 
-                    b.HasIndex("PurchaseOrderId", "WarehouseId")
+                    b.HasIndex("PurchaseOrderId", "WarehouseId", "BackorderPart")
                         .IsUnique();
 
                     b.ToTable("PICKING_LIST", null, t =>
@@ -5234,6 +5237,9 @@ namespace FSCM.Persistence.Migrations
                     b.Property<DateTimeOffset?>("AssignedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("BackorderPart")
+                        .HasColumnType("integer");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -5342,11 +5348,11 @@ namespace FSCM.Persistence.Migrations
 
                     b.HasIndex("DriverId", "Status");
 
-                    b.HasIndex("SalesOrderId", "WarehouseId")
+                    b.HasIndex("VehicleId", "Status");
+
+                    b.HasIndex("SalesOrderId", "WarehouseId", "BackorderPart")
                         .IsUnique()
                         .HasFilter("\"ReplacementCaseId\" IS NULL AND \"RetryOfShipmentId\" IS NULL");
-
-                    b.HasIndex("VehicleId", "Status");
 
                     b.ToTable("SHIPMENT", (string)null);
                 });
