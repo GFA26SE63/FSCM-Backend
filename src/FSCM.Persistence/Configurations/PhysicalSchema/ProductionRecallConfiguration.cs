@@ -26,6 +26,7 @@ public sealed class ProductionRecallTargetConfiguration : IEntityTypeConfigurati
         builder.ToTable("PRODUCTION_RECALL_TARGET");
         builder.HasKey(row => row.Id);
         builder.HasIndex(row => new { row.CaseId, row.LabelId }).IsUnique();
+        builder.HasIndex(row => new { row.CaseId, row.QrCode }).IsUnique().HasFilter("\"LabelId\" IS NULL");
         builder.Property(row => row.RootQrCode).HasMaxLength(120).IsRequired();
         builder.Property(row => row.QrCode).HasMaxLength(120).IsRequired();
         builder.Property(row => row.LabelStatus).HasMaxLength(30).IsRequired();

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FSCM.Application.Features.Picking;
+using FSCM.Application.Features.QrLabels;
 using FSCM.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 
@@ -33,7 +34,7 @@ public sealed partial class WarehouseWorkService
     }
 
     public Task<Guid> RemoveCartonAsync(Guid id, string cartonCode, string? replacementCode, string reason,
-        int version, Guid actor, string role, CancellationToken ct) => Atomic(async () =>
+        int version, Guid actor, string role, CancellationToken ct, string? quarantineLocation = null) => Atomic(async () =>
     {
         var d = await Find(id, ct);
         await Access(d.WarehouseId, actor, role, ct);
@@ -43,6 +44,10 @@ public sealed partial class WarehouseWorkService
             throw PickingOperationException.Conflict("Chỉ bỏ/đổi carton trên phiếu soạn chưa xuất.");
         if (string.IsNullOrWhiteSpace(reason) || reason.Length > 300)
             throw PickingOperationException.Validation("Nhập lý do, tối đa 300 ký tự.");
+        var quarantine = quarantineLocation is not null;
+        if (quarantine && (string.IsNullOrWhiteSpace(quarantineLocation) || quarantineLocation!.Length > 100 ||
+            !string.IsNullOrWhiteSpace(replacementCode)))
+            throw PickingOperationException.Validation("Ghi vị trí cách ly, tối đa 100 ký tự. Cách ly trước khi soạn thùng thay thế.");
         var carton = await Cartons.SingleOrDefaultAsync(x => x.DocumentId == id && x.CartonId == cartonCode.Trim(), ct)
             ?? throw PickingOperationException.NotFound("Carton không nằm trong phiếu soạn.");
         var line = await Lines.SingleAsync(x => x.Id == carton.LineId, ct);
@@ -71,7 +76,13 @@ public sealed partial class WarehouseWorkService
             list.Status = "InProgress"; list.ConfirmedAt = null; list.ConfirmedByUserId = null;
             list.Version++; list.UpdatedAt = clock.GetUtcNow();
         }
-        ReleasePickedCarton(d, label, actor, reason.Trim());
+        Guid? quarantineId = null;
+        if (quarantine)
+        {
+            quarantineId = Guid.NewGuid();
+            await HoldPickedCartonAsync(quarantineId.Value, label, actor, quarantineLocation!.Trim(), ct);
+        }
+        ReleasePickedCarton(d, label, actor, reason.Trim(), quarantineId);
         Cartons.Remove(carton);
         d.Status = "Open"; d.Version++;
         await db.SaveChangesAsync(ct);
@@ -80,18 +91,20 @@ public sealed partial class WarehouseWorkService
         return id;
     }, ct);
 
-    private void ReleasePickedCarton(WarehouseDocument document, BatchQrLabel label, Guid actor, string reason)
+    private void ReleasePickedCarton(WarehouseDocument document, BatchQrLabel label, Guid actor, string reason,
+        Guid? quarantineId = null)
     {
         if (label.Status != "Picked" || label.CurrentWarehouseId != document.WarehouseId)
             throw PickingOperationException.Conflict("Carton không còn ở trạng thái đã soạn tại kho.");
 
-        label.Status = "Available";
+        label.Status = quarantineId.HasValue ? QrLabelStatuses.Quarantined : QrLabelStatuses.Available;
         label.Version++;
         label.UpdatedAt = clock.GetUtcNow();
-        db.QrLabelEventRecords.Add(new() { Id = Guid.NewGuid(), BatchQrLabelId = label.Id,
+        db.QrLabelEventRecords.Add(new() { Id = quarantineId ?? Guid.NewGuid(), BatchQrLabelId = label.Id,
             WarehouseId = document.WarehouseId, PerformedByUserId = actor,
             OperationKey = $"unpick:{document.Id:N}:{label.Id:N}:{document.Version}",
-            EventType = "Unpicked", FromStatus = "Picked", ToStatus = "Available", Quantity = 1,
+            EventType = quarantineId.HasValue ? QrLabelEventTypes.Inspected : "Unpicked",
+            FromStatus = QrLabelStatuses.Picked, ToStatus = label.Status, Quantity = 1,
             ReferenceCode = document.Code, Note = reason, OccurredAt = clock.GetUtcNow() });
     }
 }

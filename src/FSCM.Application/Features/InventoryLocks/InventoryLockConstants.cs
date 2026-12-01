@@ -23,6 +23,7 @@ public static class InventoryLockReasons
 {
     public const string Expired = "Expired";
     public const string Damaged = "Damaged";
+    public const string PickingQuarantine = "PickingQuarantine";
     public const string QualityHold = "QualityHold";
     public const string Recall = "Recall";
     public const string Other = "Other";
