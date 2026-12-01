@@ -10,8 +10,8 @@ namespace FSCM.Application.Features.EntityQueries;
 public interface IEntityQueryService
 {
     /// <summary>Scope and grants are applied first, then a unique primary-key ordering for paging.
-    /// Callers may replace that default with an explicit sort, including a unique tie-breaker.</summary>
-    IQueryable<TEntity> Query<TEntity>(EntityQueryAccess access) where TEntity : class;
+    /// Callers supplying an explicit sort may disable the default ordering.</summary>
+    IQueryable<TEntity> Query<TEntity>(EntityQueryAccess access, bool orderByPrimaryKey = true) where TEntity : class;
 
     IQueryable<Retailer> SearchRetailers(EntityQueryAccess access, string? search) =>
         RetailerSearch.Apply(Query<Retailer>(access), Query<UserAccount>(access), search);

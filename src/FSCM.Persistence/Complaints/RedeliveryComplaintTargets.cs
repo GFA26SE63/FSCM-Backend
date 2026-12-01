@@ -44,7 +44,11 @@ public sealed partial class ComplaintStore
                 var quantity = slice.Sum(row => row.Allocation.Quantity);
                 var target = new ComplaintTarget(child.ChildId, child.ShipmentCode, rate.AllocationId, product.SkuSnapshot,
                     product.ProductNameSnapshot, batchCodes[slice.Key.BatchId], slice.Min(row => row.Label.Code)!, quantity,
-                    quantity, ClaimDeadline: child.Receipt.ConfirmedAt, IsRedelivery: true);
+                    quantity, ClaimDeadline: child.Receipt.ConfirmedAt, IsRedelivery: true)
+                {
+                    CartonCodes = quantity == 1 && slice.First().Label.Quantity == 1 ? [slice.First().Label.Code] : [],
+                    AllowsManualQuantity = slice.First().Label.Quantity > 1
+                };
                 targets.Add(new(target, slice.Key.BatchId, rate.AllocatedQuantity,
                     slice.Key.Id));
             }
@@ -58,6 +62,7 @@ public sealed partial class ComplaintStore
         public Guid? ShipmentId { get; init; }
         public Guid? BatchId { get; init; }
         public Guid? LabelId { get; init; }
+        public string[]? CartonCodes { get; init; }
         public string RequestType { get; init; } = "";
         public bool RequiresCollection { get; init; }
         public decimal Quantity { get; init; }
@@ -66,12 +71,12 @@ public sealed partial class ComplaintStore
 
     private IQueryable<ClaimBudget> ClaimBudgets(Guid? excludeId = null) =>
         from d in db.ReceiptDiscrepancyRecords
-        join i in db.ReceiptDiscrepancyItemRecords on d.Id equals i.ReceiptDiscrepancyId
+        join i in ReadItems() on d.Id equals i.ReceiptDiscrepancyId
         where (!excludeId.HasValue || d.Id != excludeId) && d.Status != "Rejected" && d.Status != "Cancelled"
         select new ClaimBudget
         {
             AllocationId = i.AllocationId, ShipmentId = i.ShipmentId, BatchId = i.BatchId, LabelId = i.BatchQrLabelId,
-            RequestType = d.RequestType, RequiresCollection = d.RequiresCollection, AdjustmentAmount = i.AdjustmentAmount,
+            CartonCodes = i.CartonCodes, RequestType = d.RequestType, RequiresCollection = d.RequiresCollection, AdjustmentAmount = i.AdjustmentAmount,
             Quantity = d.ResolutionType == "Replacement" && (d.Status == "Approved" || d.ZeroCollectionWaived)
                 ? d.ApprovedQuantity ?? d.RequestedQuantity
                 : d.HandledQuantity ?? d.ApprovedQuantity ?? d.RequestedQuantity

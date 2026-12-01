@@ -108,6 +108,147 @@ public sealed class IdentityAuthorizationTests : IClassFixture<IdentityAuthoriza
     }
 
     [Fact]
+    public async Task GraphQl_orders_sort_by_created_date_before_paging_and_apply_filters()
+    {
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = Bearer(factory.CreateToken(factory.Admin));
+        foreach (var (direction, expected) in new[] { ("ASC", "oldest"), ("DESC", "newest") })
+        {
+            using var response = await client.PostAsJsonAsync("/graphql", new
+            {
+                query = $$"""
+                    query {
+                      entities {
+                        salesOrders(first: 1, order: [{ createdAt: {{direction}} }, { id: DESC }],
+                          where: { and: [{ source: { eq: "Assisted" } }, { status: { eq: "Completed" } },
+                            { createdAt: { gte: "2026-11-28T00:00:00+07:00" } }] }) {
+                          totalCount
+                          nodes { orderCode createdAt }
+                          pageInfo { hasNextPage }
+                        }
+                      }
+                    }
+                    """
+            });
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+            using var json = JsonDocument.Parse(body);
+            Assert.False(json.RootElement.TryGetProperty("errors", out _), body);
+            var orders = json.RootElement.GetProperty("data").GetProperty("entities").GetProperty("salesOrders");
+            Assert.Equal(expected, Assert.Single(orders.GetProperty("nodes").EnumerateArray()).GetProperty("orderCode").GetString());
+            Assert.Equal(2, orders.GetProperty("totalCount").GetInt32());
+            Assert.True(orders.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean());
+        }
+    }
+
+    [Fact]
+    public async Task Password_change_requires_authentication_and_current_password()
+    {
+        using var isolated = new IdentityApiFactory();
+        isolated.SetPassword(isolated.Sales, IdentityApiFactory.LocalPassword);
+        using var client = isolated.CreateClient();
+        const string verifyPath = "/api/v1/auth/password/change/verify";
+        const string changePath = "/api/v1/auth/password/change";
+        const string replacement = "Replacement#123";
+        using var login = await client.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email = isolated.Sales.Email,
+            password = IdentityApiFactory.LocalPassword
+        });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        using var session = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
+        var refreshToken = session.RootElement.GetProperty("refreshToken").GetString();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(verifyPath, new
+        {
+            currentPassword = IdentityApiFactory.LocalPassword
+        })).StatusCode);
+
+        client.DefaultRequestHeaders.Authorization = Bearer(isolated.CreateToken(isolated.Sales));
+        for (var attempt = 0; attempt < 4; attempt++)
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(verifyPath, new
+            {
+                currentPassword = "Wrong#Pass123"
+            })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync(verifyPath, new
+        {
+            currentPassword = IdentityApiFactory.LocalPassword
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(changePath, new
+        {
+            currentPassword = "Wrong#Pass123", newPassword = replacement, confirmPassword = replacement
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(changePath, new
+        {
+            currentPassword = IdentityApiFactory.LocalPassword, newPassword = replacement, confirmPassword = "Other#Pass123"
+        })).StatusCode);
+        using var change = await client.PostAsJsonAsync(changePath, new
+        {
+            currentPassword = IdentityApiFactory.LocalPassword, newPassword = replacement, confirmPassword = replacement
+        });
+        Assert.Equal(HttpStatusCode.OK, change.StatusCode);
+        using var renewedSession = JsonDocument.Parse(await change.Content.ReadAsStringAsync());
+        var renewedRefreshToken = renewedSession.RootElement.GetProperty("refreshToken").GetString();
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(verifyPath, new
+        {
+            currentPassword = IdentityApiFactory.LocalPassword
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync(verifyPath, new
+        {
+            currentPassword = replacement
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("/api/v1/auth/refresh", new
+        {
+            refreshToken
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/v1/auth/refresh", new
+        {
+            refreshToken = renewedRefreshToken
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(changePath, new
+        {
+            currentPassword = replacement, newPassword = "Second#Password20", confirmPassword = "Second#Password20"
+        })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Admin_can_lock_with_a_reason_and_can_distinguish_a_temporary_login_lockout()
+    {
+        using var isolated = new IdentityApiFactory();
+        isolated.SetPassword(isolated.WarehouseKeeper, IdentityApiFactory.LocalPassword);
+        using var client = isolated.CreateClient();
+        var user = isolated.WarehouseKeeper;
+        client.DefaultRequestHeaders.Authorization = Bearer(isolated.CreateToken(user));
+        for (var attempt = 0; attempt < 5; attempt++)
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/v1/auth/password/change/verify",
+                new { currentPassword = "Wrong#Pass123" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Locked, (await client.PostAsJsonAsync("/api/v1/auth/password/change/verify",
+            new { currentPassword = IdentityApiFactory.LocalPassword })).StatusCode);
+
+        client.DefaultRequestHeaders.Authorization = Bearer(isolated.CreateToken(isolated.Admin));
+        using var response = await client.PostAsJsonAsync("/graphql", new
+        {
+            query = "{ entities { userReads(page: 1, pageSize: 20) { items { id isActive lockedUntil } } } }"
+        });
+        var body = await response.Content.ReadAsStringAsync();
+        using var json = JsonDocument.Parse(body);
+        Assert.False(json.RootElement.TryGetProperty("errors", out _), body);
+        var keeper = json.RootElement.GetProperty("data").GetProperty("entities").GetProperty("userReads")
+            .GetProperty("items").EnumerateArray().Single(item => item.GetProperty("id").GetGuid() == user.Id);
+        Assert.True(keeper.GetProperty("isActive").GetBoolean());
+        Assert.Equal(JsonValueKind.String, keeper.GetProperty("lockedUntil").ValueKind);
+
+        var statusPath = $"/api/v1/users/{user.Id}/status";
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PatchAsJsonAsync(statusPath, new { isActive = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PatchAsJsonAsync(statusPath,
+            new { isActive = false, reason = "Bàn giao tài khoản thủ kho" })).StatusCode);
+        Assert.False(user.IsActive);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PatchAsJsonAsync(statusPath, new { isActive = true })).StatusCode);
+        client.DefaultRequestHeaders.Authorization = Bearer(isolated.CreateToken(user));
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync("/api/v1/auth/password/change/verify",
+            new { currentPassword = IdentityApiFactory.LocalPassword })).StatusCode);
+    }
+
+    [Fact]
     public async Task Territory_routes_and_graphql_enforce_authentication_role_and_guid_contracts()
     {
         using var client = factory.CreateClient();
@@ -324,6 +465,11 @@ public sealed class IdentityAuthorizationTests : IClassFixture<IdentityAuthoriza
 
         public UserAccount AddTestUser(string email, string role) => AddUser(email, role, true);
         public void SetPermissions(string role, params string[] permissions) => store.Grants[role] = permissions;
+        public void SetPassword(UserAccount user, string password) => store.Credentials.Add(new UserCredential
+        {
+            UserAccountId = user.Id,
+            PasswordHash = TestPasswordHasher.CreateHash(password)
+        });
 
         public string CreateToken(UserAccount user)
         {
@@ -462,15 +608,30 @@ public sealed class IdentityAuthorizationTests : IClassFixture<IdentityAuthoriza
     public sealed class TestEntityQueryService : IEntityQueryService
     {
         public List<Product> Products { get; } = [];
+        private static readonly SalesOrder[] Orders =
+        [
+            Order(1, "outside-date", new DateTimeOffset(2026, 11, 27, 16, 0, 0, TimeSpan.Zero)),
+            Order(2, "newest", new DateTimeOffset(2026, 11, 30, 1, 0, 0, TimeSpan.Zero)),
+            Order(3, "oldest", new DateTimeOffset(2026, 11, 27, 18, 0, 0, TimeSpan.Zero)),
+            Order(4, "offline", new DateTimeOffset(2026, 12, 1, 1, 0, 0, TimeSpan.Zero), source: "Offline"),
+            Order(5, "cancelled", new DateTimeOffset(2026, 12, 1, 1, 0, 0, TimeSpan.Zero), status: "Cancelled"),
+        ];
         public EntityQueryAccess? LastAccess { get; private set; }
 
-        public IQueryable<TEntity> Query<TEntity>(EntityQueryAccess access) where TEntity : class
+        public IQueryable<TEntity> Query<TEntity>(EntityQueryAccess access, bool orderByPrimaryKey = true) where TEntity : class
         {
             LastAccess = access;
             if (typeof(TEntity) == typeof(Product))
                 return (IQueryable<TEntity>)(object)Products.AsQueryable();
+            if (typeof(TEntity) == typeof(SalesOrder))
+                return (IQueryable<TEntity>)(object)(orderByPrimaryKey
+                    ? Orders.AsQueryable().OrderBy(order => order.Id)
+                    : Orders.AsQueryable());
             return Array.Empty<TEntity>().AsQueryable();
         }
+
+        private static SalesOrder Order(int id, string code, DateTimeOffset createdAt, string source = "Assisted", string status = "Completed") =>
+            new() { Id = new Guid(id, 0, 0, new byte[8]), OrderCode = code, CreatedAt = createdAt, Source = source, Status = status };
     }
 
     private sealed class TestIdentityTokenProvider : IIdentityTokenProvider

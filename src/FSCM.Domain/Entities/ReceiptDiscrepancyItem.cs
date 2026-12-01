@@ -11,6 +11,7 @@ public sealed class ReceiptDiscrepancyItem
     public Guid? ShipmentId { get; set; }
     public Guid? AllocationPlanPriceId { get; set; }
     public Guid? AllocationId { get; set; }
+    public string[]? CartonCodes { get; set; }
     public string IssueType { get; set; } = string.Empty;
     public decimal ExpectedQuantity { get; set; }
     public decimal ActualReceivedQuantity { get; set; }

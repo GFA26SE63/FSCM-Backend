@@ -42,6 +42,26 @@ public sealed class LoyaltyAccrualServiceTests
         Assert.Equal(LoyaltyTransactionTypes.EarnedAdjusted, store.Rows[0].Type);
     }
 
+    [Theory]
+    [InlineData(700, -3)]
+    [InlineData(1000, 0)]
+    public async Task Adjustment_tracks_reduced_obligation_not_money_transferred_and_can_make_wallet_negative(
+        decimal newObligation, int expectedDelta)
+    {
+        var order = Guid.NewGuid(); var balance = Guid.NewGuid();
+        var store = new FakeLoyaltyAccrualStore();
+        store.Balances[balance] = 0; // Original earned points have already been spent.
+        store.Views[order] = new(order, Guid.NewGuid(), OrderStatuses.Completed, 1000, true, false,
+            new(Guid.NewGuid(), 100), new(balance, 0, 10), true, false, 10);
+        var service = new LoyaltyAccrualService(store, new FixedTimeProvider(Now));
+        var result = await service.AdjustAsync(order, newObligation, "Đối soát giá trị đơn", null, default);
+        Assert.Equal(expectedDelta, result.Points);
+        Assert.Equal(expectedDelta, result.BalanceAfter);
+        Assert.Equal(expectedDelta == 0 ? 0 : 1, store.Rows.Count);
+        await service.AdjustAsync(order, newObligation, "Thử lại cùng điều chỉnh", null, default);
+        Assert.Equal(expectedDelta == 0 ? 0 : 1, store.Rows.Count);
+    }
+
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;

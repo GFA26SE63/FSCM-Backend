@@ -73,6 +73,7 @@ public static class ScreenOperationDependencies
         "TransitTables" or "Eta" => ["config", "whs"],
         "Loyalty" or "LoyaltyCards" => role == SystemRoles.Retailer ? ["mobile-rt-loyalty"] : ["loyalty"],
         "LoyaltyRewards" => role == SystemRoles.Retailer ? ["mobile-rt-gifts"] : ["gifts", "redeem"],
+        "LoyaltyRedemptionWorkflow" when action == "Complete" => ["mobile-rt-gifts"],
         "LoyaltyRedemptions" or "LoyaltyRedemptionWorkflow" => role == SystemRoles.Retailer ? ["mobile-rt-gifts"] : ["redeem"],
         "Disposals" or "WriteOffs" => ["disposal"],
         "Stocktakes" when action is "List" or "Warehouses" or "Candidates" or "Get" or "Create" or "SaveCounts"

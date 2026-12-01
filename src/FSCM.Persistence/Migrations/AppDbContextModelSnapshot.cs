@@ -3792,6 +3792,9 @@ namespace FSCM.Persistence.Migrations
                     b.Property<Guid?>("BatchQrLabelId")
                         .HasColumnType("uuid");
 
+                    b.PrimitiveCollection<string[]>("CartonCodes")
+                        .HasColumnType("text[]");
+
                     b.Property<string>("EvidenceBlobUrl")
                         .HasColumnType("text");
 
@@ -4148,6 +4151,12 @@ namespace FSCM.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
+
+                    b.Property<string>("PolicySnapshot")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValue("{}");
 
                     b.Property<string>("RequestedIpAddress")
                         .HasMaxLength(64)
@@ -5834,6 +5843,7 @@ namespace FSCM.Persistence.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<int>("FailedLoginCount")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer");
 
                     b.Property<DateTimeOffset?>("LockoutEndAt")
@@ -5847,6 +5857,7 @@ namespace FSCM.Persistence.Migrations
 
                     b.Property<string>("PasswordHash")
                         .IsRequired()
+                        .IsConcurrencyToken()
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 

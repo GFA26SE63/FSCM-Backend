@@ -28,7 +28,8 @@ public sealed class ComplaintsController(ComplaintService service) : ControllerB
         var created = await service.CreateAsync(ActorId(), new(request.OrderCode, request.Sku, request.LabelCode,
             request.ActualQty, request.Note, request.EvidenceUrl, request.ShipmentId,
             request.AllocationPlanPriceId, request.AllocationId, request.IssueType, request.RequestType,
-            request.SettlementMethod, request.AffectedQuantity, request.RequiresCollection, request.RequestId), ct);
+            request.SettlementMethod, request.AffectedQuantity, request.RequiresCollection, request.RequestId,
+            request.CartonCodes), ct);
         var result = (await service.ListAsync(ActorId(), SystemRoles.Retailer, ct)).Single(x => x.Id == created.Id);
         return CreatedAtAction(nameof(List), new { id = result.Id }, result);
     }

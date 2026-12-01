@@ -5,7 +5,10 @@ namespace FSCM.Application.Features.Loyalty;
 public sealed record LoyaltyLedgerEntry(
     Guid TransactionId, string TransactionType, int Points, int BalanceAfter,
     string? Note, DateTimeOffset CreatedAt, Guid? SalesOrderId, string? OrderCode,
-    Guid? RedemptionId, string? RedemptionStatus);
+    Guid? RedemptionId, string? RedemptionStatus)
+{
+    public string? CurrentReason { get; init; }
+}
 
 public sealed record LoyaltyCardData(
     Retailer Retailer, RetailerLoyalty? Balance, LoyaltyProgram? Program,

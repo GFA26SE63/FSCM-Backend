@@ -231,6 +231,48 @@ public sealed class WarehouseDocumentsPostgresTests
         receipt = await Call(s => s.GetAsync(receiptId, keeper, SystemRoles.WarehouseKeeper, default));
         var batchId = receipt.Lines.Single().BatchId!.Value;
         Assert.Equal(6, await Db(db => db.InventoryBalanceRecords.Where(b => b.BatchId == batchId).Select(b => b.PhysicalQuantity).SingleAsync()));
+
+        var cancelledRequestId = await Call(s => s.CreateRequestAsync(
+            new(source, destination, "Transfer", [], [new(batchId, 2)], null), "cancel-transfer-request", admin, SystemRoles.Admin, default));
+        var cancelledIssueId = await Call(s => s.CreateChildAsync(cancelledRequestId, "cancel-transfer-issue", keeper, SystemRoles.WarehouseKeeper, default));
+        var cancelledIssue = await Call(s => s.GetAsync(cancelledIssueId, admin, SystemRoles.Admin, default));
+        var staleVersion = cancelledIssue.Document.Version;
+        var cancelledCartonCodes = receipt.Cartons.Take(2).Select(carton => carton.CartonId).ToArray();
+        foreach (var cartonCode in cancelledCartonCodes)
+        {
+            await Call(s => s.ScanAsync(cancelledIssueId, cartonCode, cancelledIssue.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+            cancelledIssue = await Call(s => s.GetAsync(cancelledIssueId, admin, SystemRoles.Admin, default));
+        }
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call(s => s.CancelRequestAsync(
+            cancelledIssueId, cancelledIssue.Document.Version, keeper, SystemRoles.WarehouseKeeper, default)));
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call(s => s.CancelRequestAsync(
+            cancelledIssueId, staleVersion, admin, SystemRoles.Admin, default)));
+        for (var replay = 0; replay < 2; replay++)
+            Assert.Equal(cancelledIssueId, await Call(s => s.CancelRequestAsync(
+                cancelledIssueId, cancelledIssue.Document.Version, admin, SystemRoles.Admin, default)));
+
+        var cancelledRequest = await Call(s => s.GetAsync(cancelledRequestId, admin, SystemRoles.Admin, default));
+        cancelledIssue = await Call(s => s.GetAsync(cancelledIssueId, admin, SystemRoles.Admin, default));
+        Assert.Equal("Cancelled", cancelledRequest.Document.Status);
+        Assert.Equal("Cancelled", cancelledIssue.Document.Status);
+        Assert.Equal(cancelledCartonCodes.Order(), cancelledIssue.Cartons.Select(c => c.CartonId).Order());
+        Assert.All(cancelledIssue.Cartons, carton => Assert.NotNull(carton.ScannedAt));
+        foreach (var attemptedVersion in new[] { cancelledIssue.Document.Version, staleVersion })
+        {
+            await Assert.ThrowsAsync<PickingOperationException>(() => Call(s =>
+                s.PostAsync(cancelledIssueId, attemptedVersion, keeper, SystemRoles.WarehouseKeeper, default)));
+            await Assert.ThrowsAsync<PickingOperationException>(() => Call(s =>
+                s.ScanAsync(cancelledIssueId, cancelledCartonCodes[0], attemptedVersion, keeper, SystemRoles.WarehouseKeeper, default)));
+        }
+        var releasedBalance = await Db(db => db.InventoryBalanceRecords.SingleAsync(b => b.BatchId == batchId));
+        Assert.Equal(6, releasedBalance.PhysicalQuantity);
+        Assert.Equal(6, releasedBalance.AvailableQuantity);
+        Assert.Equal(0, releasedBalance.ReservedQuantity);
+        Assert.All(await Db(db => db.BatchQrLabelRecords.Where(l => cancelledCartonCodes.Contains(l.QrCode)).ToArrayAsync()),
+            label => Assert.Equal("Available", label.Status));
+        Assert.Equal(2, await Db(db => db.QrLabelEventRecords.CountAsync(
+            e => e.ReferenceCode == cancelledIssue.Document.Code && e.EventType == "Unpicked")));
+
         var req = await Call(s => s.CreateRequestAsync(new(source, destination, "Transfer", [], [new(batchId, 2)], null), "transfer-key", admin, SystemRoles.Admin, default));
         Assert.Equal(2, await Db(db => db.InventoryBalanceRecords.Where(b => b.BatchId == batchId).Select(b => b.ReservedQuantity).SingleAsync()));
         var issueId = await Call(s => s.CreateChildAsync(req, "issue-key", keeper, SystemRoles.WarehouseKeeper, default));
@@ -248,6 +290,9 @@ public sealed class WarehouseDocumentsPostgresTests
         }
         var ready = await Call(s => s.GetAsync(issueId, keeper, SystemRoles.WarehouseKeeper, default));
         issueId = await Call(s => s.PostAsync(issueId, ready.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+        var postedTransferIssue = await Call(s => s.GetAsync(issueId, admin, SystemRoles.Admin, default));
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call(s => s.CancelRequestAsync(
+            issueId, postedTransferIssue.Document.Version, admin, SystemRoles.Admin, default)));
         Assert.Equal(4, await Db(db => db.InventoryBalanceRecords.Where(b => b.BatchId == batchId).Select(b => b.PhysicalQuantity).SingleAsync()));
         var dispatch = await Db(db => db.Set<WarehouseTransfer>().SingleAsync(x => x.SourceIssueDocumentId == issueId));
         Assert.Equal("Approved", dispatch.Status);
@@ -291,7 +336,11 @@ public sealed class WarehouseDocumentsPostgresTests
         Assert.Equal(productionId, await Db(db => db.BatchRecords.Where(b => b.Id == movedId).Select(b => b.FactoryProductionBatchId).SingleAsync()));
         var movedTrace = await Factory(s => s.TraceAsync(movedCarton, admin, SystemRoles.Admin, default));
         Assert.Equal(destination, movedTrace.CurrentStock.Single().WarehouseId);
-        Assert.Equal(3, movedTrace.History.Length); // receipt -> stable PXK -> destination receipt
+        Assert.Collection(movedTrace.History,
+            entry => Assert.Equal((receipt.Document.Code, "Posted"), (entry.Code, entry.Status)),
+            entry => Assert.Equal((cancelledIssue.Document.Code, "Cancelled"), (entry.Code, entry.Status)),
+            entry => Assert.Equal((postedTransferIssue.Document.Code, "Posted"), (entry.Code, entry.Status)),
+            entry => Assert.Equal((inbound.Document.Code, "Posted"), (entry.Code, entry.Status)));
         var movedInventory = await Db(db => new FactoryQrInventoryService(db).ListAsync(admin, SystemRoles.Admin,
             destination, movedCarton, "Available", null, 1, 50, default));
         var movedRow = Assert.Single(movedInventory.Items);

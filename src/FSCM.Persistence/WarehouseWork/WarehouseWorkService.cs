@@ -228,6 +228,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         {
             var d = await Find(id, ct);
             await Access(d.WarehouseId, actor, role, ct);
+            if (d.Status == "Cancelled") throw PickingOperationException.Conflict("Phiếu đã hủy.");
             cartonId = cartonId.Trim();
             if (d.Kind == "Receipt" && d.Reason == "Factory" && d.GoodsReceiptId is null)
                 throw PickingOperationException.Conflict("Quét pallet trên phiếu nhập và xác nhận kết quả kiểm đếm trước khi cộng tồn.");
@@ -325,6 +326,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             var workId = id;
             var d = await Find(workId, ct);
             await Access(d.WarehouseId, actor, role, ct);
+            if (d.Status == "Cancelled") throw PickingOperationException.Conflict("Phiếu đã hủy, không thể ghi sổ.");
             if (d.Kind == "Receipt" && d.Reason == "Transfer")
                 return await PostTransferReceiptAsync(d, version, actor, cartonExceptions ?? [], ct);
             if (cartonExceptions is { Length: > 0 })
@@ -534,16 +536,35 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
     public Task<Guid> CancelRequestAsync(Guid id, int version, Guid actor, string role, CancellationToken ct) =>
         Atomic(async () =>
         {
-            var d = await Find(id, ct);
-            await Access(d.WarehouseId, actor, role, ct);
-            if (d.Status == "Cancelled") return id;
-            Version(d, version);
-            if (d.Kind != "Request" || d.Status != "Open") throw PickingOperationException.Conflict("Chỉ hủy yêu cầu chưa xuất kho.");
-            var child = await Documents.SingleOrDefaultAsync(x => x.SourceDocumentId == id, ct);
+            var selected = await Find(id, ct);
+            await Access(selected.WarehouseId, actor, role, ct);
+            var fromTransferIssue = selected.Kind == "Issue" && selected.Reason == "Transfer";
+            if (fromTransferIssue && role != SystemRoles.Admin)
+                throw PickingOperationException.Forbidden("Chỉ Admin được hủy từ phiếu xuất luân chuyển.");
+            if (selected.Status == "Cancelled") return id;
+            Version(selected, version);
+
+            var d = fromTransferIssue && selected.SourceDocumentId is Guid sourceId
+                ? await Find(sourceId, ct)
+                : selected;
+            if (d.Kind != "Request" || d.Status != "Open" ||
+                (fromTransferIssue && (d.Reason != "Transfer" || d.WarehouseId != selected.WarehouseId)))
+                throw PickingOperationException.Conflict("Chỉ hủy yêu cầu chưa xuất kho.");
+            var child = fromTransferIssue
+                ? selected
+                : await Documents.SingleOrDefaultAsync(x => x.SourceDocumentId == d.Id, ct);
             if (child is not null)
             {
-                if (await Cartons.AnyAsync(x => x.DocumentId == child.Id && x.ScannedAt.HasValue, ct))
+                if (child.Status is not ("Open" or "Prepared"))
+                    throw PickingOperationException.Conflict("Phiếu thực hiện đã chuyển bước, không thể hủy.");
+                var scanned = await Cartons.Where(x => x.DocumentId == child.Id && x.ScannedAt.HasValue).ToArrayAsync(ct);
+                if (scanned.Length > 0 && (d.Reason != "Transfer" || role != SystemRoles.Admin))
                     throw PickingOperationException.Conflict("Đã lấy carton; phải xử lý hàng đã soạn trước khi hủy.");
+                foreach (var carton in scanned)
+                {
+                    var label = await db.BatchQrLabelRecords.SingleAsync(x => x.Id == carton.LabelId, ct);
+                    ReleasePickedCarton(child, label, actor, "Hủy phiếu luân chuyển.");
+                }
                 child.Status = "Cancelled"; child.Version++;
                 if (d.Reason == "Order")
                 {
@@ -556,7 +577,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
                 }
             }
             if (d.Reason == "Transfer")
-                foreach (var l in await Lines.Where(x => x.DocumentId == id).ToArrayAsync(ct))
+                foreach (var l in await Lines.Where(x => x.DocumentId == d.Id).ToArrayAsync(ct))
                 {
                     var batch = await db.BatchRecords.SingleAsync(x => x.Id == l.BatchId, ct);
                     var balance = await db.InventoryBalanceRecords.SingleAsync(x => x.BatchId == l.BatchId, ct);

@@ -30,7 +30,8 @@ public sealed class EntityQueryScopeTests
         foreach (var connection in connections)
         {
             var entity = connection.ReturnType.GetGenericArguments()[0];
-            var query = (IQueryable)queryMethod.MakeGenericMethod(entity).Invoke(source, [access])!;
+            // Reflection requires a slot for the optional primary-key ordering argument.
+            var query = (IQueryable)queryMethod.MakeGenericMethod(entity).Invoke(source, [access, Type.Missing])!;
             var skip = Expression.Call(typeof(Queryable), nameof(Queryable.Skip), [entity], query.Expression, Expression.Constant(1));
             var take = Expression.Call(typeof(Queryable), nameof(Queryable.Take), [entity], skip, Expression.Constant(2));
             var sql = query.Provider.CreateQuery(take).ToQueryString();
