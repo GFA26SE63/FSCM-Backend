@@ -1,4 +1,5 @@
 using System.Text.Json;
+using FSCM.Application.Features.Identity;
 using System.Text.RegularExpressions;
 using FSCM.Domain.Entities;
 
@@ -286,8 +287,27 @@ public sealed partial class WarehouseConfigurationService(
         await store.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyCollection<ConfigurationResult>> ListCurrentConfigurationsAsync(CancellationToken cancellationToken) =>
-        (await store.ListCurrentConfigurationsAsync(cancellationToken)).Select(ToConfigurationResult).ToArray();
+    public async Task<IReadOnlyCollection<ConfigurationResult>> ListCurrentConfigurationsAsync(CancellationToken cancellationToken)
+    {
+        var results = (await store.ListCurrentConfigurationsAsync(cancellationToken)).Select(item =>
+        {
+            var result = ToConfigurationResult(item);
+            return EmailTemplates.Defaults.ContainsKey(item.ConfigKey)
+                ? result with { Value = JsonSerializer.SerializeToElement(
+                    EmailTemplates.ParseAndValidate(item.ConfigKey, result.Value), EmailTemplates.JsonOptions) }
+                : result;
+        }).ToList();
+        // Built-in defaults are read-only projections, not database seed records.
+        foreach (var (key, template) in EmailTemplates.Defaults)
+            if (results.All(item => item.Key != key))
+                results.Add(new(Guid.Empty, key, JsonSerializer.SerializeToElement(template, EmailTemplates.JsonOptions),
+                    BusinessConfigurationKeys.Supported[key].Description, "object", 0, true, null, DateTimeOffset.UnixEpoch));
+        if (results.All(item => item.Key != RetailerOtpPolicy.Key))
+            results.Add(new(Guid.Empty, RetailerOtpPolicy.Key,
+                JsonSerializer.SerializeToElement(new RetailerOtpPolicy(), EmailTemplates.JsonOptions),
+                BusinessConfigurationKeys.Supported[RetailerOtpPolicy.Key].Description, "object", 0, true, null, DateTimeOffset.UnixEpoch));
+        return results;
+    }
 
     public async Task<IReadOnlyCollection<ConfigurationResult>> ListConfigurationHistoryAsync(
         string key, CancellationToken cancellationToken)
@@ -411,6 +431,13 @@ public sealed partial class WarehouseConfigurationService(
 
         switch (key)
         {
+            case RetailerOtpPolicy.Key:
+                RetailerOtpPolicy.Parse(value);
+                break;
+            case EmailTemplates.AccountCreatedKey:
+            case EmailTemplates.OtpKey:
+                EmailTemplates.ParseAndValidate(key, value);
+                break;
             case BackgroundJobSettings.AllocationRecoveryKey:
             case BackgroundJobSettings.DateTrackerKey:
             case BackgroundJobSettings.InventoryOutboxKey:
