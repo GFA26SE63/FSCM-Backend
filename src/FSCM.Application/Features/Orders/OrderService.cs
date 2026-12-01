@@ -311,7 +311,8 @@ public sealed class OrderService(
 
     // Review 2: there is no Admin/Operator approval or rejection of a sales order. After validation
     // the order goes straight to Allocating and real-time allocation runs; the only pre-commit exit
-    // for the retailer/sales side is Withdraw (see CancelAsync), and after Quoted it is quote
+    // for the retailer/sales side is Withdraw (see CancelAsync), including a Sales-owned OutOfStock
+    // order that could not reserve its full quantity; after Quoted it is quote
     // rejection (QuotesController). The former ApproveAsync/RejectAsync/TransitionAsync were removed.
 
     public async Task<OrderDetailResult> CancelAsync(
@@ -332,15 +333,18 @@ public sealed class OrderService(
                 throw OrderOperationException.Forbidden("User cannot access this order.");
             // Withdraw is idempotent and only valid before allocation commits a reservation.
             if (view.Order.Status == OrderStatuses.Withdrawn) return;
+            var salesShortage = actorRole == SystemRoles.Sales &&
+                view.Order.CreatedByUserId == actorUserId && view.Order.Status == OrderStatuses.OutOfStock;
             if (actorRole == SystemRoles.Sales &&
-                (view.Order.CreatedByUserId != actorUserId || view.Order.Status != OrderStatuses.Allocating))
+                (view.Order.CreatedByUserId != actorUserId ||
+                 view.Order.Status != OrderStatuses.Allocating && !salesShortage))
             {
-                throw OrderOperationException.Forbidden("Sales can only withdraw their own order before allocation.");
+                throw OrderOperationException.Forbidden("Sales can only withdraw their own allocating or out-of-stock order.");
             }
 
-            // Review 2: the only pre-commit exit is Withdraw while the order is still Allocating.
+            // A shortage is also pre-commit: allocation did not reserve a partial order.
             // Once Quoted (reservation held), the retailer rejects the quote instead.
-            if (view.Order.Status != OrderStatuses.Allocating)
+            if (view.Order.Status != OrderStatuses.Allocating && !salesShortage)
             {
                 throw OrderOperationException.Conflict(
                     "Only an order that has not been quoted can be withdrawn; reject the quote instead.");
