@@ -57,5 +57,6 @@ print("Verified that the backend test database differs from production.")
 PY
 
 dotnet tool restore
+dotnet restore src/FSCM.API/FSCM.API.csproj
 dotnet ef database update --project src/FSCM.Persistence --startup-project src/FSCM.API \
   --context AppDbContext -- --config "$settings_dir/test.json"
