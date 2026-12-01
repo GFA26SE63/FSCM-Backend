@@ -106,6 +106,8 @@ public static class ScreenOperationDependencies
         "WarehouseDocuments" when action is "IssueWorkflow" or "PrepareCartons" or "RemoveCarton" => ["warehouse-outbound", "mobile-wk-picking", "mobile-wk-operations"],
         "WarehouseDocuments" when action == "ReportPickingShortage" => ["warehouse-outbound"],
         "WarehouseDocuments" when action is "ListPickingShortages" or "AcknowledgePickingShortage" => ["readiness", "warehouse-outbound"],
+        "WarehouseDocuments" when action is "PickingPallet" or "PickPallet" => ["warehouse-outbound", "warehouse-transfers", "mobile-wk-picking", "mobile-wk-operations"],
+        "WarehousePallets" => ["warehouse-trace", "mobile-wk-operations"],
         "WarehouseDocuments" when action is "Scan" or "Post" or "CreateChild" or "CreateRequest" or "Cancel" => ["warehouse-inbound", "warehouse-factory-requests", "warehouse-outbound", "warehouse-transfers", "mobile-wk-operations", "mobile-wk-picking"],
         "WarehouseDocuments" => role == SystemRoles.WarehouseKeeper
             ? ["warehouse-inbound", "warehouse-factory-requests", "warehouse-outbound", "warehouse-transfers", "mobile-wk-operations", "mobile-wk-picking", "mobile-wk-shipped"]
