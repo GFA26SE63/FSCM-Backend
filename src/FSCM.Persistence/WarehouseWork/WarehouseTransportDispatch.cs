@@ -54,8 +54,11 @@ public sealed partial class WarehouseWorkService
     {
         if (await db.Set<WarehouseTransfer>().AnyAsync(x => x.SourceIssueDocumentId == issue.Id, ct)) return;
         var now = clock.GetUtcNow();
+        var businessDate = FactoryTraceabilityService.VietnamDate(now);
+        var number = await NextWarehouseBusinessNumberAsync("DPL", businessDate, ct);
+        var code = FormattableString.Invariant($"DPL-{businessDate:yyyyMMdd}-{number:D4}");
         var transfer = new WarehouseTransfer { Id = Guid.NewGuid(), SourceIssueDocumentId = issue.Id,
-            TransferCode = $"DPL-{issue.Id:N}"[..20], SourceWarehouseId = issue.WarehouseId,
+            TransferCode = code, SourceWarehouseId = issue.WarehouseId,
             DestinationWarehouseId = issue.DestinationWarehouseId!.Value, CreatedByUserId = actor,
             ApprovedByUserId = actor, Status = "Approved", Note = issue.Note, Version = 1,
             RequestedAt = now, ApprovedAt = now, CreatedAt = now, UpdatedAt = now };

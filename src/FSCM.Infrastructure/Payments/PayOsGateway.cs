@@ -92,7 +92,8 @@ public sealed class PayOsGateway : IPayOsGateway
             return new PayOsPaymentLinkStatus(link.OrderCode, link.Id,
                 PaymentLinkStatusConverter.ToSerializedString(link.Status), null,
                 link.Transactions?.Select(transaction => new PayOsLinkTransaction(
-                    transaction.Reference, transaction.Amount, transaction.TransactionDateTime)).ToArray());
+                    transaction.Reference, transaction.Amount, transaction.TransactionDateTime)).ToArray(),
+                link.AmountPaid);
         }
         catch (PayOSException exception)
         {
@@ -111,7 +112,10 @@ public sealed class PayOsGateway : IPayOsGateway
             var link = await client.PaymentRequests.CancelAsync(orderCode, reason,
                 new RequestOptions<CancelPaymentLinkRequest> { CancellationToken = cancellationToken });
             return new PayOsPaymentLinkStatus(link.OrderCode, link.Id,
-                PaymentLinkStatusConverter.ToSerializedString(link.Status), null);
+                PaymentLinkStatusConverter.ToSerializedString(link.Status), null,
+                link.Transactions?.Select(transaction => new PayOsLinkTransaction(
+                    transaction.Reference, transaction.Amount, transaction.TransactionDateTime)).ToArray(),
+                link.AmountPaid);
         }
         catch (PayOSException exception)
         {
