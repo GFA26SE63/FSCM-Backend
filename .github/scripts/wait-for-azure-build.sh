@@ -50,6 +50,11 @@ for attempt in {1..90}; do
           grep -Ei 'passed|failed|timeout|error|Starting test execution|Collecting|Total tests|Waiting for' |
           tail -n 12 || true
       fi
+      for prior_id in 126 131; do
+        query "$base/builds/$prior_id/timeline?api-version=7.1"
+        jq -r --arg id "$prior_id" '.records[] | select(.type == "Stage") |
+          [$id, .name, .state, (.result // ""), (.startTime // ""), (.finishTime // "")] | @tsv' "$response_file"
+      done
       exit 0
     fi
     if [[ "$status" == completed ]]; then
