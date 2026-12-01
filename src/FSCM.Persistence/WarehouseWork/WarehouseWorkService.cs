@@ -267,7 +267,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
                 if (label.Quantity != 1 || label.CurrentWarehouseId != d.WarehouseId || label.Status != QrLabelStatuses.Available)
                     throw PickingOperationException.Conflict("Phải quét một carton vật lý khả dụng tại kho xuất.");
                 var batch = await db.BatchRecords.SingleAsync(x => x.Id == label.BatchId, ct);
-                await ValidBatch(batch, d.WarehouseId, ct);
+                await ValidBatch(batch, d.WarehouseId, ct, lockByQuantity: true);
                 var candidates = await Lines.Where(x => x.DocumentId == id && x.BatchId == batch.Id && (!preferredLineId.HasValue || x.Id == preferredLineId.Value)).OrderBy(x => x.Id).ToArrayAsync(ct);
                 WarehouseDocumentLine? target = null;
                 foreach (var l in candidates)
@@ -615,7 +615,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
                 var quantity = group.Sum(x => x.Quantity);
                 if (quantity > 1000) throw PickingOperationException.Validation("In tối đa 1.000 carton mỗi batch trong một phiếu.");
                 var batch = await db.BatchRecords.SingleAsync(x => x.Id == group.Key, ct);
-                await ValidBatch(batch, d.WarehouseId, ct);
+                await ValidBatch(batch, d.WarehouseId, ct, lockByQuantity: true);
                 if (batch.FactoryProductionBatchId.HasValue) continue;
                 var available = await db.BatchQrLabelRecords.CountAsync(x => x.BatchId == group.Key && x.Status == QrLabelStatuses.Available && x.Quantity == 1, ct);
                 while (available < quantity)
@@ -736,15 +736,29 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         if (!await db.WarehouseRecords.AnyAsync(x => x.Id == wh && x.IsActive, ct)) throw PickingOperationException.Conflict("Kho không hoạt động.");
     }
     private async Task ValidBatch(Batch batch, Guid wh, CancellationToken ct, bool checkProductionRecall = true,
-        bool allowPickingQuarantine = false)
+        bool allowPickingQuarantine = false, bool lockByQuantity = false)
     {
         if (batch.WarehouseId != wh || batch.ExpirationDate < FactoryTraceabilityService.VietnamDate(clock.GetUtcNow()) || batch.ExpiryStatus == "Expired")
             throw PickingOperationException.Conflict("Batch sai kho hoặc hết hạn.");
         if (checkProductionRecall && await db.RecallHeldBatches.AnyAsync(row => row.Id == batch.Id, ct))
             throw PickingOperationException.Conflict("Lô sản xuất đang bị giữ để thu hồi.");
-        if (await db.InventoryLockRecords.AnyAsync(x => x.BatchId == batch.Id && x.Status == InventoryLockStatuses.Active &&
-            (!allowPickingQuarantine || x.Reason != InventoryLockReasons.PickingQuarantine), ct))
-            throw PickingOperationException.Conflict("Batch đang bị khóa; giải quyết khóa trước khi lấy hàng.");
+        var locks = db.InventoryLockRecords.AsNoTracking().Where(x => x.BatchId == batch.Id && x.Status == InventoryLockStatuses.Active &&
+            (!allowPickingQuarantine || x.Reason != InventoryLockReasons.PickingQuarantine));
+        if (!lockByQuantity)
+        {
+            if (await locks.AnyAsync(ct))
+                throw PickingOperationException.Conflict("Batch đang bị khóa; giải quyết khóa trước khi lấy hàng.");
+            return;
+        }
+        // A lock withholds a quantity, not the whole batch: the unlocked cartons stay issuable unless the
+        // lock is unresolved or eats into stock already reserved (same rule as CurrentPickingService.ScanAsync).
+        var locked = await locks.SumAsync(x => (decimal?)x.LockedQuantity, ct) ?? 0m;
+        if (locked == 0m) return;
+        var balance = await db.InventoryBalanceRecords.AsNoTracking().SingleOrDefaultAsync(x => x.BatchId == batch.Id, ct);
+        if (balance is null || await locks.AnyAsync(x => x.RequiresResolution, ct) ||
+            balance.PhysicalQuantity - locked < balance.ReservedQuantity)
+            throw PickingOperationException.Conflict(
+                $"Batch {batch.BatchCode} có {locked:0.###} carton bị khóa chồng lên phần đã giữ; giải quyết khóa trước khi lấy hàng.");
     }
     private static void Version(WarehouseDocument d, int v) { if (d.Version != v) throw PickingOperationException.Conflict("Phiếu đã thay đổi, tải lại trước khi thao tác."); }
     public static void WholeCartons(decimal quantity) { if (quantity <= 0 || quantity != decimal.Truncate(quantity)) throw PickingOperationException.Validation("Số carton phải là số nguyên dương."); }
