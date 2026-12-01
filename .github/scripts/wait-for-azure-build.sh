@@ -36,6 +36,16 @@ for attempt in {1..90}; do
       jq -r '.records[] | select(.type == "Stage" or .type == "Job" or .result == "failed") |
         [.name, .state, (.result // "pending"), (.log.id // "")] | @tsv' "$response_file"
       jq -r '.records[] | .issues[]? | select(.type == "error") | .message' "$response_file"
+      if [[ "$status" == completed && "$result" != succeeded ]]; then
+        mapfile -t failed_logs < <(jq -r '[.records[] | select(.type == "Task" and .result == "failed" and .log.id != null) | .log.id] | unique[]' "$response_file")
+        for log_id in "${failed_logs[@]}"; do
+          [[ "$log_id" =~ ^[0-9]+$ ]] || continue
+          curl --silent --show-error --user ":$AZURE_DEVOPS_PAT" -H 'Accept: text/plain' \
+            "$base/builds/$build_id/logs/$log_id?api-version=7.1" |
+            grep -Ei 'error|failed|migration|identity|database|already|exception|setting|branch' |
+            grep -Eiv 'password|ConnectionString=|Bearer|Authorization' | tail -n 35 || true
+        done
+      fi
       jq -r '.records[] | select(.type == "Task" and .state == "inProgress") |
         [.name, (.startTime // ""), (.log.id // "")] | @tsv' "$response_file"
       active_log="$(jq -r '[.records[] | select(.type == "Task" and .state == "inProgress" and .log.id != null) | .log.id] | first // empty' "$response_file")"
