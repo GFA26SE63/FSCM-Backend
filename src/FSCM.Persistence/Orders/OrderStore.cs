@@ -320,6 +320,30 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
 
     public void ClearTracking() => dbContext.ChangeTracker.Clear();
 
+    public async Task LockOrderAsync(Guid orderId, CancellationToken ct) =>
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT 1 FROM \"SALES_ORDER\" WHERE \"Id\" = {orderId} FOR UPDATE", ct);
+
+    public Task<AuditLog?> FindShortageRevisionAsync(Guid orderId, Guid revisionKey, CancellationToken ct) =>
+        dbContext.AuditLogRecords.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.EntityId == orderId && x.Action == "OrderShortageRevised" &&
+            x.Reason == "shortage:" + revisionKey.ToString("N"), ct);
+
+    public async Task ReplaceUnallocatedLinesAsync(Guid orderId, CancellationToken ct)
+    {
+        var lines = await dbContext.SalesOrderLineRecords.Where(x => x.SalesOrderId == orderId).ToArrayAsync(ct);
+        var ids = lines.Select(x => x.Id).ToArray();
+        if (await dbContext.AllocationRecords.AnyAsync(x => ids.Contains(x.SalesOrderLineId), ct) ||
+            await dbContext.Set<AllocationRunLine>().AnyAsync(x => ids.Contains(x.SalesOrderLineId), ct) ||
+            await dbContext.Set<SalesOrderQuote>().AnyAsync(x => x.SalesOrderId == orderId, ct))
+            throw OrderOperationException.Conflict("Đơn đã có dữ liệu phân bổ hoặc báo giá, không thể sửa như giỏ hàng.");
+        var promotions = await dbContext.Set<OrderPromotion>().Where(x => ids.Contains(x.SalesOrderLineId)).ToArrayAsync(ct);
+        dbContext.RemoveRange(promotions);
+        await dbContext.SaveChangesAsync(ct);
+        dbContext.RemoveRange(lines);
+        await dbContext.SaveChangesAsync(ct);
+    }
+
     private async Task<OrderView?> LoadAsync(
         IQueryable<SalesOrder> orderQuery,
         bool forUpdate,

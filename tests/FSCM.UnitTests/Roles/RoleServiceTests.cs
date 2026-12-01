@@ -6,6 +6,21 @@ namespace FSCM.UnitTests.Roles;
 
 public sealed class RoleServiceTests
 {
+    [Theory]
+    [InlineData(SystemRoles.Retailer, "mobile-rt-order-create")]
+    [InlineData(SystemRoles.Sales, "mobile-sales-order-create")]
+    public void Shortage_revision_is_registered_and_has_a_mobile_screen(string role, string screen)
+    {
+        Assert.Contains(ApiPermissionCatalog.All, operation =>
+            operation.Key == "api:Orders.ReviseShortage" && operation.InitialRoles.Contains(role));
+        Assert.Contains(ScreenOperationDependencies.InitialMappings(), mapping =>
+            mapping.BusinessRole == role && mapping.ScreenCode == screen &&
+            mapping.ApiCode == "api:Orders.ReviseShortage");
+        Assert.Contains(ScreenOperationDependencies.InitialMappings(), mapping =>
+            mapping.BusinessRole == SystemRoles.Retailer &&
+            mapping.ScreenCode == "mobile-rt-order-create" && mapping.ApiCode == "api:Orders.SubmitOffline");
+    }
+
     private readonly FakeRoleStore _store = new();
     private readonly FixedTimeProvider _timeProvider = new(new DateTimeOffset(2026, 11, 22, 12, 0, 0, TimeSpan.Zero));
     private readonly RoleService _service;
