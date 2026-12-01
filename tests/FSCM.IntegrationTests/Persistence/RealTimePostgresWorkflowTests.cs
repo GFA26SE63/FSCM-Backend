@@ -269,7 +269,7 @@ public sealed class RealTimePostgresWorkflowTests
                     await Db(async db => { foreach (var batch in await db.BatchRecords.Where(b =>
                         db.AllocationRecords.Any(a => a.BatchId == b.Id && main.Lines.Select(l => l.Id).Contains(a.SalesOrderLineId))).ToArrayAsync())
                         batch.ExpirationDate = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(1); await db.SaveChangesAsync(); });
-                    await Assert.ThrowsAsync<OrderOperationException>(() => Call<ShipmentService, ShipmentResult>(s =>
+                    await Assert.ThrowsAsync<ShipmentOperationException>(() => Call<ShipmentService, ShipmentResult>(s =>
                         s.ConfirmIssueAsync(part.Id, new(part.Version), keeper, SystemRoles.WarehouseKeeper, default)));
                     await Db(async db => { foreach (var batch in await db.BatchRecords.Where(b =>
                         db.AllocationRecords.Any(a => a.BatchId == b.Id && main.Lines.Select(l => l.Id).Contains(a.SalesOrderLineId))).ToArrayAsync())
@@ -568,6 +568,22 @@ public sealed class RealTimePostgresWorkflowTests
                 }
                 if (orderId == main.Id && part.Id == parts.First().Id)
                 {
+                    await using (var correctionScope = provider.CreateAsyncScope())
+                    {
+                        var scopedServices = correctionScope.ServiceProvider;
+                        var corrections = scopedServices.GetRequiredService<WarehouseWorkService>();
+                        var store = scopedServices.GetRequiredService<IShipmentStore>();
+                        var correction = await corrections.CorrectShipmentReceiptAsync(part.Id,
+                            new(receipt.Version, "Điều chỉnh số thùng hỏng", "POD corrected", codes,
+                                [new(lines[0].BatchId, 1)]), op, SystemRoles.Admin, store, default);
+                        Assert.Equal(receipt.Receipt!.Id, correction.Receipt!.Id);
+                        Assert.Equal(ShipmentStatuses.Exception, correction.Status);
+                        Assert.Equal(1m, correction.Receipt.Lines.Sum(line => line.DamagedQuantity));
+                        var restored = await corrections.CorrectShipmentReceiptAsync(part.Id,
+                            new(correction.Version, "Kiểm lại bao bì", "POD rechecked", codes, []),
+                            op, SystemRoles.Admin, store, default);
+                        Assert.Equal(ShipmentStatuses.Received, restored.Status);
+                    }
                     var targetPart = Assert.Single(await Call<ComplaintService, IReadOnlyCollection<ComplaintTarget>>(s => s.ListTargetsAsync(retailerUser, main.Id, default)));
                     earlyAllocation = targetPart.AllocationId;
                     var early = await Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser,
@@ -942,8 +958,15 @@ public sealed class RealTimePostgresWorkflowTests
         Assert.Equal(2 * paidReturnResult.FinalUnitPrice, paidReturnResult.RefundAmount);
         Assert.Equal(RefundStatuses.PendingRefund, paidReturnResult.RefundStatus);
         var disposed = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.DisposeReturnAsync(confirmedReturn.Id,
-            new(confirmedReturn.Version, quarantineCode, "Hàng không đủ điều kiện sử dụng"), op, SystemRoles.Admin, default));
-        Assert.Contains(disposed.Cartons, row => row.QrCode == quarantineCode && row.Disposition == "Disposed");
+            new(confirmedReturn.Version, quarantineCode, "Kiểm lại đạt", ReleaseToStock: true), op, SystemRoles.Admin, default));
+        Assert.Contains(disposed.Cartons, row => row.QrCode == quarantineCode && row.Disposition == "Released");
+        await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.DisposeReturnAsync(confirmedReturn.Id,
+            new(confirmedReturn.Version, quarantineCode, "Kiểm lại đạt", ReleaseToStock: true), op, SystemRoles.Admin, default));
+        await Db(async db =>
+        {
+            Assert.Equal(2m, await db.InventoryTransactionRecords.Where(row => row.SourceId == toReceive.Id).SumAsync(row => row.PhysicalQuantityDelta));
+            Assert.Equal(QrLabelStatuses.Available, await db.BatchQrLabelRecords.Where(row => row.QrCode == quarantineCode).Select(row => row.Status).SingleAsync());
+        });
 
         async Task<(ComplaintResult Claim, WarehouseReturnResult Receipt)> ZeroExchange(string code)
         {
@@ -1005,22 +1028,103 @@ public sealed class RealTimePostgresWorkflowTests
         Assert.Contains(await Call<WarehouseWorkService, ReplacementIssueCandidate[]>(s =>
             s.ListReplacementIssuesAsync(op, SystemRoles.Admin, default)), row => row.ClaimId == waivedClaim.Id && row.OutstandingQuantity == 1);
         var waivedStock = "TEM-E2E-ZERO-WAIVED-STOCK";
+        var nextWaivedStock = "TEM-E2E-ZERO-WAIVED-STOCK-NEXT";
         await Db(async db =>
         {
             var reference = await db.BatchQrLabelRecords.SingleAsync(row => row.QrCode == replacementCode);
             var batch = await db.BatchRecords.SingleAsync(row => row.Id == reference.BatchId);
             var balance = await db.InventoryBalanceRecords.SingleAsync(row => row.BatchId == batch.Id);
-            balance.PhysicalQuantity++;
-            balance.AvailableQuantity++;
-            batch.Quantity++;
-            db.BatchQrLabelRecords.Add(new BatchQrLabel { Id = Guid.NewGuid(), BatchId = batch.Id, CurrentWarehouseId = batch.WarehouseId,
-                QrCode = waivedStock, Quantity = 1, Status = QrLabelStatuses.Available, GeneratedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow });
+            balance.PhysicalQuantity += 2;
+            balance.AvailableQuantity += 2;
+            batch.Quantity += 2;
+            foreach (var code in new[] { waivedStock, nextWaivedStock })
+                db.BatchQrLabelRecords.Add(new BatchQrLabel { Id = Guid.NewGuid(), BatchId = batch.Id, CurrentWarehouseId = batch.WarehouseId,
+                    QrCode = code, Quantity = 1, Status = QrLabelStatuses.Available, GeneratedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow });
+            var partialClaim = await db.ReceiptDiscrepancyRecords.SingleAsync(row => row.Id == waived.Claim.Id);
+            partialClaim.RequestedQuantity = 2;
+            partialClaim.ApprovedQuantity = 2;
             await db.SaveChangesAsync();
         });
         var waivedIssue = await Call<WarehouseWorkService, ShipmentResult>(s => s.IssueReplacementAsync(waivedClaim.Id,
             new(waivedClaim.Version, [waivedStock]), op, SystemRoles.Admin, default));
         Assert.Equal(1m, waivedIssue.TotalQuantity);
+        async Task ReceiveWaived(ShipmentResult issued, string code)
+        {
+            var assigned = await Call<ShipmentService, ShipmentResult>(s => s.AssignAsync(issued.Id,
+                new(replacementDriver, replacementVehicle, issued.Version), SystemRoles.Operator, default, op));
+            var dispatch = await Call<ShipmentService, ShipmentResult>(s =>
+                s.DispatchAsync(issued.Id, new(assigned.Version), op, SystemRoles.Operator, default));
+            var line = Assert.Single(dispatch.Lines);
+            await Call<ShipmentService, ShipmentResult>(s => s.ConfirmReceiptAsync(dispatch.Id,
+                new([code], [new(line.OrderLineId, line.BatchId, 1, 0)], dispatch.Version, null),
+                $"partial-replacement-{issued.Id:N}", retailerUser, SystemRoles.Retailer, default));
+        }
+        await ReceiveWaived(waivedIssue, waivedStock);
+        var partialReplacement = Assert.Single(await Call<WarehouseWorkService, ReplacementIssueCandidate[]>(s =>
+            s.ListReplacementIssuesAsync(op, SystemRoles.Admin, default)), row => row.ClaimId == waived.Claim.Id);
+        Assert.Equal(1m, partialReplacement.OutstandingQuantity);
+        var nextWaivedIssue = await Call<WarehouseWorkService, ShipmentResult>(s => s.IssueReplacementAsync(waived.Claim.Id,
+            new(partialReplacement.Version, [nextWaivedStock]), op, SystemRoles.Admin, default));
+        await ReceiveWaived(nextWaivedIssue, nextWaivedStock);
+        var completedWaiver = await Call<ComplaintService, ComplaintResult>(s => s.GetAsync(waived.Claim.Id, retailerUser, SystemRoles.Retailer, default));
+        Assert.Equal("Resolved", completedWaiver.Status);
         await Db(async db => Assert.False(await db.InventoryTransactionRecords.AnyAsync(row => row.SourceId == waived.Receipt.Id)));
+
+        var mixedId = Guid.NewGuid();
+        var onVehicleCode = $"MIX-RETURN-{mixedId:N}";
+        var missingCode = $"MIX-MISSING-{mixedId:N}";
+        await Db(async db =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            var source = await db.BatchQrLabelRecords.SingleAsync(row => row.QrCode == replacementCode);
+            var onVehicle = new BatchQrLabel { Id = Guid.NewGuid(), BatchId = source.BatchId,
+                CurrentWarehouseId = source.CurrentWarehouseId, QrCode = onVehicleCode, Quantity = 1,
+                Status = QrLabelStatuses.InTransit, GeneratedAt = now, UpdatedAt = now };
+            var lost = new BatchQrLabel { Id = Guid.NewGuid(), BatchId = source.BatchId,
+                CurrentWarehouseId = source.CurrentWarehouseId, QrCode = missingCode, Quantity = 1,
+                Status = QrLabelStatuses.Missing, GeneratedAt = now, UpdatedAt = now };
+            db.BatchQrLabelRecords.AddRange(onVehicle, lost);
+            db.ShipmentRecords.Add(new Shipment
+            {
+                Id = mixedId, SalesOrderId = main.Id, WarehouseId = source.CurrentWarehouseId,
+                ReplacementCaseId = waivedIssue.ReplacementCaseId, ShipmentCode = $"MIX-{mixedId:N}",
+                Status = ShipmentStatuses.Exception, TotalQuantity = 2, DispatchedAt = now,
+                DriverId = replacementDriver, VehicleId = replacementVehicle, CreatedAt = now, UpdatedAt = now,
+                DeliveryOutcomeJson = System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    Attempts = new[] { new { Cartons = new[]
+                    {
+                        new { LabelId = onVehicle.Id, onVehicle.BatchId, onVehicle.QrCode, onVehicle.Quantity, Disposition = "OnVehicle" },
+                        new { LabelId = lost.Id, lost.BatchId, lost.QrCode, lost.Quantity, Disposition = "Missing" }
+                    }}}
+                })
+            });
+            await db.SaveChangesAsync();
+        });
+        var mixedReturn = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+            s.OpenReturnAsync(new("Delivery", mixedId), op, SystemRoles.Operator, default));
+        var mixedLoss = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+            s.ReportDeliveryLossAsync(mixedId, new(1, "Tìm không thấy một thùng", "POD mixed"), op, SystemRoles.Operator, default));
+        Assert.Equal(onVehicleCode, Assert.Single(mixedReturn.Cartons).QrCode);
+        Assert.Equal(missingCode, Assert.Single(mixedLoss.Cartons).QrCode);
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+            s.ConfirmDeliveryLossAsync(mixedLoss.Id, new(mixedLoss.Version, true), op, SystemRoles.Admin, default)));
+        var inspectedMixed = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+            s.InspectReturnAsync(mixedReturn.Id, new(mixedReturn.Version, onVehicleCode, "Accepted", null, null), op, SystemRoles.Admin, default));
+        var postedMixed = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+            s.PostReturnAsync(mixedReturn.Id, new(inspectedMixed.Version, null), op, SystemRoles.Admin, default));
+        Assert.Equal(1, postedMixed.ReceivedQuantity);
+        Assert.Contains(replacementVehicle, (await Call<ShipmentService, BusyTransportResult>(s =>
+            s.GetBusyTransportAsync(SystemRoles.Operator, default, op))).VehicleIds);
+        await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+            s.ConfirmDeliveryLossAsync(mixedLoss.Id, new(mixedLoss.Version, true), op, SystemRoles.Admin, default));
+        Assert.DoesNotContain(replacementVehicle, (await Call<ShipmentService, BusyTransportResult>(s =>
+            s.GetBusyTransportAsync(SystemRoles.Operator, default, op))).VehicleIds);
+        await Db(async db =>
+        {
+            Assert.Equal(1m, await db.InventoryTransactionRecords.Where(row => row.SourceId == mixedReturn.Id).SumAsync(row => row.PhysicalQuantityDelta));
+            Assert.False(await db.InventoryTransactionRecords.AnyAsync(row => row.SourceId == mixedLoss.Id));
+        });
 
     }
 }

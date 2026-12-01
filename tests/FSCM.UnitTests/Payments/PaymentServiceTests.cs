@@ -257,6 +257,7 @@ public sealed class PaymentServiceTests
         Assert.Equal(2, fixture.Payment.Version);
         Assert.Equal(2, fixture.Store.Audits.Count);
         Assert.Equal("PayOsPaymentConfirmed", fixture.Store.Audits[1].Action);
+        Assert.Null(Assert.Single(fixture.Store.Transfers).ExceptionReason);
     }
 
     [Fact]
@@ -285,7 +286,7 @@ public sealed class PaymentServiceTests
     [Theory]
     [InlineData("CANCELLED")]
     [InlineData("EXPIRED")]
-    public async Task Closed_prepaid_link_is_replaced_and_only_the_new_link_can_pay(string closedStatus)
+    public async Task Replaced_prepaid_link_transfer_goes_to_finance_and_the_new_link_can_pay(string closedStatus)
     {
         var fixture = new Fixture(OrderPaymentMethods.Prepaid);
         var first = await fixture.Service.CreatePayOsCheckoutAsync(
@@ -303,12 +304,70 @@ public sealed class PaymentServiceTests
         Assert.Equal("PENDING", second.Status);
         Assert.Equal(2, fixture.Gateway.CreateCount);
 
-        var stale = await fixture.Service.HandlePayOsWebhookAsync(fixture.Gateway.CreateWebhook(first), default);
-        Assert.False(stale.Processed);
+        var staleWebhook = fixture.Gateway.CreateWebhook(first, "FT-OLD-LINK");
+        Assert.True((await fixture.Service.HandlePayOsWebhookAsync(staleWebhook, default)).Processed);
+        Assert.True((await fixture.Service.HandlePayOsWebhookAsync(staleWebhook, default)).Processed);
         Assert.Equal(PaymentStatuses.Unpaid, fixture.Payment!.Status);
+        Assert.Equal(second.PaymentLinkId, fixture.Payment.PayOsPaymentLinkId);
+        Assert.Equal(0, fixture.Payment.ConfirmedAmount);
+        Assert.Equal("CheckoutMismatch", Assert.Single(fixture.Store.Transfers).ExceptionReason);
+        Assert.Equal(2, fixture.Store.Checkouts.Count);
 
         await fixture.Service.HandlePayOsWebhookAsync(fixture.Gateway.CreateWebhook(second), default);
         Assert.Equal(PaymentStatuses.Paid, fixture.Payment.Status);
+        Assert.Equal(2, fixture.Store.Transfers.Count);
+    }
+
+    [Fact]
+    public async Task Cancelled_order_records_transfer_once_and_finance_can_resolve_it()
+    {
+        var fixture = new Fixture(OrderPaymentMethods.Prepaid);
+        var checkout = await fixture.Service.CreatePayOsCheckoutAsync(
+            fixture.Order.Id, new(0), fixture.RetailerUserId, SystemRoles.Retailer, default);
+        fixture.Order.Status = OrderStatuses.Withdrawn;
+        fixture.Payment!.Status = PaymentStatuses.Cancelled;
+        var webhook = fixture.Gateway.CreateWebhook(checkout);
+
+        Assert.True((await fixture.Service.HandlePayOsWebhookAsync(webhook, default)).Processed);
+        Assert.True((await fixture.Service.HandlePayOsWebhookAsync(webhook, default)).Processed);
+        var transfer = Assert.Single(fixture.Store.Transfers);
+        Assert.Equal("OrderCancelled", transfer.ExceptionReason);
+        Assert.Equal(webhook.Data.Reference, transfer.Reference);
+        Assert.Equal(webhook.Data.Amount, transfer.Amount);
+        Assert.Equal(PaymentStatuses.Cancelled, fixture.Payment.Status);
+        Assert.Equal(OrderStatuses.Withdrawn, fixture.Order.Status);
+        Assert.Equal(0, fixture.Payment.ConfirmedAmount);
+        Assert.DoesNotContain(fixture.Store.Audits, audit => audit.Action == "PayOsPaymentConfirmed");
+
+        await fixture.Service.ResolvePayOsReconciliationAsync(
+            transfer.Reference, "Đã hoàn qua ngân hàng", "REFUND-01", fixture.SalesUserId, default);
+        await fixture.Service.ResolvePayOsReconciliationAsync(
+            transfer.Reference, "Đã hoàn qua ngân hàng", "REFUND-01", fixture.SalesUserId, default);
+        Assert.True((await fixture.Service.HandlePayOsWebhookAsync(webhook, default)).Processed);
+        Assert.Single(fixture.Store.Transfers);
+        Assert.Equal(fixture.SalesUserId, transfer.ResolvedByUserId);
+        Assert.NotNull(transfer.ResolvedAt);
+        Assert.Equal("REFUND-01", transfer.EvidenceReference);
+        Assert.Single(fixture.Store.Audits, audit => audit.Action == "PayOsTransferReconciled");
+    }
+
+    [Fact]
+    public async Task Only_verified_known_transfers_enter_reconciliation()
+    {
+        var fixture = new Fixture(OrderPaymentMethods.Prepaid);
+        var checkout = await fixture.Service.CreatePayOsCheckoutAsync(
+            fixture.Order.Id, new(0), fixture.RetailerUserId, SystemRoles.Retailer, default);
+        var webhook = fixture.Gateway.CreateWebhook(checkout);
+
+        var unknown = webhook with { Data = webhook.Data with { OrderCode = 1, PaymentLinkId = "unknown" } };
+        Assert.False((await fixture.Service.HandlePayOsWebhookAsync(unknown, default)).Processed);
+        Assert.False((await fixture.Service.HandlePayOsWebhookAsync(webhook with { Success = false }, default)).Processed);
+        Assert.Empty(fixture.Store.Transfers);
+
+        var unmatched = webhook with { Data = webhook.Data with { Amount = webhook.Data.Amount - 1 } };
+        Assert.True((await fixture.Service.HandlePayOsWebhookAsync(unmatched, default)).Processed);
+        Assert.Equal("AmountOrCurrencyMismatch", Assert.Single(fixture.Store.Transfers).ExceptionReason);
+        Assert.Equal(PaymentStatuses.Unpaid, fixture.Payment!.Status);
     }
 
     [Fact]
@@ -331,8 +390,10 @@ public sealed class PaymentServiceTests
     public async Task Reading_prepaid_payment_reconciles_paid_link_when_webhook_is_delayed()
     {
         var fixture = new Fixture(OrderPaymentMethods.Prepaid);
-        await fixture.Service.CreatePayOsCheckoutAsync(
+        var checkout = await fixture.Service.CreatePayOsCheckoutAsync(
             fixture.Order.Id, new(0), fixture.RetailerUserId, SystemRoles.Retailer, default);
+        var webhook = fixture.Gateway.CreateWebhook(checkout);
+        fixture.Gateway.Transactions = [new(webhook.Data.Reference, webhook.Data.Amount, webhook.Data.TransactionDateTime)];
         fixture.Gateway.LinkStatus = "PAID";
 
         var result = await fixture.Service.GetByOrderAsync(
@@ -341,7 +402,9 @@ public sealed class PaymentServiceTests
         Assert.Equal(PaymentStatuses.Paid, result.Status);
         Assert.Equal(result.Amount, result.ConfirmedAmount);
         Assert.Equal("PAID", result.PayOsLinkStatus);
-        Assert.Equal("PAYOS-STATUS-" + result.PayOsOrderCode, result.PayOsReference);
+        Assert.Equal(webhook.Data.Reference, result.PayOsReference);
+        await fixture.Service.HandlePayOsWebhookAsync(webhook, default);
+        Assert.Null(Assert.Single(fixture.Store.Transfers).ExceptionReason);
     }
 
     [Fact]
@@ -566,6 +629,8 @@ public sealed class PaymentServiceTests
         private readonly Fixture fixture;
         public List<Payment> Payments { get; } = [];
         public List<AuditLog> Audits { get; } = [];
+        public List<PrepaidPayOsCheckout> Checkouts { get; } = [];
+        public List<PrepaidPayOsTransfer> Transfers { get; } = [];
         public bool HasOpenDispute { get; set; }
 
         public FakePaymentStore(Fixture fixture)
@@ -588,9 +653,24 @@ public sealed class PaymentServiceTests
 
         public Task<PaymentView?> FindByPayOsOrderCodeAsync(long payOsOrderCode, bool forUpdate,
             CancellationToken cancellationToken) => Task.FromResult<PaymentView?>(
-            Payments.SingleOrDefault(item => item.PayOsOrderCode == payOsOrderCode) is { } payment
+            Payments.SingleOrDefault(item => item.PayOsOrderCode == payOsOrderCode ||
+                Checkouts.Any(link => link.PaymentId == item.Id && link.OrderCode == payOsOrderCode)) is { } payment
                 ? new(payment, fixture.Order, fixture.Retailer)
                 : null);
+
+        public Task<PaymentView?> FindByPayOsLinkIdAsync(string linkId, CancellationToken cancellationToken) =>
+            Task.FromResult<PaymentView?>(Payments.SingleOrDefault(item => item.PayOsPaymentLinkId == linkId ||
+                Checkouts.Any(link => link.PaymentId == item.Id && link.PaymentLinkId == linkId)) is { } payment
+                ? new(payment, fixture.Order, fixture.Retailer)
+                : null);
+
+        public void AddPrepaidPayOsCheckout(PrepaidPayOsCheckout checkout) => Checkouts.Add(checkout);
+
+        public void AddPrepaidPayOsTransfer(PrepaidPayOsTransfer transfer) => Transfers.Add(transfer);
+
+        public Task<PrepaidPayOsTransfer?> FindPrepaidPayOsTransferAsync(
+            string reference, bool forUpdate, CancellationToken cancellationToken) =>
+            Task.FromResult(Transfers.SingleOrDefault(transfer => transfer.Reference == reference));
 
         public Task<IReadOnlyCollection<PaymentView>> ListAsync(Guid actorUserId, string actorRole,
             CancellationToken cancellationToken) => Task.FromResult<IReadOnlyCollection<PaymentView>>(
@@ -621,6 +701,7 @@ public sealed class PaymentServiceTests
     private sealed class FakePayOsGateway : IPayOsGateway
     {
         public string LinkStatus { get; set; } = "PENDING";
+        public IReadOnlyCollection<PayOsLinkTransaction>? Transactions { get; set; }
         public int CreateCount { get; private set; }
         public Task<PayOsLinkData> CreatePaymentLinkAsync(
             PayOsCreateLinkData data,
@@ -640,16 +721,16 @@ public sealed class PaymentServiceTests
         public Task<PayOsPaymentLinkStatus> GetPaymentLinkStatusAsync(
             long orderCode,
             CancellationToken cancellationToken) => Task.FromResult(
-                new PayOsPaymentLinkStatus(orderCode, "test-link", LinkStatus, null));
+                new PayOsPaymentLinkStatus(orderCode, "test-link", LinkStatus, null, Transactions));
 
         public Task<PayOsPaymentLinkStatus> CancelPaymentLinkAsync(
             long orderCode, string reason, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
-        public PayOsWebhookEnvelope CreateWebhook(PayOsCheckoutResult checkout) => new(
+        public PayOsWebhookEnvelope CreateWebhook(PayOsCheckoutResult checkout, string reference = "FT-PAYOS-001") => new(
             "00", "success", true,
             new(checkout.OrderCode, decimal.ToInt64(checkout.Amount), "FSCM DH-001041",
-                "123456789", "FT-PAYOS-001", "2026-10-15 10:05:00", "VND",
+                "123456789", reference, "2026-10-15 10:05:00", "VND",
                 checkout.PaymentLinkId, "00", "Thành công", null, null, null, null, null, null),
             "valid-test-signature");
     }

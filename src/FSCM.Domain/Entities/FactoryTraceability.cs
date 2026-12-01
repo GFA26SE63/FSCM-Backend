@@ -58,6 +58,7 @@ public sealed class FactoryReceiptSync
     public Guid WarehouseId { get; set; }
     public DateTimeOffset ReceivedAt { get; set; }
     public DateTimeOffset? SyncedAt { get; set; }
+    public DateTimeOffset? NextAttemptAt { get; set; }
     public int Attempts { get; set; }
     public string? LastError { get; set; }
     public string? ReceiptInspectionJson { get; set; }

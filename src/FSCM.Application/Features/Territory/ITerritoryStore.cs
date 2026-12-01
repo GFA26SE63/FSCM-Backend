@@ -32,6 +32,7 @@ public interface ITerritoryStore
     Task<IReadOnlyCollection<SalesGroupMembershipView>> ListMembershipsAsync(Guid? salesGroupId, Guid? userId, bool includeInactive, CancellationToken cancellationToken);
     Task<IReadOnlyCollection<SalesGroupMember>> ListActiveMembershipsAsync(Guid userId, CancellationToken cancellationToken);
     Task<bool> IsActiveMemberAsync(Guid userId, Guid salesGroupId, CancellationToken cancellationToken);
+    Task<bool> CanReadSalesGroupAsync(Guid userId, Guid salesGroupId, CancellationToken cancellationToken);
     void AddMembership(SalesGroupMember membership);
 
     Task<Retailer?> FindRetailerAsync(Guid retailerId, CancellationToken cancellationToken);

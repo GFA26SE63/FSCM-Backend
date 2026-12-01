@@ -56,8 +56,9 @@ public sealed partial class WarehouseWorkService
                 : source.Claim.HandledQuantity ?? source.Claim.ApprovedQuantity ?? 0;
             var outstanding = target - history.Sum(row => row.ReceivedQuantity);
             var labels = await EligibleIssueLabelsAsync(request.QrCodes, source.Case.WarehouseId, ct);
-            if (outstanding <= 0 || labels.Sum(row => row.Quantity) != outstanding)
-                throw PickingOperationException.Conflict("Tem quét phải đủ số thùng cần giao bù hoặc đổi.");
+            var quantity = labels.Sum(row => row.Quantity);
+            if (outstanding <= 0 || quantity > outstanding)
+                throw PickingOperationException.Conflict("Số thùng quét vượt phần cần giao bù hoặc đổi.");
             var batchIds = labels.Select(row => row.BatchId).Distinct().ToArray();
             if (await db.BatchRecords.AnyAsync(batch => batchIds.Contains(batch.Id) && batch.ProductId != source.ProductId, ct))
                 throw PickingOperationException.Conflict("Tem hàng đổi không khớp sản phẩm gốc.");
@@ -66,7 +67,7 @@ public sealed partial class WarehouseWorkService
             var part = new Shipment
             {
                 Id = id, ShipmentCode = $"RPL-{id:N}", SalesOrderId = source.Claim.SalesOrderId, ReplacementCaseId = source.Case.Id,
-                WarehouseId = source.Case.WarehouseId, Status = ShipmentStatuses.Issued, TotalQuantity = outstanding,
+                WarehouseId = source.Case.WarehouseId, Status = ShipmentStatuses.Issued, TotalQuantity = quantity,
                 IssuedAt = now, CreatedAt = now, UpdatedAt = now
             };
             await IssueShipmentLabelsAsync(part, labels, actor, now, ct);
@@ -94,6 +95,23 @@ public sealed partial class WarehouseWorkService
     private async Task IssueShipmentLabelsAsync(Shipment part, BatchQrLabel[] labels, Guid actor, DateTimeOffset now, CancellationToken ct,
         IReadOnlyDictionary<Guid, RedeliveryAllocation[]>? redelivery = null)
     {
+        if (deliveryGuard is not null)
+        {
+            var order = await db.SalesOrderRecords.AsNoTracking().SingleAsync(row => row.Id == part.SalesOrderId, ct);
+            var warehouse = await db.WarehouseRecords.AsNoTracking().SingleAsync(row => row.Id == part.WarehouseId, ct);
+            var batchIds = labels.Select(label => label.BatchId).ToArray();
+            var sources = await (from batch in db.BatchRecords.AsNoTracking()
+                join line in db.SalesOrderLineRecords.AsNoTracking() on batch.ProductId equals line.ProductId
+                where batchIds.Contains(batch.Id) && line.SalesOrderId == order.Id
+                select new { Batch = batch, Line = line }).ToDictionaryAsync(row => row.Batch.Id, ct);
+            var shipmentLines = labels.GroupBy(label => label.BatchId).Select(group =>
+            {
+                var source = sources[group.Key];
+                return new ShipmentLineView(source.Line.Id, source.Line.LineNumber, source.Line.ProductId, source.Line.SkuSnapshot,
+                    source.Line.ProductNameSnapshot, group.Key, source.Batch.BatchCode, group.Sum(label => label.Quantity), 0m, 0m);
+            }).ToArray();
+            await deliveryGuard.ValidateDispatchAsync(new(part, order, warehouse, "", shipmentLines), now, ct);
+        }
         foreach (var group in labels.GroupBy(row => row.BatchId))
         {
             var batch = await db.BatchRecords.SingleAsync(row => row.Id == group.Key, ct);

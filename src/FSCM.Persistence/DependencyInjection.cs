@@ -134,6 +134,7 @@ public static class DependencyInjection
         services.AddScoped<FSCM.Persistence.WarehouseWork.WarehouseWorkService>();
         services.AddScoped<FSCM.Persistence.WarehouseWork.FactoryTraceabilityService>();
         services.AddScoped<FSCM.Persistence.WarehouseWork.FactoryQrInventoryService>();
+        services.AddScoped<FSCM.Persistence.WarehouseWork.ProductionRecallService>();
         services.AddScoped<IQrLabelStore, QrLabelStore>();
         services.AddScoped<IPromotionStore, PromotionStore>();
         services.AddScoped<IRetailerStore, RetailerStore>();

@@ -21,8 +21,9 @@ public sealed partial class WarehouseWorkService
                     join warehouse in db.WarehouseRecords on root.WarehouseId equals warehouse.Id
                     where root.Status == ShipmentStatuses.Exception && root.ReplacementCaseId == null &&
                         root.RetryOfShipmentId == null && warehouse.IsActive &&
-                        ReturnReceipts.Any(row => row.ShipmentId == root.Id && row.Status == "Posted" && row.SettlementAt == null &&
-                            (row.SourceKind == DeliveryReturn || row.SourceKind == DeliveryLoss))
+                        ReturnReceipts.Where(row => row.ShipmentId == root.Id && row.Status == "Posted" && row.SettlementAt == null &&
+                            (row.SourceKind == DeliveryReturn || row.SourceKind == DeliveryLoss)).Sum(row => row.ExpectedQuantity) >=
+                            root.TotalQuantity - root.ReceivedQuantity
                     where !db.ShipmentRecords.Any(row => row.RetryOfShipmentId == root.Id &&
                         row.Status != ShipmentStatuses.Received && row.Status != ShipmentStatuses.ClosedUndelivered)
                     select new
@@ -48,8 +49,9 @@ public sealed partial class WarehouseWorkService
         await Access(root.WarehouseId, actor, role, ct);
         if (root.Status != ShipmentStatuses.Exception || root.Version != request.ExpectedVersion ||
             root.RetryOfShipmentId != null || root.ReplacementCaseId != null ||
-            !await ReturnReceipts.AnyAsync(row => row.ShipmentId == id && row.Status == "Posted" && row.SettlementAt == null &&
-                (row.SourceKind == DeliveryReturn || row.SourceKind == DeliveryLoss), ct))
+            await ReturnReceipts.Where(row => row.ShipmentId == id && row.Status == "Posted" && row.SettlementAt == null &&
+                (row.SourceKind == DeliveryReturn || row.SourceKind == DeliveryLoss)).SumAsync(row => row.ExpectedQuantity, ct) <
+                root.TotalQuantity - root.ReceivedQuantity)
             throw PickingOperationException.Conflict("Cần chốt hàng về hoặc thất lạc trước khi xuất giao lại.");
         var history = await RedeliveryHistoryAsync(id, ct);
         if (history.Any(IsActiveRedelivery))
