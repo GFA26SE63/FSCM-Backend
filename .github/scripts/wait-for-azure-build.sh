@@ -39,6 +39,11 @@ for attempt in {1..90}; do
       jq -r '.records[] | select(.type == "Task" and .state == "inProgress") |
         [.name, (.startTime // ""), (.log.id // "")] | @tsv' "$response_file"
       active_log="$(jq -r '[.records[] | select(.type == "Task" and .state == "inProgress" and .log.id != null) | .log.id] | first // empty' "$response_file")"
+      if [[ -z "$active_log" ]]; then
+        query "$base/builds/$build_id/logs?api-version=7.1"
+        jq -r '.value | sort_by(.id) | .[-6:][] | [.id, .lineCount, .lastChangedOn] | @tsv' "$response_file"
+        active_log="$(jq -r '[.value[].id] | max // empty' "$response_file")"
+      fi
       if [[ "$active_log" =~ ^[0-9]+$ ]]; then
         curl --silent --show-error --user ":$AZURE_DEVOPS_PAT" -H 'Accept: text/plain' \
           "$base/builds/$build_id/logs/$active_log?api-version=7.1" |
