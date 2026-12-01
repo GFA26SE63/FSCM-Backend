@@ -138,3 +138,32 @@ The API endpoints are:
 - Free-plan quota: 300 sends reset daily; unused sends do not roll over. Brevo may queue some transactional messages after the daily limit, so do not rely on immediate delivery once the quota is exhausted.
 
 Brevo API reference: https://developers.brevo.com/docs/send-a-transactional-email
+
+
+## 8. Admin-managed email content
+
+In **Cấu hình hệ thống → Email**, Admin can edit and preview the subject and plain-text body
+of exactly two transactional emails. Credentials and sender settings remain in the ignored
+server configuration.
+
+| Configuration key | Allowed placeholders | Required in body |
+| --- | --- | --- |
+| `email.retailer_account_created` | `{{recipientName}}`, `{{retailerName}}`, `{{retailerCode}}`, `{{phone}}` | `{{phone}}` |
+| `email.retailer_activation_otp` | `{{recipientName}}`, `{{otp}}` | `{{otp}}` |
+
+Each value is `{ "subject": "...", "body": "..." }`. Subjects accept 1–200 characters without
+control characters; bodies accept 1–10000 characters. Unsupported or malformed placeholders
+are rejected before any configuration in the submitted batch is written. HTML is treated as
+text and encoded for delivery. Replacement is single-pass, including for recipient data.
+
+Read via GraphQL `query { businessConfigurations { key value } }`; save using the existing
+authorized `PUT /api/v1/configurations/batch` with `{ "entries": [{ "key": "...", "value": ... }] }`
+(or the single-key PUT). Existing permission checks protect writes. Saved versions retain
+the actor, timestamp and history; unchanged values do not create another version, and
+concurrent version conflicts return 409.
+
+Built-in templates are returned as version 0 with an empty ID until the first save. These
+are projections only: no schema migration or database seeding is needed. Each send reads
+the active configuration immediately, with the built-in template used only when no active
+version exists. The OTP lifetime, rate limits, activation workflow and SMS content are
+unchanged.

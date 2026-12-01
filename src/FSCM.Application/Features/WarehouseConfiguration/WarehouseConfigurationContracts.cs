@@ -109,6 +109,8 @@ public static class BusinessConfigurationKeys
     public static readonly IReadOnlyDictionary<string, BusinessConfigurationDefinition> Supported =
         new Dictionary<string, BusinessConfigurationDefinition>(StringComparer.Ordinal)
         {
+            [EmailTemplates.AccountCreatedKey] = new("object", "Email thông báo tạo tài khoản nhà bán lẻ"),
+            [EmailTemplates.OtpKey] = new("object", "Email mã OTP kích hoạt tài khoản"),
             [BackgroundJobSettings.AllocationRecoveryKey] = new("object", "Tự động phục hồi phân bổ bị gián đoạn"),
             [BackgroundJobSettings.DateTrackerKey] = new("object", "Lịch kiểm tra hạn sử dụng lô hàng"),
             [BackgroundJobSettings.InventoryOutboxKey] = new("object", "Xử lý thông báo lô hết hạn"),

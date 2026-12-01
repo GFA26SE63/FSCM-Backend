@@ -286,8 +286,16 @@ public sealed partial class WarehouseConfigurationService(
         await store.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyCollection<ConfigurationResult>> ListCurrentConfigurationsAsync(CancellationToken cancellationToken) =>
-        (await store.ListCurrentConfigurationsAsync(cancellationToken)).Select(ToConfigurationResult).ToArray();
+    public async Task<IReadOnlyCollection<ConfigurationResult>> ListCurrentConfigurationsAsync(CancellationToken cancellationToken)
+    {
+        var results = (await store.ListCurrentConfigurationsAsync(cancellationToken)).Select(ToConfigurationResult).ToList();
+        // Built-in defaults are read-only projections, not database seed records.
+        foreach (var (key, template) in EmailTemplates.Defaults)
+            if (results.All(item => item.Key != key))
+                results.Add(new(Guid.Empty, key, JsonSerializer.SerializeToElement(template, EmailTemplates.JsonOptions),
+                    BusinessConfigurationKeys.Supported[key].Description, "object", 0, true, null, DateTimeOffset.UnixEpoch));
+        return results;
+    }
 
     public async Task<IReadOnlyCollection<ConfigurationResult>> ListConfigurationHistoryAsync(
         string key, CancellationToken cancellationToken)
@@ -411,6 +419,10 @@ public sealed partial class WarehouseConfigurationService(
 
         switch (key)
         {
+            case EmailTemplates.AccountCreatedKey:
+            case EmailTemplates.OtpKey:
+                EmailTemplates.ParseAndValidate(key, value);
+                break;
             case BackgroundJobSettings.AllocationRecoveryKey:
             case BackgroundJobSettings.DateTrackerKey:
             case BackgroundJobSettings.InventoryOutboxKey:
