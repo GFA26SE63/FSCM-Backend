@@ -84,6 +84,10 @@ public sealed partial class FactoryTraceabilityTests
         var adminSql = service.Query(Guid.NewGuid(), "Admin", null, null, null, "Synced").ToQueryString();
         Assert.DoesNotContain("USER_WAREHOUSE_ASSIGNMENT", adminSql);
         Assert.Contains("IS NOT NULL", adminSql);
+        var attentionSql = service.Query(Guid.NewGuid(), "Admin", null, null, null, "Attention").ToQueryString();
+        Assert.Contains("\"Attempts\"", attentionSql);
+        Assert.Contains(">= 5", attentionSql);
+        Assert.Contains("\"LastError\"", attentionSql);
         var delegatedSql = service.Query(Guid.NewGuid(), "Retailer", null, null, null, null).ToQueryString();
         Assert.Contains("USER_WAREHOUSE_ASSIGNMENT", delegatedSql);
     }

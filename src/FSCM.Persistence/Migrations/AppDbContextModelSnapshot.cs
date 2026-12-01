@@ -1434,6 +1434,9 @@ namespace FSCM.Persistence.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
 
+                    b.Property<DateTimeOffset?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid>("ReceiptDocumentId")
                         .HasColumnType("uuid");
 
@@ -1454,6 +1457,8 @@ namespace FSCM.Persistence.Migrations
                     b.HasIndex("ReceiptDocumentId");
 
                     b.HasIndex("SyncedAt");
+
+                    b.HasIndex("SyncedAt", "NextAttemptAt");
 
                     b.ToTable("FACTORY_RECEIPT_SYNC", (string)null);
                 });
@@ -2812,6 +2817,9 @@ namespace FSCM.Persistence.Migrations
                     b.Property<Guid?>("AssignedToUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<int>("BackorderPart")
+                        .HasColumnType("integer");
+
                     b.Property<DateTimeOffset?>("ConfirmedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -2856,13 +2864,95 @@ namespace FSCM.Persistence.Migrations
 
                     b.HasIndex("WarehouseId");
 
-                    b.HasIndex("PurchaseOrderId", "WarehouseId")
+                    b.HasIndex("PurchaseOrderId", "WarehouseId", "BackorderPart")
                         .IsUnique();
 
                     b.ToTable("PICKING_LIST", null, t =>
                         {
                             t.HasCheckConstraint("CK_PICKING_LIST_Status", "\"Status\" BETWEEN 0 AND 3");
                         });
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.PrepaidPayOsCheckout", b =>
+                {
+                    b.Property<long>("OrderCode")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("PaymentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PaymentLinkId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("OrderCode");
+
+                    b.HasIndex("PaymentId");
+
+                    b.HasIndex("PaymentLinkId")
+                        .IsUnique();
+
+                    b.ToTable("PREPAID_PAYOS_CHECKOUT", (string)null);
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.PrepaidPayOsTransfer", b =>
+                {
+                    b.Property<string>("Reference")
+                        .HasMaxLength(74)
+                        .HasColumnType("character varying(74)");
+
+                    b.Property<long>("Amount")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)");
+
+                    b.Property<string>("EvidenceReference")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("ExceptionReason")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<long>("OrderCode")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("PaymentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PaymentLinkId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ResolutionNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ResolvedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("TransferredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Reference");
+
+                    b.HasIndex("PaymentId");
+
+                    b.HasIndex("ResolvedByUserId");
+
+                    b.ToTable("PREPAID_PAYOS_TRANSFER", (string)null);
                 });
 
             modelBuilder.Entity("FSCM.Domain.Entities.Product", b =>
@@ -3033,6 +3123,137 @@ namespace FSCM.Persistence.Migrations
 
                             t.HasCheckConstraint("CK_PRODUCT_PRICE_UnitPrice", "\"UnitPrice\" > 0");
                         });
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.ProductionRecall", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ClosedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("OpenedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("OpenedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ProductionBatchId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClosedByUserId");
+
+                    b.HasIndex("OpenedByUserId");
+
+                    b.HasIndex("ProductionBatchId")
+                        .IsUnique()
+                        .HasFilter("\"ClosedAt\" IS NULL");
+
+                    b.ToTable("PRODUCTION_RECALL", (string)null);
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.ProductionRecallTarget", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AssignedToUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("BatchId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("DocumentReference")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("EvidenceReference")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<Guid>("LabelId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("LabelStatus")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("Outcome")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("OutcomeNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("QrCode")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<decimal>("Quantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ResolvedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RootQrCode")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<Guid?>("SalesOrderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Superseded")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("WarehouseId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AssignedToUserId");
+
+                    b.HasIndex("BatchId");
+
+                    b.HasIndex("LabelId");
+
+                    b.HasIndex("ResolvedByUserId");
+
+                    b.HasIndex("SalesOrderId");
+
+                    b.HasIndex("WarehouseId");
+
+                    b.HasIndex("CaseId", "LabelId")
+                        .IsUnique();
+
+                    b.ToTable("PRODUCTION_RECALL_TARGET", (string)null);
                 });
 
             modelBuilder.Entity("FSCM.Domain.Entities.Promotion", b =>
@@ -3248,6 +3469,9 @@ namespace FSCM.Persistence.Migrations
                     b.Property<decimal>("Quantity")
                         .HasPrecision(18, 3)
                         .HasColumnType("numeric(18,3)");
+
+                    b.Property<string>("RedeliveryTraceJson")
+                        .HasColumnType("jsonb");
 
                     b.Property<string>("ReferenceCode")
                         .HasMaxLength(100)
@@ -3510,6 +3734,12 @@ namespace FSCM.Persistence.Migrations
                         .HasColumnType("integer")
                         .HasDefaultValue(1);
 
+                    b.Property<bool>("WarehouseReceiptRequired")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("ZeroCollectionWaived")
+                        .HasColumnType("boolean");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ReceiptConfirmationId");
@@ -3559,7 +3789,10 @@ namespace FSCM.Persistence.Migrations
                     b.Property<Guid?>("BatchId")
                         .HasColumnType("uuid");
 
-                    b.Property<string[]>("CartonCodes")
+                    b.Property<Guid?>("BatchQrLabelId")
+                        .HasColumnType("uuid");
+
+                    b.PrimitiveCollection<string[]>("CartonCodes")
                         .HasColumnType("text[]");
 
                     b.Property<string>("EvidenceBlobUrl")
@@ -3592,6 +3825,8 @@ namespace FSCM.Persistence.Migrations
                     b.HasIndex("AllocationId");
 
                     b.HasIndex("BatchId");
+
+                    b.HasIndex("BatchQrLabelId");
 
                     b.HasIndex("ReceiptDiscrepancyId");
 
@@ -3723,7 +3958,7 @@ namespace FSCM.Persistence.Migrations
 
                     b.ToTable("REPLACEMENT_CASE", null, t =>
                         {
-                            t.HasCheckConstraint("CK_REPLACEMENT_CASE_Status", "\"Status\" BETWEEN 0 AND 3");
+                            t.HasCheckConstraint("CK_REPLACEMENT_CASE_Status", "\"Status\" BETWEEN 0 AND 4");
                         });
                 });
 
@@ -3916,6 +4151,12 @@ namespace FSCM.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
+
+                    b.Property<string>("PolicySnapshot")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValue("{}");
 
                     b.Property<string>("RequestedIpAddress")
                         .HasMaxLength(64)
@@ -5005,8 +5246,14 @@ namespace FSCM.Persistence.Migrations
                     b.Property<DateTimeOffset?>("AssignedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("BackorderPart")
+                        .HasColumnType("integer");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeliveryOutcomeJson")
+                        .HasColumnType("jsonb");
 
                     b.Property<DateTimeOffset?>("DispatchedAt")
                         .HasColumnType("timestamp with time zone");
@@ -5053,6 +5300,12 @@ namespace FSCM.Persistence.Migrations
                         .HasPrecision(18, 3)
                         .HasColumnType("numeric(18,3)");
 
+                    b.Property<Guid?>("ReplacementCaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RetryOfShipmentId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("SalesOrderId")
                         .HasColumnType("uuid");
 
@@ -5091,6 +5344,12 @@ namespace FSCM.Persistence.Migrations
 
                     b.HasIndex("PickingListId");
 
+                    b.HasIndex("ReplacementCaseId");
+
+                    b.HasIndex("RetryOfShipmentId")
+                        .IsUnique()
+                        .HasFilter("\"RetryOfShipmentId\" IS NOT NULL AND \"Status\" NOT IN ('Received','ClosedUndelivered')");
+
                     b.HasIndex("ShipmentCode")
                         .IsUnique();
 
@@ -5098,10 +5357,11 @@ namespace FSCM.Persistence.Migrations
 
                     b.HasIndex("DriverId", "Status");
 
-                    b.HasIndex("SalesOrderId", "WarehouseId")
-                        .IsUnique();
-
                     b.HasIndex("VehicleId", "Status");
+
+                    b.HasIndex("SalesOrderId", "WarehouseId", "BackorderPart")
+                        .IsUnique()
+                        .HasFilter("\"ReplacementCaseId\" IS NULL AND \"RetryOfShipmentId\" IS NULL");
 
                     b.ToTable("SHIPMENT", (string)null);
                 });
@@ -5863,6 +6123,21 @@ namespace FSCM.Persistence.Migrations
                     b.Property<Guid>("LineId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("QuarantineLocation")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ReceiptDisposition")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("ReceiptReason")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset?>("ScannedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -5948,6 +6223,97 @@ namespace FSCM.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("WAREHOUSE_DOCUMENT_LINE", (string)null);
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.WarehouseReturnReceipt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CartonsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<DateTimeOffset?>("CollectionRetryAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("DebtOffsetAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal>("ExpectedQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<DateTimeOffset?>("PostedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("PostedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("ReceivedQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<decimal>("RefundAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<Guid?>("RefundId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("SettlementAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ShipmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("SourceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SourceKind")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("WarehouseId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedByUserId");
+
+                    b.HasIndex("PostedByUserId");
+
+                    b.HasIndex("ShipmentId");
+
+                    b.HasIndex("SourceKind", "SourceId")
+                        .IsUnique();
+
+                    b.HasIndex("WarehouseId", "Status");
+
+                    b.ToTable("WAREHOUSE_RETURN_RECEIPT", (string)null);
                 });
 
             modelBuilder.Entity("FSCM.Domain.Entities.WarehouseTransfer", b =>
@@ -6083,6 +6449,10 @@ namespace FSCM.Persistence.Migrations
 
                     b.Property<Guid>("PerformedByUserId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("ReceiptRequestHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<string>("ToStatus")
                         .IsRequired()
@@ -7050,6 +7420,29 @@ namespace FSCM.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("FSCM.Domain.Entities.PrepaidPayOsCheckout", b =>
+                {
+                    b.HasOne("FSCM.Domain.Entities.Payment", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.PrepaidPayOsTransfer", b =>
+                {
+                    b.HasOne("FSCM.Domain.Entities.Payment", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("ResolvedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("FSCM.Domain.Entities.Product", b =>
                 {
                     b.HasOne("FSCM.Domain.Entities.ProductCategory", null)
@@ -7077,6 +7470,68 @@ namespace FSCM.Persistence.Migrations
                     b.HasOne("FSCM.Domain.Entities.Product", null)
                         .WithMany()
                         .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.ProductionRecall", b =>
+                {
+                    b.HasOne("FSCM.Domain.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("ClosedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("FSCM.Domain.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("OpenedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.FactoryProductionBatch", null)
+                        .WithMany()
+                        .HasForeignKey("ProductionBatchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.ProductionRecallTarget", b =>
+                {
+                    b.HasOne("FSCM.Domain.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("AssignedToUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("FSCM.Domain.Entities.Batch", null)
+                        .WithMany()
+                        .HasForeignKey("BatchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.ProductionRecall", null)
+                        .WithMany()
+                        .HasForeignKey("CaseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.BatchQrLabel", null)
+                        .WithMany()
+                        .HasForeignKey("LabelId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("ResolvedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("FSCM.Domain.Entities.SalesOrder", null)
+                        .WithMany()
+                        .HasForeignKey("SalesOrderId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("FSCM.Domain.Entities.Warehouse", null)
+                        .WithMany()
+                        .HasForeignKey("WarehouseId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
@@ -7253,6 +7708,11 @@ namespace FSCM.Persistence.Migrations
                     b.HasOne("FSCM.Domain.Entities.Batch", null)
                         .WithMany()
                         .HasForeignKey("BatchId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("FSCM.Domain.Entities.BatchQrLabel", null)
+                        .WithMany()
+                        .HasForeignKey("BatchQrLabelId")
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("FSCM.Domain.Entities.ReceiptDiscrepancy", null)
@@ -7623,6 +8083,16 @@ namespace FSCM.Persistence.Migrations
                         .HasForeignKey("PickingListId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("FSCM.Domain.Entities.ReplacementCase", null)
+                        .WithMany()
+                        .HasForeignKey("ReplacementCaseId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("FSCM.Domain.Entities.Shipment", null)
+                        .WithMany()
+                        .HasForeignKey("RetryOfShipmentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("FSCM.Domain.Entities.SalesOrder", null)
                         .WithMany()
                         .HasForeignKey("SalesOrderId")
@@ -7870,6 +8340,32 @@ namespace FSCM.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("SalesOrderId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.WarehouseReturnReceipt", b =>
+                {
+                    b.HasOne("FSCM.Domain.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("PostedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("FSCM.Domain.Entities.Shipment", null)
+                        .WithMany()
+                        .HasForeignKey("ShipmentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.Warehouse", null)
+                        .WithMany()
+                        .HasForeignKey("WarehouseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("FSCM.Domain.Entities.WarehouseTransfer", b =>

@@ -9,7 +9,7 @@ public sealed class ReplacementCaseConfiguration : IEntityTypeConfiguration<Repl
 {
     public void Configure(EntityTypeBuilder<ReplacementCase> builder)
     {
-        builder.ToTable("REPLACEMENT_CASE", table => table.HasCheckConstraint("CK_REPLACEMENT_CASE_Status", "\"Status\" BETWEEN 0 AND 3"));
+        builder.ToTable("REPLACEMENT_CASE", table => table.HasCheckConstraint("CK_REPLACEMENT_CASE_Status", "\"Status\" BETWEEN 0 AND 4"));
         builder.HasKey(entity => entity.Id);
         builder.Property(entity => entity.Id).HasColumnType("uuid");
         builder.Property(entity => entity.ReceiptDiscrepancyId).HasColumnType("uuid").IsRequired();

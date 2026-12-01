@@ -32,6 +32,7 @@ public sealed class ReceiptDiscrepancyItemConfiguration : IEntityTypeConfigurati
             .WithMany()
             .HasForeignKey(entity => entity.BatchId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<BatchQrLabel>().WithMany().HasForeignKey(entity => entity.BatchQrLabelId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<Allocation>()
             .WithMany()
             .HasForeignKey(entity => entity.AllocationId)

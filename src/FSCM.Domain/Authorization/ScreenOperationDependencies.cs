@@ -17,6 +17,10 @@ public static class ScreenOperationDependencies
         // delegate review; a deliberate persisted mapping can delegate it later.
         return SystemRoles.All.SelectMany(role => dependencies
             .Where(mapping => role == SystemRoles.Admin || mapping.Api is not ("api:Stocktakes.Approve" or "api:Stocktakes.Reject"))
+            .Where(mapping => role == SystemRoles.Admin || mapping.Api != "api:Shipments.CorrectReceipt")
+            .Where(mapping => role is SystemRoles.Admin or SystemRoles.Operator ||
+                (mapping.Api is not ("api:Payments.ListPayOsReconciliations" or "api:Payments.ResolvePayOsReconciliation") &&
+                 !mapping.Api.StartsWith("api:ProductionRecalls.", StringComparison.Ordinal)))
             .Select(mapping =>
             new FSCM.Domain.Entities.ScreenApiMapping
             { BusinessRole = role, ScreenCode = mapping.Screen, ApiCode = mapping.Api })).ToArray();
@@ -50,6 +54,7 @@ public static class ScreenOperationDependencies
         "Orders" when action == "SubmitOffline" => ["mobile-sales-sync"],
         "Orders" or "Quotes" => Orders(role),
         "Allocation" => ["allocation", "orders", "warehouse-outbound", "mobile-wk-picking"],
+        "Payments" when action is "ListPayOsReconciliations" or "ResolvePayOsReconciliation" => ["debts"],
         "Payments" or "PaymentReceipts" => Payments(role),
         "RetailerReceivables" => ["mobile-rt-payments"],
         "Complaints" => role == SystemRoles.Retailer ? ["mobile-rt-complaints"] : ["complaints"],
@@ -77,19 +82,34 @@ public static class ScreenOperationDependencies
         "InternalTransfers" => ["warehouse-transfers"],
         "GoodsReceipts" => ["warehouse-inbound"],
         "Inventory" or "InventoryLocks" => ["batches"],
-        "FactoryTraceability" => ["warehouse-trace"],
+        "FactoryTraceability" or "ProductionRecalls" => ["warehouse-trace"],
         "QrLabels" => role == SystemRoles.Sales ? ["mobile-sales-scan"]
             : role == SystemRoles.Retailer ? ["mobile-rt-scan"]
             : role == SystemRoles.WarehouseKeeper ? ["mobile-wk-label", "warehouse-trace", "batches"] : ["batches"],
         "PickingLists" when action is "List" or "Get" => ["warehouse-outbound", "mobile-wk-picking", "readiness"],
         "PickingLists" => role == SystemRoles.WarehouseKeeper ? ["warehouse-outbound", "mobile-wk-picking"] : ["warehouse-outbound"],
+        "WarehouseDocuments" when action is "OpenReturn" or "CollectReturn" => ["warehouse-inbound", "readiness", "complaints"],
+        "WarehouseDocuments" when action is "ReportDeliveryLoss" or "ConfirmDeliveryLoss" => ["readiness"],
+        "WarehouseDocuments" when action is "IssueRedelivery" or "ListRedeliveryIssues" => ["warehouse-outbound"],
+        "WarehouseDocuments" when action == "ResolveZeroCollection" => ["complaints"],
+        "WarehouseDocuments" when action == "IssueReplacement" => ["complaints", "warehouse-outbound"],
+        "WarehouseDocuments" when action == "ListReplacementIssues" => ["warehouse-outbound"],
+        "WarehouseDocuments" when action == "CloseUndeliveredReturn" => ["warehouse-inbound", "readiness"],
+        "WarehouseDocuments" when action is "ListReturns" or "InspectReturn" or "PostReturn" or "DisposeReturn" => ["warehouse-inbound"],
+        "WarehouseDocuments" when action == "ProposePickingLot" => ["readiness", "warehouse-outbound"],
+        "WarehouseDocuments" when action is "ListPickingLotOffers" or "DecidePickingLot" => ["mobile-rt-orders"],
+        "WarehouseDocuments" when action is "ListBackorderStops" or "DecideBackorderStop" => ["mobile-rt-orders"],
+        "WarehouseDocuments" when action is "SplitPickingBackorder" or "ProposeBackorderStop" => ["readiness", "warehouse-outbound"],
         "WarehouseDocuments" when action is "FactoryPending" or "FactoryPendingDispatches" or "FactoryReceiptGroups" or "PrepareFactoryDispatch" or "PrepareFactory" or "Factory" or "ReceivePallet" or "MissingPallet" or "ScanPallet" => ["warehouse-inbound", "mobile-wk-operations"],
         "WarehouseDocuments" when action is "IssueWorkflow" or "PrepareCartons" or "RemoveCarton" => ["warehouse-outbound", "mobile-wk-picking", "mobile-wk-operations"],
+        "WarehouseDocuments" when action == "ReportPickingShortage" => ["warehouse-outbound"],
+        "WarehouseDocuments" when action is "ListPickingShortages" or "AcknowledgePickingShortage" => ["readiness", "warehouse-outbound"],
         "WarehouseDocuments" when action is "Scan" or "Post" or "CreateChild" or "CreateRequest" or "Cancel" => ["warehouse-inbound", "warehouse-factory-requests", "warehouse-outbound", "warehouse-transfers", "mobile-wk-operations", "mobile-wk-picking"],
         "WarehouseDocuments" => role == SystemRoles.WarehouseKeeper
             ? ["warehouse-inbound", "warehouse-factory-requests", "warehouse-outbound", "warehouse-transfers", "mobile-wk-operations", "mobile-wk-picking", "mobile-wk-shipped"]
             : ["warehouse-inbound", "warehouse-factory-requests", "warehouse-outbound", "warehouse-transfers"],
         "Shipments" when action == "ConfirmReceipt" => role == SystemRoles.Retailer ? ["mobile-rt-scan"] : ["orders"],
+        "Shipments" when action == "CorrectReceipt" => ["orders"],
         "Shipments" when action is "Assign" or "Sync" or "ResolveException" => role == SystemRoles.WarehouseKeeper ? [] : ["readiness"],
         "Shipments" when action == "Dispatch" => ["readiness", "warehouse-outbound", "mobile-wk-picking", "mobile-wk-operations"],
         "Shipments" when action is "ConfirmIssue" or "Dispatch" or "FlagException" => ["warehouse-outbound", "mobile-wk-picking", "mobile-wk-operations"],

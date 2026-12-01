@@ -33,13 +33,19 @@ public sealed class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
         builder.Property(entity => entity.DispatchedAt).HasColumnType("timestamp with time zone").IsRequired(false);
         builder.Property(entity => entity.ReceivedAt).HasColumnType("timestamp with time zone").IsRequired(false);
         builder.Property(entity => entity.ExceptionReason).HasColumnType("text").IsRequired(false);
+        builder.Property(entity => entity.DeliveryOutcomeJson).HasColumnType("jsonb");
         builder.Property(entity => entity.Version).IsConcurrencyToken().IsRequired();
         builder.Property(entity => entity.CreatedAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.Property(entity => entity.UpdatedAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.HasIndex(entity => entity.ShipmentCode).IsUnique();
-        // One shipment per (order, warehouse); a run picking list spans many orders, so its index
-        // is intentionally non-unique.
-        builder.HasIndex(entity => new { entity.SalesOrderId, entity.WarehouseId }).IsUnique();
+        // Part 0 is the original shipment at the warehouse. Backorders have their own part numbers.
+        builder.HasIndex(entity => new { entity.SalesOrderId, entity.WarehouseId, entity.BackorderPart }).IsUnique()
+            .HasFilter("\"ReplacementCaseId\" IS NULL AND \"RetryOfShipmentId\" IS NULL");
+        builder.HasOne<Shipment>().WithMany().HasForeignKey(entity => entity.RetryOfShipmentId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasIndex(entity => entity.RetryOfShipmentId).IsUnique()
+            .HasFilter("\"RetryOfShipmentId\" IS NOT NULL AND \"Status\" NOT IN ('Received','ClosedUndelivered')");
+        builder.HasOne<ReplacementCase>().WithMany().HasForeignKey(entity => entity.ReplacementCaseId)
+            .OnDelete(DeleteBehavior.Restrict);
         builder.HasIndex(entity => entity.PickingListId);
         builder.HasIndex(entity => new { entity.DriverId, entity.Status });
         builder.HasIndex(entity => new { entity.VehicleId, entity.Status });

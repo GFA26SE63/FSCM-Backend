@@ -71,7 +71,10 @@ public sealed record PayOsPaymentLinkStatus(
     long OrderCode,
     string PaymentLinkId,
     string Status,
-    long? ExpiredAt);
+    long? ExpiredAt,
+    IReadOnlyCollection<PayOsLinkTransaction>? Transactions = null);
+
+public sealed record PayOsLinkTransaction(string Reference, long Amount, string TransactionDateTime);
 
 public sealed record PayOsWebhookPayload(
     long OrderCode,
@@ -128,6 +131,21 @@ public sealed record PayOsCheckoutResult(
     int PaymentVersion);
 
 public sealed record PayOsWebhookResult(bool Processed, string Message, Guid? PaymentId);
+
+public sealed record PayOsReconciliationResult(
+    string Reference,
+    Guid OrderId,
+    string OrderCode,
+    string RetailerName,
+    long PayOsOrderCode,
+    string PaymentLinkId,
+    long Amount,
+    string Currency,
+    DateTimeOffset TransferredAt,
+    string Reason,
+    DateTimeOffset? ResolvedAt,
+    string? ResolutionNote,
+    string? EvidenceReference);
 
 public sealed record PaymentResult(
     Guid Id,

@@ -70,6 +70,20 @@ public sealed class DeliveryEtaServiceTests
     }
 
     [Fact]
+    public async Task Eta_at_dispatch_uses_the_departure_instant_plus_transit_and_buffer()
+    {
+        var fixture = await Fixture.CreateAsync();
+
+        var result = await fixture.Service.EstimateAsync(fixture.Request() with { DepartingNow = true }, default);
+
+        Assert.Equal(Now, result.Breakdown.DepartureAt);
+        Assert.Equal(Now.AddHours(3), result.EstimatedArrivalAt);
+        Assert.Equal(0, result.Breakdown.PreparationMinutes);
+        Assert.Equal(0, result.Breakdown.HandlingMinutes);
+        Assert.Equal(0, result.Breakdown.WaitForDispatchSlotMinutes);
+    }
+
+    [Fact]
     public async Task Eta_is_far_later_than_driving_time_alone()
     {
         var fixture = await Fixture.CreateAsync();

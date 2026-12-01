@@ -9,6 +9,7 @@ public sealed class RetailerActivationChallengeConfiguration : IEntityTypeConfig
     public void Configure(EntityTypeBuilder<RetailerActivationChallenge> builder)
     {
         builder.ToTable("RETAILER_ACTIVATION_CHALLENGE");
+        builder.Property(item => item.PolicySnapshot).HasColumnType("jsonb").HasDefaultValue("{}").IsRequired();
         builder.HasKey(item => item.Id);
         builder.Property(item => item.OtpHash).HasMaxLength(128).IsRequired();
         builder.Property(item => item.SetupTokenHash).HasMaxLength(128);
