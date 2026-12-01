@@ -151,8 +151,10 @@ public sealed partial class WarehouseWorkService
             throw PickingOperationException.Conflict("Cần dòng chưa quét thùng và lô khác đủ tồn, chưa dùng cho cùng dòng đơn.");
         await ValidBatch(source.Batch, source.Batch.WarehouseId, ct);
         var warehouse = await db.WarehouseRecords.SingleAsync(row => row.Id == source.Batch.WarehouseId, ct);
+        var backorderPart = await db.PickingListRecords.Where(row => row.Id == source.Item.PickingListId)
+            .Select(row => row.BackorderPart).SingleAsync(ct);
         var guard = deliveryGuard ?? throw new InvalidOperationException("Thiếu bộ kiểm tra điều kiện giao hàng.");
-        await guard.ValidateDispatchAsync(new(new Shipment { WarehouseId = warehouse.Id }, source.Order, warehouse, "",
+        await guard.ValidateDispatchAsync(new(new Shipment { WarehouseId = warehouse.Id, BackorderPart = backorderPart }, source.Order, warehouse, "",
             [new(source.Allocation.SalesOrderLineId, 0, source.Line.ProductId, source.Line.Sku, source.Line.ProductName,
                 batchId, source.Batch.BatchCode, source.Line.Quantity, 0, source.Allocation.NetAmount)]), clock.GetUtcNow(), ct);
         return source;

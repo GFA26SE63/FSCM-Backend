@@ -14,7 +14,8 @@ public sealed class PickingStore(AppDbContext dbContext) : IPickingStore
 {
     public Task<bool> IsDocumentControlledAsync(Guid pickingListId, CancellationToken ct) =>
         dbContext.WarehouseDocumentLines.AnyAsync(l => l.PickingListId == pickingListId &&
-            dbContext.WarehouseDocuments.Any(d => d.Id == l.DocumentId && d.Kind == "Request" && d.Status != "Cancelled"), ct);
+            dbContext.WarehouseDocuments.Any(d => d.Id == l.DocumentId && d.Reason == "Order" &&
+                (d.Kind == "Request" && d.Status != "Cancelled" || d.Kind == "Issue" || d.Kind == "Picking")), ct);
     public Task<bool> CanAccessWarehouseAsync(
         Guid userId, string role, Guid warehouseId, CancellationToken cancellationToken) =>
         role is SystemRoles.Admin or SystemRoles.Operator
@@ -187,7 +188,7 @@ public sealed class PickingStore(AppDbContext dbContext) : IPickingStore
     public Task<bool> ShipmentExistsAsync(
         Guid salesOrderId, Guid warehouseId, CancellationToken cancellationToken) =>
         dbContext.ShipmentRecords.AsNoTracking().AnyAsync(item =>
-            item.SalesOrderId == salesOrderId && item.WarehouseId == warehouseId,
+            item.SalesOrderId == salesOrderId && item.WarehouseId == warehouseId && item.BackorderPart == 0,
             cancellationToken);
 
     public void AddList(PickingList list) => dbContext.PickingListRecords.Add(list);

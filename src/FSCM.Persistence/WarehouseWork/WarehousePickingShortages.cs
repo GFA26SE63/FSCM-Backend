@@ -9,12 +9,14 @@ namespace FSCM.Persistence.WarehouseWork;
 public sealed record PickingShortage(
     Guid Id, Guid LineId, decimal MissingQuantity, decimal PickedAtReport, string Reason,
     Guid? ReportedBy, DateTimeOffset ReportedAt, Guid? AcknowledgedBy,
-    DateTimeOffset? AcknowledgedAt, string? RecoveryNote, bool IsRecovered, string? RecoveryDecision = null);
+    DateTimeOffset? AcknowledgedAt, string? RecoveryNote, bool IsRecovered, string? RecoveryDecision = null,
+    bool MovedToBackorder = false);
 
 public sealed record ReportPickingShortageRequest(Guid LineId, decimal Quantity, string Reason, int ExpectedVersion);
 public sealed record AcknowledgePickingShortageRequest(string RecoveryNote, int ExpectedVersion, string? RecoveryDecision = null);
 public sealed record PickingShortageQueueRow(Guid DocumentId, string DocumentCode, int DocumentVersion,
-    string WarehouseCode, string? OrderCode, string Sku, string? BatchCode, PickingShortage Shortage);
+    string WarehouseCode, string? OrderCode, string Sku, string? BatchCode, PickingShortage Shortage,
+    Guid? BackorderShipmentId = null, bool WaitingForRetailer = false);
 
 public sealed partial class WarehouseWorkService
 {
@@ -39,11 +41,23 @@ public sealed partial class WarehouseWorkService
         var lines = await Lines.AsNoTracking().Where(row => ids.Contains(row.DocumentId)).ToDictionaryAsync(row => row.Id, ct);
         var cartons = await Cartons.AsNoTracking().Where(row => ids.Contains(row.DocumentId) && row.ScannedAt.HasValue).ToArrayAsync(ct);
         var shortages = await ReadPickingShortagesAsync(ids, cartons, ct);
+        var listIds = lines.Values.Select(row => row.PickingListId).Distinct().ToArray();
+        var backorders = await db.ShipmentRecords.AsNoTracking().Where(row =>
+                row.BackorderPart > 0 && listIds.Contains(row.PickingListId))
+            .ToDictionaryAsync(row => row.PickingListId!.Value, ct);
+        var orderIds = backorders.Values.Select(row => row.SalesOrderId).Distinct().ToArray();
+        var openVersions = documents.ToDictionary(row => row.Document.Id, row => row.Document.Version);
+        var offers = orderIds.Length == 0 ? [] : (await db.AuditLogRecords.AsNoTracking().Where(row =>
+                row.EntityName == nameof(SalesOrder) && orderIds.Contains(row.EntityId) && row.Action == BackorderStopProposed)
+            .Select(row => row.NewValues!).ToArrayAsync(ct)).Select(row => JsonSerializer.Deserialize<BackorderStopOffer>(row)!)
+            .Where(row => openVersions.TryGetValue(row.DocumentId, out var version) && version == row.DocumentVersion)
+            .Select(row => row.DocumentId).ToHashSet();
         return documents.SelectMany(row => shortages[row.Document.Id].Where(shortage => !shortage.IsRecovered).Select(shortage =>
         {
             var line = lines[shortage.LineId];
             return new PickingShortageQueueRow(row.Document.Id, row.Document.Code, row.Document.Version,
-                row.WarehouseCode, line.OrderCode, line.Sku, line.BatchCode, shortage);
+                row.WarehouseCode, line.OrderCode, line.Sku, line.BatchCode, shortage,
+                backorders.GetValueOrDefault(line.PickingListId!.Value)?.Id, offers.Contains(row.Document.Id));
         })).OrderByDescending(row => row.Shortage.ReportedAt).ToArray();
     }
 
@@ -106,8 +120,10 @@ public sealed partial class WarehouseWorkService
         if (documentIds.Length == 0) return Array.Empty<PickingShortage>().ToLookup(row => row.Id);
         var events = await db.AuditLogRecords.AsNoTracking().Where(row =>
             row.EntityName == nameof(WarehouseDocument) && documentIds.Contains(row.EntityId) &&
-            (row.Action == ShortageReported || row.Action == ShortageAcknowledged))
+            (row.Action == ShortageReported || row.Action == ShortageAcknowledged || row.Action == ShortageMoved))
             .OrderByDescending(row => row.CreatedAt).ToArrayAsync(ct);
+        var moved = events.Where(row => row.Action == ShortageMoved)
+            .Select(row => JsonSerializer.Deserialize<Guid>(row.NewValues!)).ToHashSet();
         var acknowledgments = events.Where(row => row.Action == ShortageAcknowledged)
             .Select(row => (Event: row, Details: JsonSerializer.Deserialize<ShortageAcknowledgment>(row.NewValues!)!))
             .GroupBy(row => row.Details.ReportId)
@@ -119,8 +135,9 @@ public sealed partial class WarehouseWorkService
             acknowledgments.TryGetValue(row.Id, out var acknowledgment);
             return new PickingShortage(row.Id, details.LineId, details.Quantity, details.PickedAtReport, row.Reason!,
                 row.UserAccountId, row.CreatedAt, acknowledgment.Event?.UserAccountId, acknowledgment.Event?.CreatedAt,
-                acknowledgment.Event?.Reason, picked[details.LineId].Count() >= details.PickedAtReport + details.Quantity,
-                acknowledgment.Details?.Decision);
+                acknowledgment.Event?.Reason, moved.Contains(row.Id) ||
+                    picked[details.LineId].Count() >= details.PickedAtReport + details.Quantity,
+                acknowledgment.Details?.Decision, moved.Contains(row.Id));
         });
     }
 
