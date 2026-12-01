@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.Inventory;
+using FSCM.Application.Features.InventoryLocks;
 using FSCM.Application.Features.Picking;
 using FSCM.Application.Features.QrLabels;
 using FSCM.Application.Features.Shipments;
@@ -27,7 +28,8 @@ public sealed record WarehouseWorkResult(WarehouseDocument Document,
     IReadOnlyCollection<WarehousePalletMapping>? Pallets = null, string? TransportStatus = null,
     // Only filled on open issue/picking/transfer-receipt documents while the admin demo fast-scan switch is on.
     IReadOnlyCollection<string>? DemoCartonIds = null,
-    IReadOnlyCollection<PickingShortage>? PickingShortages = null);
+    IReadOnlyCollection<PickingShortage>? PickingShortages = null,
+    IReadOnlyCollection<TransferReceiptSupplement>? TransferSupplements = null);
 
 /// <summary>Document orchestration shares the allocation/picking stock ledger and QR event history.</summary>
 public sealed partial class WarehouseWorkService(AppDbContext db, InventoryService inventory,
@@ -58,11 +60,19 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         var mappingsByCarton = mapping.ToLookup(x => x.CartonCode);
         var shortages = await ReadPickingShortagesAsync(
             docs.Where(d => d.Kind == "Picking" && d.Reason == "Order").Select(d => d.Id).ToArray(), cartons, ct);
+        var supplements = (from supplement in docs
+            let originalId = TransferSupplementSource(supplement)
+            where originalId.HasValue && supplement.PostedAt.HasValue
+            from carton in cartonsByDocument[supplement.Id]
+            select (OriginalId: originalId.GetValueOrDefault(), Result: new TransferReceiptSupplement(supplement.Id,
+                supplement.Code, carton.CartonId, carton.ReceiptDisposition!, supplement.PostedAt.GetValueOrDefault())))
+            .ToLookup(row => row.OriginalId, row => row.Result);
         return docs.Select(d => new WarehouseWorkResult(d, linesByDocument[d.Id].ToArray(),
             cartonsByDocument[d.Id].ToArray(),
             cartonsByDocument[d.Id].SelectMany(c => mappingsByCarton[c.CartonId]).ToArray(),
             transport.GetValueOrDefault(d.Kind == "Receipt" && d.SourceDocumentId.HasValue ? d.SourceDocumentId.Value : d.Id),
-            PickingShortages: shortages.Contains(d.Id) ? shortages[d.Id].ToArray() : null)).ToArray();
+            PickingShortages: shortages.Contains(d.Id) ? shortages[d.Id].ToArray() : null,
+            TransferSupplements: supplements.Contains(d.Id) ? supplements[d.Id].ToArray() : null)).ToArray();
     }
 
     public async Task<WarehouseWorkResult> GetAsync(Guid id, Guid actor, string role, CancellationToken ct)
@@ -77,7 +87,8 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         var lines = await Lines.AsNoTracking().Where(x => x.DocumentId == id).ToArrayAsync(ct);
         var shortages = await ReadPickingShortagesAsync(d.Kind == "Picking" && d.Reason == "Order" ? [id] : [], cartons, ct);
         return new(d, lines, cartons, await PalletMappings(cartons.Select(c => c.CartonId).ToArray(), ct), transportStatus,
-            await DemoCartonIds(d, lines, cartons, actor, role, ct), shortages.Contains(id) ? shortages[id].ToArray() : null);
+            await DemoCartonIds(d, lines, cartons, actor, role, ct), shortages.Contains(id) ? shortages[id].ToArray() : null,
+            await ReadTransferSupplementsAsync(d, ct));
     }
 
     /// <summary>
@@ -729,11 +740,15 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         if (!await HasAccess(wh, actor, role, ct)) throw PickingOperationException.Forbidden("Kho không thuộc phạm vi quản lý.");
         if (!await db.WarehouseRecords.AnyAsync(x => x.Id == wh && x.IsActive, ct)) throw PickingOperationException.Conflict("Kho không hoạt động.");
     }
-    private async Task ValidBatch(Batch batch, Guid wh, CancellationToken ct)
+    private async Task ValidBatch(Batch batch, Guid wh, CancellationToken ct, bool checkProductionRecall = true,
+        bool allowPickingQuarantine = false)
     {
         if (batch.WarehouseId != wh || batch.ExpirationDate < FactoryTraceabilityService.VietnamDate(clock.GetUtcNow()) || batch.ExpiryStatus == "Expired")
             throw PickingOperationException.Conflict("Batch sai kho hoặc hết hạn.");
-        if (await db.InventoryLockRecords.AnyAsync(x => x.BatchId == batch.Id && x.Status == "Active", ct))
+        if (checkProductionRecall && await db.RecallHeldBatches.AnyAsync(row => row.Id == batch.Id, ct))
+            throw PickingOperationException.Conflict("Lô sản xuất đang bị giữ để thu hồi.");
+        if (await db.InventoryLockRecords.AnyAsync(x => x.BatchId == batch.Id && x.Status == InventoryLockStatuses.Active &&
+            (!allowPickingQuarantine || x.Reason != InventoryLockReasons.PickingQuarantine), ct))
             throw PickingOperationException.Conflict("Batch đang bị khóa; giải quyết khóa trước khi lấy hàng.");
     }
     private static void Version(WarehouseDocument d, int v) { if (d.Version != v) throw PickingOperationException.Conflict("Phiếu đã thay đổi, tải lại trước khi thao tác."); }

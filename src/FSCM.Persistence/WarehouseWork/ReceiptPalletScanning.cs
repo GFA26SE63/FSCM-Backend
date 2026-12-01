@@ -7,7 +7,8 @@ namespace FSCM.Persistence.WarehouseWork;
 
 public sealed record ReceiptPalletScanRequest(string Code, int ExpectedVersion, string Source);
 public sealed record ReceiptPalletScan(Guid Id, string PalletCode, Guid ScannedByUserId,
-    DateTimeOffset ScannedAt, string Source, int DocumentVersion, PalletManifest? Manifest = null, string? ScannedByName = null);
+    DateTimeOffset ScannedAt, string Source, int DocumentVersion, PalletManifest? Manifest = null, string? ScannedByName = null,
+    bool ProductionRecallHeld = false);
 
 public sealed partial class WarehouseWorkService
 {
@@ -26,7 +27,8 @@ public sealed partial class WarehouseWorkService
         d.Version++;
         var scan = new ReceiptPalletScan(Guid.NewGuid(), manifest.Pallet.Code, actor,
             clock.GetUtcNow(), request.Source, d.Version, ScannedByName:
-            await db.UserAccountRecords.Where(u => u.Id == actor).Select(u => u.FullName).SingleAsync(ct));
+            await db.UserAccountRecords.Where(u => u.Id == actor).Select(u => u.FullName).SingleAsync(ct),
+            ProductionRecallHeld: await db.Set<ProductionRecall>().AnyAsync(row => row.ProductionBatchId == manifest.Batch.Id, ct));
         db.Add(new AuditLog { Id = scan.Id, UserAccountId = actor, EntityName = "WarehouseDocument",
             EntityId = id, Action = "ReceiptPalletScanned", NewValues = JsonSerializer.Serialize(scan),
             Reason = device is null ? null : device[..Math.Min(device.Length, 300)], CreatedAt = scan.ScannedAt });

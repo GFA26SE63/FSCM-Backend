@@ -48,6 +48,20 @@ public sealed class FactoryReceiptSyncConfiguration : IEntityTypeConfiguration<F
         b.HasOne<WarehouseDocument>().WithMany().HasForeignKey(x => x.ReceiptDocumentId).OnDelete(DeleteBehavior.Restrict);
     }
 }
+public sealed class FactoryReceiptSupplementSyncConfiguration : IEntityTypeConfiguration<FactoryReceiptSupplementSync>
+{
+    public void Configure(EntityTypeBuilder<FactoryReceiptSupplementSync> b)
+    {
+        b.ToTable("FACTORY_RECEIPT_SUPPLEMENT_SYNC");
+        b.HasKey(x => x.ReceiptDocumentId);
+        b.Property(x => x.ReceiptDocumentId).ValueGeneratedNever();
+        b.Property(x => x.ReceiptCode).HasMaxLength(100);
+        b.Property(x => x.LastError).HasMaxLength(300);
+        b.HasIndex(x => x.OriginalReceiptDocumentId);
+        b.HasIndex(x => new { x.SyncedAt, x.NextAttemptAt });
+    }
+}
+
 public sealed class FactoryPalletConfiguration : IEntityTypeConfiguration<FactoryPallet>
 {
     private readonly bool includeWarehouseReferences;

@@ -271,12 +271,41 @@ public sealed class WarehouseConfigurationServiceTests
     [InlineData(BusinessConfigurationKeys.OrderStepCartons, "null")]
     [InlineData(BusinessConfigurationKeys.AllocationWeights, "{\"expiry\":\"0.5\",\"distance\":0.3,\"coverage\":0.2}")]
     [InlineData(BusinessConfigurationKeys.AllocationWeights, "{\"expiry\":79228162514264337593543950335,\"distance\":79228162514264337593543950335,\"coverage\":0}")]
+    [InlineData(FSCM.Application.Features.Identity.PasswordResetPolicy.Key, "{\"resendCooldownSeconds\":29,\"linkLifetimeMinutes\":30}")]
+    [InlineData(FSCM.Application.Features.Identity.PasswordResetPolicy.Key, "{\"resendCooldownSeconds\":3601,\"linkLifetimeMinutes\":30}")]
+    [InlineData(FSCM.Application.Features.Identity.PasswordResetPolicy.Key, "{\"resendCooldownSeconds\":60,\"linkLifetimeMinutes\":4}")]
+    [InlineData(FSCM.Application.Features.Identity.PasswordResetPolicy.Key, "{\"resendCooldownSeconds\":60,\"linkLifetimeMinutes\":1441}")]
+    [InlineData(FSCM.Application.Features.Identity.PasswordResetPolicy.Key, "{\"resendCooldownSeconds\":60}")]
+    [InlineData(FSCM.Application.Features.Identity.PasswordResetPolicy.Key, "{}")]
+    [InlineData(EmailTemplates.PasswordResetKey, "{\"subject\":\"Reset\",\"body\":\"Xin chào {{recipientName}}\"}")]
+    [InlineData(EmailTemplates.PasswordResetKey, "{\"subject\":\"Reset\",\"body\":\"{{resetLink}} {{otp}}\"}")]
     public async Task Invalid_configuration_types_return_validation_without_creating_a_version(string key, string json)
     {
         var f = new Fixture();
         var error = await Assert.ThrowsAsync<WarehouseConfigurationOperationException>(() => f.Service.UpdateConfigurationAsync(key, json, Guid.NewGuid(), CancellationToken.None));
         Assert.Equal("validation_error", error.Code);
         Assert.Empty(f.Store.Configurations);
+    }
+
+    [Fact]
+    public async Task Password_reset_email_uses_the_saved_template_without_the_otp_footer()
+    {
+        var f = new Fixture();
+        await f.Service.UpdateConfigurationAsync(EmailTemplates.PasswordResetKey,
+            "{\"subject\":\"Đặt lại cho {{recipientName}}\",\"body\":\"Mở {{resetLink}} trong {{resetLifetimeMinutes}} phút\"}",
+            Guid.NewGuid(), default);
+
+        var email = await EmailTemplates.RenderAsync(f.Store, EmailTemplates.PasswordResetKey,
+            new Dictionary<string, string>
+            {
+                ["recipientName"] = "<An>", ["resetLink"] = "https://fscm.test/reset-password?token=a&b",
+                ["resetLifetimeMinutes"] = "30"
+            }, default);
+
+        Assert.Equal("Đặt lại cho <An>", email.Subject);
+        Assert.Contains("<a href=\"https://fscm.test/reset-password?token=a&amp;b\">", email.HtmlContent);
+        Assert.Contains("trong 30 ph", email.HtmlContent);
+        Assert.DoesNotContain("Quy tắc OTP", email.HtmlContent);
     }
 
     [Theory]

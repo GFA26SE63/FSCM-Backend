@@ -18,6 +18,9 @@ public sealed partial class WarehouseWorkService
             throw PickingOperationException.Conflict("Điều phối không ở trạng thái chờ gán xe và tài xế.");
         if (transfer.Version != expectedVersion)
             throw PickingOperationException.Conflict("Điều phối đã thay đổi; tải lại và thử lại.");
+        if (await db.Set<WarehouseTransferItem>().AnyAsync(item => item.WarehouseTransferId == id &&
+            db.RecallHeldBatches.Any(batch => batch.Id == item.SourceBatchId), ct))
+            throw PickingOperationException.Conflict("Chuyến có lô sản xuất đang bị giữ để thu hồi.");
         var driver = await db.Set<Driver>().SingleOrDefaultAsync(x => x.Id == driverId, ct)
             ?? throw PickingOperationException.NotFound("Không tìm thấy tài xế.");
         var vehicle = await db.Set<Vehicle>().SingleOrDefaultAsync(x => x.Id == vehicleId, ct)

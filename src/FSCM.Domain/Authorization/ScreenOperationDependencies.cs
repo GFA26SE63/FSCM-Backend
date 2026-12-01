@@ -17,7 +17,8 @@ public static class ScreenOperationDependencies
         // delegate review; a deliberate persisted mapping can delegate it later.
         return SystemRoles.All.SelectMany(role => dependencies
             .Where(mapping => role == SystemRoles.Admin || mapping.Api is not ("api:Stocktakes.Approve" or "api:Stocktakes.Reject"))
-            .Where(mapping => role == SystemRoles.Admin || mapping.Api != "api:Shipments.CorrectReceipt")
+            .Where(mapping => role == SystemRoles.Admin ||
+                mapping.Api is not ("api:Shipments.CorrectReceipt" or "api:WarehouseDocuments.ResolveDocumentQuarantine"))
             .Where(mapping => role is SystemRoles.Admin or SystemRoles.Operator ||
                 (mapping.Api is not ("api:Payments.ListPayOsReconciliations" or "api:Payments.ResolvePayOsReconciliation") &&
                  !mapping.Api.StartsWith("api:ProductionRecalls.", StringComparison.Ordinal)))
@@ -96,6 +97,7 @@ public static class ScreenOperationDependencies
         "WarehouseDocuments" when action == "ListReplacementIssues" => ["warehouse-outbound"],
         "WarehouseDocuments" when action == "CloseUndeliveredReturn" => ["warehouse-inbound", "readiness"],
         "WarehouseDocuments" when action is "ListReturns" or "InspectReturn" or "PostReturn" or "DisposeReturn" => ["warehouse-inbound"],
+        "WarehouseDocuments" when action is "ListDocumentQuarantine" or "ResolveDocumentQuarantine" => ["warehouse-inbound", "warehouse-outbound", "warehouse-transfers"],
         "WarehouseDocuments" when action == "ProposePickingLot" => ["readiness", "warehouse-outbound"],
         "WarehouseDocuments" when action is "ListPickingLotOffers" or "DecidePickingLot" => ["mobile-rt-orders"],
         "WarehouseDocuments" when action is "ListBackorderStops" or "DecideBackorderStop" => ["mobile-rt-orders"],

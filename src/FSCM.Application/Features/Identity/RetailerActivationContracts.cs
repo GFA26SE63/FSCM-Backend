@@ -67,7 +67,14 @@ public interface ITransactionalEmailSender
     /// </summary>
     Task SendRetailerAccountCreatedAsync(
         RetailerAccountCreatedEmail email, CancellationToken cancellationToken);
+
+    /// <summary>Sends the one-time link that opens the shared Web reset-password page.</summary>
+    Task SendPasswordResetAsync(
+        string recipientEmail, string recipientName, string resetLink, int lifetimeMinutes,
+        CancellationToken cancellationToken);
 }
+
+public sealed record PasswordResetTicket(string Email, string FullName, string RawToken, int LifetimeMinutes);
 
 public sealed record RetailerAccountCreatedEmail(
     string RecipientEmail,

@@ -361,6 +361,64 @@ public sealed class IdentityServiceTests
         Assert.Empty(f.Store.Users);
     }
 
+    [Fact]
+    public async Task Password_reset_issues_a_ticket_for_an_active_local_account()
+    {
+        var f = new IdentityFixture();
+        f.AddActiveUser(SystemRoles.Sales, "sales@fscm.local", "Correct#Pass1");
+
+        var ticket = await f.Service.RequestPasswordResetAsync(" SALES@fscm.local ", TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(45), default);
+
+        Assert.NotNull(ticket);
+        Assert.Equal("sales@fscm.local", ticket.Email);
+        Assert.Equal("Test User", ticket.FullName);
+        Assert.Equal(45, ticket.LifetimeMinutes);
+        Assert.Equal(Now.AddMinutes(45), f.Store.AccountTokens[0].ExpiresAt);
+        Assert.Equal($"hash:{ticket.RawToken}", Assert.Single(f.Store.AccountTokens).TokenHash);
+    }
+
+    [Fact]
+    public async Task Password_reset_is_not_issued_for_google_accounts()
+    {
+        var f = new IdentityFixture();
+        f.AddActiveUser(SystemRoles.Sales, "google@fscm.local", "Correct#Pass1", IdentityProviders.Google);
+
+        Assert.Null(await f.Service.RequestPasswordResetAsync("google@fscm.local", TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(45), default));
+        Assert.Empty(f.Store.AccountTokens);
+    }
+
+    [Theory]
+    [InlineData(59, false)]
+    [InlineData(60, true)]
+    public async Task Password_reset_respects_the_resend_cooldown(int secondsSinceLastRequest, bool issued)
+    {
+        var f = new IdentityFixture();
+        var user = f.AddActiveUser(SystemRoles.Sales, "sales@fscm.local", "Correct#Pass1");
+        f.Store.AccountTokens.Add(new AccountToken
+        {
+            Id = Guid.NewGuid(), UserAccountId = user.Id, Purpose = AccountTokenPurposes.PasswordReset,
+            TokenHash = "hash:old", CreatedAt = Now.AddSeconds(-secondsSinceLastRequest), ExpiresAt = Now.AddMinutes(30)
+        });
+
+        var ticket = await f.Service.RequestPasswordResetAsync("sales@fscm.local", TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(45), default);
+
+        Assert.Equal(issued, ticket is not null);
+        Assert.Equal(issued ? 2 : 1, f.Store.AccountTokens.Count);
+    }
+
+    [Fact]
+    public async Task Password_reset_token_sets_a_new_password_once()
+    {
+        var f = new IdentityFixture();
+        f.AddActiveUser(SystemRoles.Sales, "sales@fscm.local", "Correct#Pass1");
+        var ticket = await f.Service.RequestPasswordResetAsync("sales@fscm.local", TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(45), default);
+
+        await f.Service.ResetPasswordAsync(ticket!.RawToken, "Another#Pass2", default);
+
+        Assert.Equal("hash:Another#Pass2", Assert.Single(f.Store.Credentials).PasswordHash);
+        await Assert.ThrowsAsync<IdentityOperationException>(() => f.Service.ResetPasswordAsync(ticket.RawToken, "Third#Pass3xx", default));
+    }
+
     private sealed class IdentityFixture
     {
         public IdentityFixture()
@@ -504,6 +562,14 @@ public sealed class IdentityServiceTests
             CancellationToken cancellationToken) =>
             Task.FromResult(AccountTokens.SingleOrDefault(
                 token => token.TokenHash == tokenHash && token.Purpose == purpose));
+
+        public Task<DateTimeOffset?> FindLatestAccountTokenCreatedAtAsync(
+            Guid userId,
+            string purpose,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(AccountTokens
+                .Where(token => token.UserAccountId == userId && token.Purpose == purpose)
+                .Max(token => (DateTimeOffset?)token.CreatedAt));
 
         public Task<IdentityScope> GetScopeAsync(Guid userId, CancellationToken cancellationToken) =>
             Task.FromResult(Scopes.GetValueOrDefault(userId, IdentityScope.Empty));
