@@ -28,6 +28,14 @@ public interface IPaymentStore
     Task<PaymentView?> FindByOperationKeyAsync(string operationKey, CancellationToken cancellationToken);
     Task<PaymentView?> FindByPayOsOrderCodeAsync(
         long payOsOrderCode, bool forUpdate, CancellationToken cancellationToken);
+    Task<PaymentView?> FindByPayOsLinkIdAsync(string linkId, CancellationToken cancellationToken) =>
+        throw new NotSupportedException();
+    void AddPrepaidPayOsCheckout(PrepaidPayOsCheckout checkout) => throw new NotSupportedException();
+    void AddPrepaidPayOsTransfer(PrepaidPayOsTransfer transfer) => throw new NotSupportedException();
+    Task<PrepaidPayOsTransfer?> FindPrepaidPayOsTransferAsync(
+        string reference, bool forUpdate, CancellationToken cancellationToken) => throw new NotSupportedException();
+    Task<IReadOnlyCollection<PayOsReconciliationResult>> ListPayOsReconciliationsAsync(
+        CancellationToken cancellationToken) => throw new NotSupportedException();
     Task<IReadOnlyCollection<PaymentView>> ListAsync(
         Guid actorUserId, string actorRole, CancellationToken cancellationToken);
     Task<IReadOnlyCollection<PaymentView>> ListCreditForRetailerAsync(

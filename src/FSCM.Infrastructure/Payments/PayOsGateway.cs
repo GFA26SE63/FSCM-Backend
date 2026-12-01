@@ -90,7 +90,9 @@ public sealed class PayOsGateway : IPayOsGateway
             var link = await client.PaymentRequests.GetAsync(orderCode,
                 new RequestOptions<PaymentLink> { CancellationToken = cancellationToken });
             return new PayOsPaymentLinkStatus(link.OrderCode, link.Id,
-                PaymentLinkStatusConverter.ToSerializedString(link.Status), null);
+                PaymentLinkStatusConverter.ToSerializedString(link.Status), null,
+                link.Transactions?.Select(transaction => new PayOsLinkTransaction(
+                    transaction.Reference, transaction.Amount, transaction.TransactionDateTime)).ToArray());
         }
         catch (PayOSException exception)
         {

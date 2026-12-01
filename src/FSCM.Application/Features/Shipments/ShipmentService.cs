@@ -50,6 +50,16 @@ public sealed partial class ShipmentService(
         return views.Select(ToResult).ToArray();
     }
 
+    private static ShipmentResult WithReturnDocuments(ShipmentResult shipment, IEnumerable<DeliveryWarehouseReturnSummary> documents)
+    {
+        var loss = documents.SingleOrDefault(row => row.SourceKind == "DeliveryLoss");
+        return shipment with
+        {
+            WarehouseReturn = documents.SingleOrDefault(row => row.SourceKind == "Delivery") ?? loss,
+            LossDocument = loss
+        };
+    }
+
     public async Task<ShipmentResult> GetAsync(
         Guid id, Guid actorUserId, string actorRole, CancellationToken cancellationToken)
     {
@@ -57,11 +67,12 @@ public sealed partial class ShipmentService(
             ?? throw ShipmentOperationException.NotFound("Shipment was not found.");
         if (!await store.CanViewOrderAsync(view.Order.Id, actorUserId, actorRole, cancellationToken))
             throw ShipmentOperationException.Forbidden("You cannot view this shipment.");
-        var document = (await store.ListWarehouseReturnsAsync([id], cancellationToken)).SingleOrDefault();
-        var result = ToResult(view) with { WarehouseReturn = document };
-        if (document?.SourceKind == "DeliveryLoss" && actorRole is SystemRoles.Admin or SystemRoles.Operator)
-            result = result with { LossReport = await store.GetLossReportAsync(document.Id, cancellationToken) };
-        if (document?.Status == "Posted" && !document.SettlementAt.HasValue &&
+        var documents = await store.ListWarehouseReturnsAsync([id], cancellationToken);
+        var result = WithReturnDocuments(ToResult(view), documents);
+        if (result.LossDocument is { } loss && actorRole is SystemRoles.Admin or SystemRoles.Operator)
+            result = result with { LossReport = await store.GetLossReportAsync(loss.Id, cancellationToken) };
+        if (documents.Where(row => row.Status == "Posted" && row.SettlementAt == null).Sum(row => row.ExpectedQuantity) >=
+                view.Shipment.TotalQuantity - view.Shipment.ReceivedQuantity &&
             view.Shipment.Status == ShipmentStatuses.Exception && view.Shipment.ReplacementCaseId is null && view.Shipment.RetryOfShipmentId is null)
         {
             var retries = await store.ListRedeliveriesAsync(id, cancellationToken);
@@ -88,8 +99,8 @@ public sealed partial class ShipmentService(
             throw ShipmentOperationException.Forbidden("You cannot view this order's deliveries.");
         var views = await store.ListAsync(actorUserId, actorRole, orderId, null, null, cancellationToken);
         var returns = (await store.ListWarehouseReturnsAsync(views.Select(view => view.Shipment.Id).ToArray(), cancellationToken))
-            .ToDictionary(row => row.ShipmentId);
-        var shipments = views.Select(view => ToResult(view) with { WarehouseReturn = returns.GetValueOrDefault(view.Shipment.Id) }).ToArray();
+            .ToLookup(row => row.ShipmentId);
+        var shipments = views.Select(view => WithReturnDocuments(ToResult(view), returns[view.Shipment.Id])).ToArray();
         if (await IsDemoFastScanEnabledAsync(cancellationToken))
             for (var i = 0; i < shipments.Length; i++)
                 if (shipments[i].Status == ShipmentStatuses.Delivering)
@@ -429,7 +440,7 @@ public sealed partial class ShipmentService(
 
             var now = timeProvider.GetUtcNow();
             var rows = await store.ListIssuableAsync(id, transactionCancellationToken);
-            if (deliveryGuard is not null) await deliveryGuard.ValidateAsync(view.Order.Id, transactionCancellationToken);
+            if (deliveryGuard is not null) await deliveryGuard.ValidateDispatchAsync(view, now, transactionCancellationToken);
             if (rows.Count == 0)
             {
                 throw ShipmentOperationException.Conflict(
@@ -648,14 +659,23 @@ public sealed partial class ShipmentService(
             if (await store.IsTransportResourceBusyAsync(driver.Id, vehicle.Id, id, token))
                 throw ShipmentOperationException.Conflict("Driver or vehicle is already assigned to an active delivery or transfer.");
 
-            if (deliveryGuard is not null && view.Shipment.ReplacementCaseId is null && view.Shipment.RetryOfShipmentId is null)
-                await deliveryGuard.ValidateAsync(view.Order.Id, token);
             var labels = await store.ListLabelsAsync(id, true, token);
-            if (labels.Count == 0 || labels.Any(item => item.Label.Status != QrLabelStatuses.Picked))
+            if (labels.Count == 0 || labels.Any(item => item.Label.Status != QrLabelStatuses.Picked ||
+                    item.Label.CurrentWarehouseId != view.Shipment.WarehouseId || item.Label.Quantity <= 0))
                 throw ShipmentOperationException.Conflict(
                     "Every picked QR label must be ready before dispatch.");
 
+            var expectedByBatch = view.Lines.GroupBy(line => line.BatchId)
+                .ToDictionary(group => group.Key, group => group.Sum(line => line.Quantity));
+            var actualByBatch = labels.GroupBy(item => item.BatchId)
+                .ToDictionary(group => group.Key, group => group.Sum(item => item.Label.Quantity));
+            if (expectedByBatch.Count != actualByBatch.Count ||
+                expectedByBatch.Any(item => !actualByBatch.TryGetValue(item.Key, out var quantity) || quantity != item.Value))
+                throw ShipmentOperationException.Conflict("QR labels do not match the batch quantities for this shipment.");
+
             var now = timeProvider.GetUtcNow();
+            if (deliveryGuard is not null)
+                await deliveryGuard.ValidateDispatchAsync(view, now, token);
             for (var index = 0; index < labels.Count; index++)
             {
                 var label = labels.ElementAt(index).Label;

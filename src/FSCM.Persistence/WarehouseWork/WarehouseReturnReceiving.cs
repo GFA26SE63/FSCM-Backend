@@ -18,7 +18,7 @@ public sealed record OpenWarehouseReturnRequest(string SourceKind, Guid SourceId
 public sealed record InspectWarehouseReturnRequest(int ExpectedVersion, string QrCode, string Disposition, string? Note, string? Location,
     decimal? Quantity = null, decimal? QuarantineQuantity = null);
 public sealed record PostWarehouseReturnRequest(int ExpectedVersion, string? DiscrepancyReason, DateTimeOffset? RetryAt = null);
-public sealed record DisposeWarehouseReturnRequest(int ExpectedVersion, string QrCode, string Reason);
+public sealed record DisposeWarehouseReturnRequest(int ExpectedVersion, string QrCode, string Reason, bool ReleaseToStock = false);
 public sealed record CollectWarehouseReturnRequest(int ExpectedVersion, string Evidence);
 public sealed record CloseUndeliveredReturnRequest(int ExpectedVersion, string Reason);
 public sealed record WarehouseReturnCarton(Guid LabelId, Guid BatchId, string QrCode, decimal Quantity,
@@ -36,6 +36,7 @@ public sealed partial class WarehouseWorkService
     private const string QuarantinedReturn = "Quarantined";
     private const string MissingReturn = "Missing";
     private const string DisposedReturn = "Disposed";
+    private const string ReleasedReturn = "Released";
     private DbSet<WarehouseReturnReceipt> ReturnReceipts => db.Set<WarehouseReturnReceipt>();
 
     public async Task<WarehouseReturnResult[]> ListReturnsAsync(Guid actor, string role, CancellationToken ct)
@@ -238,26 +239,7 @@ public sealed partial class WarehouseWorkService
         }
         foreach (var group in newlyReceived.Where(row => row.Disposition == AcceptedReturn).GroupBy(row => row.BatchId))
         {
-            var batch = await db.BatchRecords.SingleAsync(row => row.Id == group.Key, ct);
-            await ValidBatch(batch, receipt.WarehouseId, ct);
-            var balance = await db.InventoryBalanceRecords.SingleAsync(row => row.BatchId == batch.Id, ct);
-            var delta = group.Sum(row => row.Quantity);
-            balance.PhysicalQuantity += delta;
-            balance.AvailableQuantity = balance.PhysicalQuantity - balance.ReservedQuantity;
-            balance.Version++;
-            balance.UpdatedAt = now;
-            batch.Quantity = balance.PhysicalQuantity;
-            batch.StockStatus = BatchStockStatuses.InStock;
-            batch.Version++;
-            batch.UpdatedAt = now;
-            db.InventoryTransactionRecords.Add(new InventoryTransaction
-            {
-                Id = Guid.NewGuid(), BatchId = batch.Id, WarehouseId = batch.WarehouseId, ProductId = batch.ProductId,
-                CreatedByUserId = actor, TransactionType = InventoryTransactionTypes.CustomerReturnReceipt,
-                SourceType = nameof(WarehouseReturnReceipt), SourceId = receipt.Id, ReferenceCode = receipt.Code,
-                PhysicalQuantityDelta = delta, PhysicalQuantityAfter = balance.PhysicalQuantity, ReservedQuantityAfter = balance.ReservedQuantity,
-                AvailableQuantityAfter = balance.AvailableQuantity, OccurredAt = now
-            });
+            await AddReturnedStockAsync(receipt, group.Key, group.Sum(row => row.Quantity), actor, now, ct);
         }
         receipt.ReceivedQuantity = received;
         receipt.CartonsJson = JsonSerializer.Serialize(finalized);
@@ -276,35 +258,63 @@ public sealed partial class WarehouseWorkService
         return ReturnResult(receipt);
     }, ct);
 
+    private async Task AddReturnedStockAsync(WarehouseReturnReceipt receipt, Guid batchId, decimal quantity,
+        Guid actor, DateTimeOffset now, CancellationToken ct)
+    {
+        var batch = await db.BatchRecords.SingleAsync(row => row.Id == batchId, ct);
+        await ValidBatch(batch, receipt.WarehouseId, ct);
+        var balance = await db.InventoryBalanceRecords.SingleAsync(row => row.BatchId == batch.Id, ct);
+        balance.PhysicalQuantity += quantity;
+        balance.AvailableQuantity = balance.PhysicalQuantity - balance.ReservedQuantity;
+        balance.Version++;
+        balance.UpdatedAt = now;
+        batch.Quantity = balance.PhysicalQuantity;
+        batch.StockStatus = BatchStockStatuses.InStock;
+        batch.Version++;
+        batch.UpdatedAt = now;
+        db.InventoryTransactionRecords.Add(new InventoryTransaction
+        {
+            Id = Guid.NewGuid(), BatchId = batch.Id, WarehouseId = batch.WarehouseId, ProductId = batch.ProductId,
+            CreatedByUserId = actor, TransactionType = InventoryTransactionTypes.CustomerReturnReceipt,
+            SourceType = nameof(WarehouseReturnReceipt), SourceId = receipt.Id, ReferenceCode = receipt.Code,
+            PhysicalQuantityDelta = quantity, PhysicalQuantityAfter = balance.PhysicalQuantity, ReservedQuantityAfter = balance.ReservedQuantity,
+            AvailableQuantityAfter = balance.AvailableQuantity, OccurredAt = now
+        });
+    }
+
     public Task<WarehouseReturnResult> DisposeReturnAsync(Guid id, DisposeWarehouseReturnRequest request, Guid actor, string role, CancellationToken ct) => Atomic(async () =>
     {
         if (role != SystemRoles.Admin)
-            throw PickingOperationException.Forbidden("Cần quyền quản trị viên để chốt tiêu hủy hàng cách ly.");
+            throw PickingOperationException.Forbidden("Cần quyền quản trị viên để chốt xử lý hàng cách ly.");
         var receipt = await FindReturnAsync(id, actor, role, ct);
         var cartons = ReadReturnCartons(receipt);
         var index = Array.FindIndex(cartons, row => string.Equals(row.QrCode, request.QrCode?.Trim(), StringComparison.OrdinalIgnoreCase));
         if (index < 0 || receipt.Status != "Posted")
             throw PickingOperationException.Conflict("Tem không thuộc phiếu hàng về đã ghi sổ.");
-        if (cartons[index].Disposition == DisposedReturn) return ReturnResult(receipt);
+        var disposition = request.ReleaseToStock ? ReleasedReturn : DisposedReturn;
+        if (cartons[index].Disposition == disposition) return ReturnResult(receipt);
         if (cartons[index].Disposition != QuarantinedReturn || receipt.Version != request.ExpectedVersion ||
             string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Length > 500)
-            throw PickingOperationException.Validation("Chọn tem cách ly và ghi lý do tiêu hủy tối đa 500 ký tự.");
+            throw PickingOperationException.Validation("Chọn tem cách ly và ghi kết quả kiểm lại hoặc lý do tiêu hủy, tối đa 500 ký tự.");
         var label = await db.BatchQrLabelRecords.SingleAsync(row => row.Id == cartons[index].LabelId, ct);
-        if (label.Status != QuarantinedReturn)
+        if (label.Status != QuarantinedReturn || label.CurrentWarehouseId != receipt.WarehouseId)
             throw PickingOperationException.Conflict("Tem không còn ở trạng thái cách ly.");
         var now = clock.GetUtcNow();
-        label.Status = QrLabelStatuses.Invalidated;
-        label.InvalidatedAt = now;
+        if (request.ReleaseToStock)
+            await AddReturnedStockAsync(receipt, label.BatchId, label.Quantity, actor, now, ct);
+        label.Status = request.ReleaseToStock ? QrLabelStatuses.Available : QrLabelStatuses.Invalidated;
+        if (!request.ReleaseToStock) label.InvalidatedAt = now;
         label.UpdatedAt = now;
         label.Version++;
         db.QrLabelEventRecords.Add(new QrLabelEvent
         {
             Id = Guid.NewGuid(), BatchQrLabelId = label.Id, WarehouseId = receipt.WarehouseId, PerformedByUserId = actor,
-            OperationKey = $"whdispose:{receipt.Id:N}:{label.Id:N}", EventType = QrLabelEventTypes.Invalidated,
+            OperationKey = $"whdispose:{receipt.Id:N}:{label.Id:N}",
+            EventType = request.ReleaseToStock ? QrLabelEventTypes.Received : QrLabelEventTypes.Invalidated,
             FromStatus = QuarantinedReturn, ToStatus = label.Status, Quantity = label.Quantity,
             ReferenceCode = receipt.Code, Note = request.Reason.Trim(), OccurredAt = now
         });
-        cartons[index] = cartons[index] with { Disposition = DisposedReturn };
+        cartons[index] = cartons[index] with { Disposition = disposition, Note = request.Reason.Trim() };
         receipt.CartonsJson = JsonSerializer.Serialize(cartons);
         receipt.Version++;
         await db.SaveChangesAsync(ct);
@@ -324,7 +334,16 @@ public sealed partial class WarehouseWorkService
         var shipment = await db.ShipmentRecords.SingleAsync(row => row.Id == receipt.ShipmentId, ct);
         if (shipment.Status != ShipmentStatuses.Exception || shipment.DeliveryOutcomeJson is null)
             throw PickingOperationException.Conflict("Phần giao đã đổi trạng thái.");
+        var documents = await ReturnReceipts.Where(row => row.ShipmentId == shipment.Id &&
+            (row.SourceKind == DeliveryReturn || row.SourceKind == DeliveryLoss)).ToArrayAsync(ct);
+        if (documents.Where(row => row.Status == "Posted").Sum(row => row.ExpectedQuantity) < shipment.TotalQuantity - shipment.ReceivedQuantity)
+            throw PickingOperationException.Conflict("Cần chốt cả hàng về và thất lạc trước khi ngừng giao.");
         var now = clock.GetUtcNow();
+        foreach (var document in documents)
+        {
+            document.SettlementAt = now;
+            document.Version++;
+        }
         if (shipment.ReplacementCaseId is { } replacementId)
         {
             var replacement = await db.Set<ReplacementCase>().SingleAsync(row => row.Id == replacementId, ct);
@@ -335,8 +354,6 @@ public sealed partial class WarehouseWorkService
             shipment.ExceptionReason = request.Reason.Trim();
             shipment.Version++;
             shipment.UpdatedAt = now;
-            receipt.SettlementAt = now;
-            receipt.Version++;
             await db.SaveChangesAsync(ct);
             return ReturnResult(receipt);
         }
@@ -349,8 +366,6 @@ public sealed partial class WarehouseWorkService
             shipment.ExceptionReason = request.Reason.Trim();
             shipment.Version++;
             shipment.UpdatedAt = now;
-            receipt.SettlementAt = now;
-            receipt.Version++;
             await db.SaveChangesAsync(ct);
             return ReturnResult(receipt);
         }
@@ -404,10 +419,8 @@ public sealed partial class WarehouseWorkService
                 ToStatus = order.Status, ChangedAt = now, Reason = "Đã chốt kết quả tất cả phần giao."
             });
         }
-        receipt.SettlementAt = now;
         receipt.DebtOffsetAmount = split.DebtOffset;
         receipt.RefundAmount = split.Refund;
-        receipt.Version++;
         await db.SaveChangesAsync(ct);
         if (amount > 0)
         {
@@ -442,7 +455,7 @@ public sealed partial class WarehouseWorkService
     }
 
     private static decimal CartonsReceived(IEnumerable<WarehouseReturnCarton> cartons) =>
-        cartons.Where(row => row.Disposition is AcceptedReturn or QuarantinedReturn or DisposedReturn).Sum(row => row.InspectedQuantity ?? row.Quantity);
+        cartons.Where(row => row.Disposition is AcceptedReturn or QuarantinedReturn or DisposedReturn or ReleasedReturn).Sum(row => row.InspectedQuantity ?? row.Quantity);
     private static WarehouseReturnCarton[] ReadReturnCartons(WarehouseReturnReceipt receipt) =>
         JsonSerializer.Deserialize<WarehouseReturnCarton[]>(receipt.CartonsJson) ?? [];
     private static WarehouseReturnResult ReturnResult(WarehouseReturnReceipt receipt) =>

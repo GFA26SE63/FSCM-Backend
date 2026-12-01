@@ -41,7 +41,7 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
     public Task<DeliveryWarehouseReturnSummary[]> ListWarehouseReturnsAsync(Guid[] shipmentIds, CancellationToken ct) =>
         dbContext.Set<WarehouseReturnReceipt>().AsNoTracking().Where(row => (row.SourceKind == "Delivery" || row.SourceKind == "DeliveryLoss") && shipmentIds.Contains(row.ShipmentId))
             .Select(row => new DeliveryWarehouseReturnSummary(row.Id, row.ShipmentId, row.Code, row.Status, row.ReceivedQuantity,
-                row.Version, row.PostedAt, row.SettlementAt, row.DebtOffsetAmount, row.RefundAmount, row.RefundId, row.SourceKind)).ToArrayAsync(ct);
+                row.Version, row.PostedAt, row.SettlementAt, row.DebtOffsetAmount, row.RefundAmount, row.RefundId, row.SourceKind, row.ExpectedQuantity)).ToArrayAsync(ct);
     public async Task<DeliveryLossReport?> GetLossReportAsync(Guid documentId, CancellationToken ct)
     {
         var report = await (from receipt in dbContext.Set<WarehouseReturnReceipt>().AsNoTracking()
@@ -266,16 +266,25 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
     public async Task UpdateReplacementAsync(Guid replacementId, bool received, DateTimeOffset now, CancellationToken ct)
     {
         var replacement = await dbContext.Set<ReplacementCase>().SingleAsync(row => row.Id == replacementId, ct);
-        replacement.Status = received ? "Received" : "Shipped";
         replacement.UpdatedAt = now;
         replacement.Version++;
         if (!received)
         {
+            replacement.Status = "Shipped";
             replacement.ShippedAt = now;
             return;
         }
-        replacement.ReceivedAt = now;
         var claim = await dbContext.ReceiptDiscrepancyRecords.SingleAsync(row => row.Id == replacement.ReceiptDiscrepancyId, ct);
+        var target = claim.ZeroCollectionWaived ? claim.ApprovedQuantity ?? 0
+            : claim.HandledQuantity ?? claim.ApprovedQuantity ?? 0;
+        var shipments = await dbContext.ShipmentRecords.Where(row => row.ReplacementCaseId == replacementId).ToArrayAsync(ct);
+        if (shipments.Sum(row => row.ReceivedQuantity) < target)
+        {
+            replacement.Status = "Approved";
+            return;
+        }
+        replacement.Status = "Received";
+        replacement.ReceivedAt = now;
         claim.Status = "Resolved";
         claim.ResolvedAt = now;
         claim.Version++;

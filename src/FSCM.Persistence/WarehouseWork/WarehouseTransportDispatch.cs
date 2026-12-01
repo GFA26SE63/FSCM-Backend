@@ -76,18 +76,4 @@ public sealed partial class WarehouseWorkService
             FromStatus = "", ToStatus = "Approved", Note = "PXK đã ghi sổ; chờ gán xe và tài xế.", OccurredAt = now });
     }
 
-    private async Task CompleteTransferDispatchAsync(Guid issueId, Guid actor, CancellationToken ct)
-    {
-        var transfer = await db.Set<WarehouseTransfer>().SingleOrDefaultAsync(x => x.SourceIssueDocumentId == issueId, ct)
-            ?? throw PickingOperationException.Conflict("Không tìm thấy điều phối luân chuyển.");
-        if (transfer.Status != "InTransit")
-            throw PickingOperationException.Conflict("Điều phối chưa ở trạng thái đang vận tải.");
-        var now = clock.GetUtcNow();
-        transfer.Status = "Received"; transfer.ReceivedAt = now; transfer.Version++; transfer.UpdatedAt = now;
-        foreach (var item in await db.Set<WarehouseTransferItem>().Where(x => x.WarehouseTransferId == transfer.Id).ToArrayAsync(ct))
-        { item.ReceivedQuantity = item.DispatchedQuantity; item.Status = "Received"; item.UpdatedAt = now; }
-        db.Set<WarehouseTransferEvent>().Add(new() { Id = Guid.NewGuid(), WarehouseTransferId = transfer.Id,
-            PerformedByUserId = actor, OperationKey = $"wd-receive:{issueId:N}", Action = "Received",
-            FromStatus = "InTransit", ToStatus = "Received", Note = "PNK đã ghi sổ và cập nhật tồn kho đích.", OccurredAt = now });
-    }
 }

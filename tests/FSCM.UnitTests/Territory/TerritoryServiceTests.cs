@@ -129,6 +129,28 @@ public sealed class TerritoryServiceTests
         Assert.Equal("Minimart", result.RetailerType);
     }
 
+    [Fact]
+    public async Task Manager_can_read_groups_in_assigned_region_without_changing_mutation_scope()
+    {
+        var fixture = new Fixture();
+        var hcm = fixture.AddRegion("HCM");
+        var dn = fixture.AddRegion("DN");
+        var managed = fixture.AddGroup(hcm.Id, "HCM-A");
+        var outside = fixture.AddGroup(dn.Id, "DN-A");
+        var manager = fixture.AddUser(SystemRoles.SalesManager);
+        var retailer = fixture.AddRetailer(hcm.Id);
+        fixture.Store.ManagedRegions.Add((manager.Id, hcm.Id));
+        fixture.AddRetailerAssignment(retailer.Id, managed.Id, Now.AddDays(-1));
+
+        var assignment = Assert.Single(await fixture.Service.ListRetailerAssignmentsAsync(
+            null, managed.Id, false, manager.Id, false, default));
+        Assert.Equal(retailer.Id, assignment.RetailerId);
+        await Assert.ThrowsAsync<TerritoryOperationException>(() => fixture.Service.ListRetailerAssignmentsAsync(
+            null, outside.Id, false, manager.Id, false, default));
+        await Assert.ThrowsAsync<TerritoryOperationException>(() => fixture.Service.AssignRetailerAsync(
+            retailer.Id, managed.Id, manager.Id, false, default));
+    }
+
     private sealed class Fixture
     {
         public Fixture()
@@ -217,6 +239,7 @@ public sealed class TerritoryServiceTests
         public List<SalesGroupMember> Memberships { get; } = [];
         public List<Retailer> Retailers { get; } = [];
         public List<RetailerSalesAssignment> RetailerAssignments { get; } = [];
+        public HashSet<(Guid UserId, Guid RegionId)> ManagedRegions { get; } = [];
 
         public Task<IReadOnlyCollection<Region>> ListRegionsAsync(bool includeInactive, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyCollection<Region>>(Regions.Where(item => includeInactive || item.IsActive).ToArray());
@@ -242,6 +265,9 @@ public sealed class TerritoryServiceTests
             Task.FromResult<IReadOnlyCollection<SalesGroupMembershipView>>(Memberships.Where(item => (!groupId.HasValue || item.SalesGroupId == groupId.Value) && (!userId.HasValue || item.UserAccountId == userId.Value) && (includeInactive || item.IsActive) && Users.Single(value => value.Id == item.UserAccountId).Role == SystemRoles.Sales).Select(item => new SalesGroupMembershipView(item, Groups.Single(value => value.Id == item.SalesGroupId).Code, Users.Single(value => value.Id == item.UserAccountId))).ToArray());
         public Task<IReadOnlyCollection<SalesGroupMember>> ListActiveMembershipsAsync(Guid userId, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyCollection<SalesGroupMember>>(Memberships.Where(item => item.UserAccountId == userId && item.IsActive).ToArray());
         public Task<bool> IsActiveMemberAsync(Guid userId, Guid groupId, CancellationToken cancellationToken) => Task.FromResult(Memberships.Any(item => item.UserAccountId == userId && item.SalesGroupId == groupId && item.IsActive));
+        public async Task<bool> CanReadSalesGroupAsync(Guid userId, Guid groupId, CancellationToken cancellationToken) =>
+            await IsActiveMemberAsync(userId, groupId, cancellationToken) ||
+            Groups.Any(group => group.Id == groupId && group.IsActive && ManagedRegions.Contains((userId, group.RegionId)));
         public void AddMembership(SalesGroupMember item) => Memberships.Add(item);
         public Task<Retailer?> FindRetailerAsync(Guid id, CancellationToken cancellationToken) => Task.FromResult(Retailers.SingleOrDefault(item => item.Id == id));
         public Task<IReadOnlyCollection<RetailerTerritoryAssignmentView>> ListRetailerAssignmentsAsync(Guid? retailerId, Guid? groupId, bool includeInactive, CancellationToken cancellationToken) =>
