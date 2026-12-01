@@ -191,6 +191,17 @@ public sealed partial class ShipmentService
                 if (!onVehicle.SetEquals(labels.Where(item => item.Label.Status == QrLabelStatuses.InTransit).Select(item => item.Label.Id)) ||
                     !priorDelivered.SetEquals(labels.Where(item => item.Label.Status == QrLabelStatuses.Delivered).Select(item => item.Label.Id)))
                     throw ShipmentOperationException.Conflict("The cartons are no longer on the original vehicle.");
+                if (deliveryGuard is not null)
+                {
+                    var quantities = last.Cartons.Where(item => item.Disposition == OnVehicle)
+                        .ToLookup(item => (item.OrderLineId, item.BatchId));
+                    var remaining = view.Lines.GroupBy(line => (line.OrderLineId, line.BatchId))
+                        .Where(group => quantities.Contains(group.Key))
+                        .Select(group => group.First() with { Quantity = quantities[group.Key].Sum(item => item.Quantity) }).ToArray();
+                    if (remaining.Sum(line => line.Quantity) != last.Summary.OnVehicleQuantity)
+                        throw ShipmentOperationException.Conflict("Tem còn trên xe không khớp lô của phần giao lại.");
+                    await deliveryGuard.ValidateDispatchAsync(view with { Lines = remaining }, now, token, useOriginalDeadline: false);
+                }
                 shipment.Status = ShipmentStatuses.Delivering;
                 shipment.DispatchedAt = now;
                 shipment.ExceptionReason = null;

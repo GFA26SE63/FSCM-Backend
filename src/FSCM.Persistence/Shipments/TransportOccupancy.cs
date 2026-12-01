@@ -15,8 +15,11 @@ internal static class TransportOccupancy
              item.DriverId.HasValue && item.VehicleId.HasValue) ||
             (item.Status == ShipmentStatuses.Exception && !item.ReceivedAt.HasValue &&
              (item.DispatchedAt.HasValue || item.DeliveryOutcomeJson != null) &&
-             !db.Set<WarehouseReturnReceipt>().Any(row => (row.SourceKind == "Delivery" || row.SourceKind == "DeliveryLoss") &&
-                row.SourceId == item.Id && row.Status == "Posted")));
+             !(db.Set<WarehouseReturnReceipt>().Any(row => (row.SourceKind == "Delivery" || row.SourceKind == "DeliveryLoss") &&
+                row.SourceId == item.Id && row.Status == "Posted") &&
+               db.Set<WarehouseReturnReceipt>().Where(row => (row.SourceKind == "Delivery" || row.SourceKind == "DeliveryLoss") &&
+                row.SourceId == item.Id && row.Status == "Posted").Sum(row => row.ExpectedQuantity) >=
+                item.TotalQuantity - item.ReceivedQuantity)));
 
     internal static Task LockAsync(AppDbContext db, CancellationToken cancellationToken) =>
         db.Database.IsNpgsql()

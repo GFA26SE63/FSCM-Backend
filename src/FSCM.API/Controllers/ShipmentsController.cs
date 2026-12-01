@@ -2,6 +2,7 @@ using System.Security.Claims;
 using FSCM.API.Contracts.Shipments;
 using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Authorization;
+using FSCM.Persistence.WarehouseWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -117,6 +118,11 @@ public sealed class ShipmentsController(ShipmentService service) : ControllerBas
                     request.ExpectedVersion,
                     request.Note),
                 operationKey ?? string.Empty, GetActorUserId(), GetActorRole(), cancellationToken);
+
+    [HttpPost("{id:guid}/receipt/correct")]
+    public Task<ShipmentResult> CorrectReceipt(Guid id, CorrectShipmentReceiptRequest request, [FromServices] WarehouseWorkService work,
+        [FromServices] IShipmentStore store, CancellationToken ct) =>
+        work.CorrectShipmentReceiptAsync(id, request, GetActorUserId(), GetActorRole(), store, ct);
 
     private Guid GetActorUserId() =>
         Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)

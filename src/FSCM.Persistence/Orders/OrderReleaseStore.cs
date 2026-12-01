@@ -24,7 +24,7 @@ public sealed class OrderReleaseStore(AppDbContext context) : IOrderReleaseStore
                 on line.Id equals allocation.SalesOrderLineId
             join reservation in context.ReservationRecords
                 on allocation.Id equals reservation.AllocationId
-            join batch in context.BatchRecords on allocation.BatchId equals batch.Id
+            join batch in context.BatchRecords on reservation.BatchId equals batch.Id
             join balance in context.InventoryBalanceRecords on batch.Id equals balance.BatchId
             where reservation.Status == ReservationStatuses.Active
             select new OrderHeldAllocation(allocation, reservation, balance, batch);

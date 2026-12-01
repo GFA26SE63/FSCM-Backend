@@ -48,4 +48,8 @@ public sealed class WarehouseDocumentCarton
     public Guid? LabelId { get; set; }
     public Guid? ScannedByUserId { get; set; }
     public DateTimeOffset? ScannedAt { get; set; }
+    public string? ReceiptDisposition { get; set; }
+    public string? ReceiptReason { get; set; }
+    public string? QuarantineLocation { get; set; }
+    public DateTimeOffset? ResolvedAt { get; set; }
 }

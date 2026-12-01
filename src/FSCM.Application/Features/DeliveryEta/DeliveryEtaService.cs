@@ -78,9 +78,13 @@ public sealed class DeliveryEtaService(
         var allocationRunAt = referenceAt;
         const int approvalMinutes = 0;
         var planApprovedAt = referenceAt;
-        var pickingDoneAt = planApprovedAt.AddMinutes(schedule.PreparationMinutes);
-        var readyToLoadAt = pickingDoneAt.AddMinutes(transit.HandlingMinutes);
-        var departureAt = NextDispatchSlot(readyToLoadAt, schedule.DispatchSlotsLocalTime, zone);
+        var preparationMinutes = request.DepartingNow ? 0 : schedule.PreparationMinutes;
+        var handlingMinutes = request.DepartingNow ? 0 : transit.HandlingMinutes;
+        var pickingDoneAt = planApprovedAt.AddMinutes(preparationMinutes);
+        var readyToLoadAt = pickingDoneAt.AddMinutes(handlingMinutes);
+        var departureAt = request.DepartingNow
+            ? referenceAt
+            : NextDispatchSlot(readyToLoadAt, schedule.DispatchSlotsLocalTime, zone);
         var estimatedArrivalAt = departureAt
             .AddMinutes(transit.TransitMinutes)
             .AddMinutes(schedule.BufferMinutes);
@@ -95,8 +99,8 @@ public sealed class DeliveryEtaService(
             estimatedArrivalAt,
             0,
             approvalMinutes,
-            schedule.PreparationMinutes,
-            transit.HandlingMinutes,
+            preparationMinutes,
+            handlingMinutes,
             (int)(departureAt - readyToLoadAt).TotalMinutes,
             transit.TransitMinutes,
             schedule.BufferMinutes);

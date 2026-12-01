@@ -95,6 +95,7 @@ public sealed class WarehouseTransferEventConfiguration : IEntityTypeConfigurati
         builder.Property(entity => entity.FromStatus).HasMaxLength(30).IsRequired();
         builder.Property(entity => entity.ToStatus).HasMaxLength(30).IsRequired();
         builder.Property(entity => entity.Note).HasMaxLength(500).IsRequired(false);
+        builder.Property(entity => entity.ReceiptRequestHash).HasMaxLength(64);
         builder.Property(entity => entity.OccurredAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.HasIndex(entity => entity.OperationKey).IsUnique();
         builder.HasIndex(entity => new { entity.WarehouseTransferId, entity.OccurredAt });

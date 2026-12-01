@@ -15,15 +15,34 @@ public sealed class WarehouseDocumentPrintService(WarehouseWorkService service, 
         static string E(string? s) => WebUtility.HtmlEncode(s ?? "—");
         static string At(DateTimeOffset? t) => t?.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm:ss") ?? "—";
         var d = work.Document;
+        var transfer = d.Reason == "Transfer" && d.Kind == "Receipt";
         var html = new System.Text.StringBuilder("<!doctype html><html lang='vi'><meta charset='utf-8'><title>Phiếu nhập kho</title><style>body{font:14px Arial;padding:24px;color:#111}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #aaa;padding:8px;text-align:left;overflow-wrap:anywhere}td{max-width:260px}@media print{button{display:none}}</style><button onclick='window.print()'>In / Lưu PDF</button><h1>PHIẾU NHẬP KHO</h1>");
         html.Append($"<p>Số phiếu: <b>{E(d.Code)}</b></p><p>Kho nhận: {E(info.Warehouse)} · Người lập: {E(info.Creator)}</p><p>Ngày lập: {At(d.CreatedAt)} · Ngày hoàn tất: {At(d.PostedAt)} (UTC+7)</p><p>Trạng thái: {E(d.Status == "Open" ? "Đang xử lý — chưa hoàn tất" : d.Status == "Posted" ? "Đã ghi sổ" : d.Status)}</p><p>{E(d.Note)}</p>");
         html.Append("<h2>Hàng nhập thực tế</h2><table><tr><th>SKU / sản phẩm</th><th>Batch / nguồn</th><th>NSX / HSD</th><th>Carton đạt</th></tr>");
         foreach (var l in work.Lines)
-            html.Append($"<tr><td>{E(l.Sku)} · {E(l.ProductName)}</td><td>{E(l.BatchCode)} / {E(l.SourceLotCode)}</td><td>{l.ProductionDate:dd/MM/yyyy} / {l.ExpirationDate:dd/MM/yyyy}</td><td>{l.Quantity}</td></tr>");
+        {
+            var accepted = transfer ? work.Cartons.Count(c => c.LineId == l.Id &&
+                (c.ReceiptDisposition == "Accepted" || d.Status == "Posted" && c.ReceiptDisposition is null && c.ScannedAt.HasValue))
+                : l.Quantity;
+            html.Append($"<tr><td>{E(l.Sku)} · {E(l.ProductName)}</td><td>{E(l.BatchCode)} / {E(l.SourceLotCode)}</td><td>{l.ProductionDate:dd/MM/yyyy} / {l.ExpirationDate:dd/MM/yyyy}</td><td>{accepted}</td></tr>");
+        }
         html.Append("</table><h2>Biên bản kiểm đếm</h2><table><tr><th>Pallet / CID</th><th>Kết quả</th><th>Lý do</th><th>Vị trí cách ly</th></tr>");
         foreach (var p in reports)
             foreach (var c in p.Cartons)
                 html.Append($"<tr><td>{E(p.PalletCode)} / {E(c.CartonCode)}</td><td>{E(c.Disposition == "Accepted" ? "Đạt" : c.Disposition == "Damaged" ? "Hỏng — cách ly" : "Thiếu")}</td><td>{E(c.Reason)}</td><td>{E(c.QuarantineLocation)}</td></tr>");
+        if (transfer)
+            foreach (var c in work.Cartons)
+            {
+                var outcome = c.ReceiptDisposition switch
+                {
+                    "Accepted" => "Đạt",
+                    "Damaged" => "Hỏng — cách ly",
+                    "Missing" => "Thiếu",
+                    _ when d.Status == "Posted" && c.ScannedAt.HasValue => "Đạt",
+                    _ => "Chờ ghi nhận"
+                };
+                html.Append($"<tr><td>{E(c.CartonId)}</td><td>{outcome}</td><td>{E(c.ReceiptReason)}</td><td>{E(c.QuarantineLocation)}</td></tr>");
+            }
         html.Append("</table><h2>Lịch sử quét đối chiếu</h2><table><tr><th>Pallet</th><th>Người quét</th><th>Thời gian máy chủ (UTC+7)</th></tr>");
         foreach (var s in scans)
             html.Append($"<tr><td>{E(s.PalletCode)}</td><td>{E(s.ScannedByName)} ({s.ScannedByUserId})</td><td>{At(s.ScannedAt)}</td></tr>");

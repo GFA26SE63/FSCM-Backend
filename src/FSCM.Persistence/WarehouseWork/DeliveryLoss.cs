@@ -24,25 +24,23 @@ public sealed partial class WarehouseWorkService
             ?? throw PickingOperationException.NotFound("Không tìm thấy phiếu giao.");
         await Access(shipment.WarehouseId, actor, role, ct);
         var existing = await ReturnReceipts.SingleOrDefaultAsync(row => row.ShipmentId == shipmentId &&
-            (row.SourceKind == DeliveryLoss || row.SourceKind == DeliveryReturn), ct);
-        if (existing?.SourceKind == DeliveryLoss) return ReturnResult(existing);
-        if (existing != null || shipment.Status != ShipmentStatuses.Exception || shipment.Version != request.ExpectedVersion ||
+            row.SourceKind == DeliveryLoss, ct);
+        if (existing is not null) return ReturnResult(existing);
+        if (shipment.Status != ShipmentStatuses.Exception || shipment.Version != request.ExpectedVersion ||
             shipment.DeliveryOutcomeJson is null)
-            throw PickingOperationException.Conflict("Phiếu giao đã thay đổi hoặc đã có phiếu hàng về.");
+            throw PickingOperationException.Conflict("Phiếu giao đã thay đổi.");
         var reason = request.Reason?.Trim();
         var evidence = request.Evidence?.Trim();
         if (string.IsNullOrWhiteSpace(reason) || reason.Length > 350 || string.IsNullOrWhiteSpace(evidence) || evidence.Length > 500)
             throw PickingOperationException.Validation("Cần lý do và bằng chứng thất lạc.");
         using var log = JsonDocument.Parse(shipment.DeliveryOutcomeJson);
-        var outstanding = log.RootElement.GetProperty("Attempts").EnumerateArray().Last().GetProperty("Cartons").EnumerateArray()
-            .Where(row => row.GetProperty("Disposition").GetString() != "Accepted").ToArray();
-        if (outstanding.Length == 0 || outstanding.Any(row => row.GetProperty("Disposition").GetString() != "Missing"))
-            throw PickingOperationException.Conflict("Biên bản áp dụng khi toàn bộ hàng chưa bàn giao đã ghi nhận thất lạc.");
-        var cartons = outstanding.Select(row => new WarehouseReturnCarton(row.GetProperty("LabelId").GetGuid(),
+        var cartons = log.RootElement.GetProperty("Attempts").EnumerateArray().Last().GetProperty("Cartons").EnumerateArray()
+            .Where(row => row.GetProperty("Disposition").GetString() == "Missing")
+            .Select(row => new WarehouseReturnCarton(row.GetProperty("LabelId").GetGuid(),
             row.GetProperty("BatchId").GetGuid(), row.GetProperty("QrCode").GetString()!, row.GetProperty("Quantity").GetDecimal(),
             MissingReturn, reason)).ToArray();
-        if (cartons.Sum(row => row.Quantity) != shipment.TotalQuantity - shipment.ReceivedQuantity)
-            throw PickingOperationException.Conflict("Số hàng thất lạc chưa khớp phần giao còn lại.");
+        if (cartons.Length == 0)
+            throw PickingOperationException.Conflict("Phiếu giao chưa có tem đã ghi nhận thất lạc.");
         var now = clock.GetUtcNow();
         var record = new WarehouseReturnReceipt
         {
@@ -74,6 +72,10 @@ public sealed partial class WarehouseWorkService
             throw PickingOperationException.Conflict("Cần xác nhận xe đã hết hàng phải bàn giao và phiên bản biên bản hiện tại.");
         var shipment = await db.ShipmentRecords.SingleAsync(row => row.Id == record.ShipmentId, ct);
         var ids = ReadReturnCartons(record).Select(row => row.LabelId).ToArray();
+        var returned = await ReturnReceipts.Where(row => row.ShipmentId == shipment.Id &&
+            row.SourceKind == DeliveryReturn && row.Status == "Posted").SumAsync(row => row.ExpectedQuantity, ct);
+        if (record.ExpectedQuantity + returned != shipment.TotalQuantity - shipment.ReceivedQuantity)
+            throw PickingOperationException.Conflict("Kho cần ghi sổ hàng còn trên xe trước khi xác nhận xe đã trống.");
         if (shipment.Status != ShipmentStatuses.Exception ||
             await db.BatchQrLabelRecords.CountAsync(row => ids.Contains(row.Id) && row.Status == QrLabelStatuses.Missing, ct) != ids.Length)
             throw PickingOperationException.Conflict("Tem thất lạc hoặc trạng thái chuyến đã thay đổi.");
