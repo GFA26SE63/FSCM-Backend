@@ -5843,6 +5843,7 @@ namespace FSCM.Persistence.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<int>("FailedLoginCount")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer");
 
                     b.Property<DateTimeOffset?>("LockoutEndAt")
@@ -5856,6 +5857,7 @@ namespace FSCM.Persistence.Migrations
 
                     b.Property<string>("PasswordHash")
                         .IsRequired()
+                        .IsConcurrencyToken()
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 

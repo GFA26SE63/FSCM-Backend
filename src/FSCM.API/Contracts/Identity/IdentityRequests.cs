@@ -31,6 +31,8 @@ public sealed record ConfirmPasswordResetRequest(string Token, string Password);
 public sealed record RequestRetailerOtpRequest(string? Phone, string? Channel = null, string? Identifier = null) { public string ResolvedIdentifier => Identifier ?? Phone ?? string.Empty; }
 public sealed record VerifyRetailerOtpRequest(string? Phone, string Code, string? Identifier = null) { public string ResolvedIdentifier => Identifier ?? Phone ?? string.Empty; }
 public sealed record SetRetailerPasswordRequest(string SetupToken, string Password);
+public sealed record VerifyCurrentPasswordRequest(string CurrentPassword);
+public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword, string ConfirmPassword);
 
 public sealed record CreateUserRequest(
     string Email,

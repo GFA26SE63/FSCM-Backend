@@ -84,7 +84,7 @@ public sealed class ResourceScopeAuthorizationTests
             if (inScope) allowed.Add((typeof(T), Id(entity)));
         }
 
-        public IQueryable<T> Query<T>(EntityQueryAccess access) where T : class
+        public IQueryable<T> Query<T>(EntityQueryAccess access, bool orderByPrimaryKey = true) where T : class
         {
             if (access.Role != SystemRoles.Admin) ScopedReads.Add(typeof(T));
             var items = rows.GetValueOrDefault(typeof(T), []).Cast<T>();
