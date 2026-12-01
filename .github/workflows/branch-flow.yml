@@ -1,0 +1,47 @@
+name: Branch flow
+
+on:
+  pull_request:
+    branches: [develop, staging, main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  branch-flow:
+    name: branch-flow
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate promotion or hotfix route
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const base = pr.base.ref;
+            const head = pr.head.ref;
+            if (pr.head.repo?.full_name !== pr.base.repo.full_name) {
+              core.setFailed('Use a work branch in this repository.');
+              return;
+            }
+            const hotfix = head.startsWith('hotfix/') && head.length > 'hotfix/'.length;
+            const allowed =
+              (base === 'develop' && head !== 'staging' && head !== 'develop') ||
+              (base === 'staging' && head === 'develop') ||
+              (base === 'main' && (head === 'staging' || hotfix));
+            if (!allowed) {
+              core.setFailed(`Invalid route: ${head} -> ${base}. Use work -> develop -> staging -> main; hotfix/* -> main; main -> develop for back-merges.`);
+              return;
+            }
+            if (base === 'main' && hotfix) {
+              const {data} = await github.rest.repos.compareCommitsWithBasehead({
+                ...context.repo,
+                basehead: `${pr.base.sha}...${pr.head.sha}`
+              });
+              if (!['ahead', 'identical'].includes(data.status)) {
+                core.setFailed('The hotfix must include the current main tip. Create it from main or merge main into it, then rerun CI.');
+                return;
+              }
+            }
+            core.info(`Allowed route: ${head} -> ${base}`);

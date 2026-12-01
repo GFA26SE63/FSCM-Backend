@@ -27,7 +27,8 @@ public sealed partial class WarehouseWorkService
             line.Id = Guid.NewGuid(); line.DocumentId = issue.Id; Lines.Add(line);
             foreach (var c in cartons.Where(c => c.LineId == original.Id))
                 Cartons.Add(new() { Id = Guid.NewGuid(), DocumentId = issue.Id, LineId = line.Id,
-                    CartonId = c.CartonId, LabelId = c.LabelId, ScannedAt = c.ScannedAt, ScannedByUserId = c.ScannedByUserId });
+                    CartonId = c.CartonId, LabelId = c.LabelId, ScannedAt = c.ScannedAt, ScannedByUserId = c.ScannedByUserId,
+                    SourcePalletId = c.SourcePalletId, ScanMethod = c.ScanMethod });
         }
         await db.SaveChangesAsync(ct);
         return issue;
@@ -82,7 +83,7 @@ public sealed partial class WarehouseWorkService
             quarantineId = Guid.NewGuid();
             await HoldPickedCartonAsync(quarantineId.Value, label, actor, quarantineLocation!.Trim(), ct);
         }
-        ReleasePickedCarton(d, label, actor, reason.Trim(), quarantineId);
+        ReleasePickedCarton(d, label, actor, reason.Trim(), quarantineId, carton.SourcePalletId);
         Cartons.Remove(carton);
         d.Status = "Open"; d.Version++;
         await db.SaveChangesAsync(ct);
@@ -92,12 +93,13 @@ public sealed partial class WarehouseWorkService
     }, ct);
 
     private void ReleasePickedCarton(WarehouseDocument document, BatchQrLabel label, Guid actor, string reason,
-        Guid? quarantineId = null)
+        Guid? quarantineId = null, Guid? sourcePalletId = null)
     {
         if (label.Status != "Picked" || label.CurrentWarehouseId != document.WarehouseId)
             throw PickingOperationException.Conflict("Carton không còn ở trạng thái đã soạn tại kho.");
 
         label.Status = quarantineId.HasValue ? QrLabelStatuses.Quarantined : QrLabelStatuses.Available;
+        label.CurrentPalletId = quarantineId.HasValue ? null : sourcePalletId;
         label.Version++;
         label.UpdatedAt = clock.GetUtcNow();
         db.QrLabelEventRecords.Add(new() { Id = quarantineId ?? Guid.NewGuid(), BatchQrLabelId = label.Id,

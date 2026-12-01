@@ -33,7 +33,7 @@ public sealed class PaymentServiceTests
     [InlineData(false, 0, 0)]
     [InlineData(true, 0, 14)]
     [InlineData(false, 1, 14)]
-    public async Task Credit_switch_rejects_ineligible_or_exposed_payments(
+    public async Task Credit_switch_rejects_ineligible_or_unverifiable_payments(
         bool linkedCheckout, int confirmedAmount, int creditDays)
     {
         var fixture = new Fixture(OrderPaymentMethods.Prepaid);
@@ -45,6 +45,53 @@ public sealed class PaymentServiceTests
             fixture.Service.SwitchToCreditAsync(fixture.Order.Id, 0,
                 fixture.RetailerUserId, SystemRoles.Retailer, default));
         Assert.Equal(OrderPaymentMethods.Prepaid, fixture.Payment.Method);
+    }
+
+    [Theory]
+    [InlineData("PENDING", "CANCELLED", 1)]
+    [InlineData("EXPIRED", "EXPIRED", 0)]
+    public async Task Credit_switch_closes_only_an_unpaid_checkout(
+        string payOsStatus, string expectedStatus, int cancellations)
+    {
+        var fixture = new Fixture(OrderPaymentMethods.Prepaid);
+        fixture.Order.Status = OrderStatuses.PaymentPending;
+        fixture.Retailer.CreditTermDays = 14;
+        fixture.Payment!.PayOsOrderCode = 123;
+        fixture.Payment.PayOsPaymentLinkId = "test-link";
+        fixture.Gateway.LinkStatus = payOsStatus;
+
+        var result = await fixture.Service.SwitchToCreditAsync(
+            fixture.Order.Id, 0, fixture.RetailerUserId, SystemRoles.Retailer, default);
+
+        Assert.Equal(OrderPaymentMethods.Credit, result.OrderPaymentMethod);
+        Assert.Equal(expectedStatus, result.PayOsLinkStatus);
+        Assert.Equal("test-link", result.PayOsPaymentLinkId);
+        Assert.Equal(cancellations, fixture.Gateway.CancelCount);
+    }
+
+    [Theory]
+    [InlineData("PAID", 0, false)]
+    [InlineData("PENDING", 1, false)]
+    [InlineData("PENDING", 0, true)]
+    public async Task Credit_switch_refuses_collected_money_including_a_payment_during_cancellation(
+        string payOsStatus, long amountPaid, bool paysDuringCancellation)
+    {
+        var fixture = new Fixture(OrderPaymentMethods.Prepaid);
+        fixture.Order.Status = OrderStatuses.PaymentPending;
+        fixture.Retailer.CreditTermDays = 14;
+        fixture.Payment!.PayOsOrderCode = 123;
+        fixture.Payment.PayOsPaymentLinkId = "test-link";
+        fixture.Gateway.LinkStatus = payOsStatus;
+        fixture.Gateway.AmountPaid = amountPaid;
+        fixture.Gateway.PayDuringCancellation = paysDuringCancellation;
+
+        await Assert.ThrowsAsync<PaymentOperationException>(() =>
+            fixture.Service.SwitchToCreditAsync(
+                fixture.Order.Id, 0, fixture.RetailerUserId, SystemRoles.Retailer, default));
+
+        Assert.Equal(OrderPaymentMethods.Prepaid, fixture.Payment.Method);
+        Assert.Equal(paysDuringCancellation ? 1 : 0, fixture.Gateway.CancelCount);
+        Assert.Empty(fixture.Store.Audits);
     }
 
     [Fact]
@@ -702,7 +749,10 @@ public sealed class PaymentServiceTests
     {
         public string LinkStatus { get; set; } = "PENDING";
         public IReadOnlyCollection<PayOsLinkTransaction>? Transactions { get; set; }
+        public long AmountPaid { get; set; }
+        public bool PayDuringCancellation { get; set; }
         public int CreateCount { get; private set; }
+        public int CancelCount { get; private set; }
         public Task<PayOsLinkData> CreatePaymentLinkAsync(
             PayOsCreateLinkData data,
             CancellationToken cancellationToken)
@@ -721,11 +771,17 @@ public sealed class PaymentServiceTests
         public Task<PayOsPaymentLinkStatus> GetPaymentLinkStatusAsync(
             long orderCode,
             CancellationToken cancellationToken) => Task.FromResult(
-                new PayOsPaymentLinkStatus(orderCode, "test-link", LinkStatus, null, Transactions));
+                new PayOsPaymentLinkStatus(orderCode, "test-link", LinkStatus, null, Transactions, AmountPaid));
 
         public Task<PayOsPaymentLinkStatus> CancelPaymentLinkAsync(
-            long orderCode, string reason, CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
+            long orderCode, string reason, CancellationToken cancellationToken)
+        {
+            CancelCount++;
+            LinkStatus = PayDuringCancellation ? "PAID" : "CANCELLED";
+            if (PayDuringCancellation)
+                throw PaymentOperationException.Gateway("Payment was made before cancellation.");
+            return GetPaymentLinkStatusAsync(orderCode, cancellationToken);
+        }
 
         public PayOsWebhookEnvelope CreateWebhook(PayOsCheckoutResult checkout, string reference = "FT-PAYOS-001") => new(
             "00", "success", true,

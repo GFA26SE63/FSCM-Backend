@@ -11,6 +11,10 @@ public sealed record CreateAssistedOrderRequest(
 
 public sealed record CreateAssistedOrderLineRequest(Guid ProductId, int Quantity);
 
+public sealed record ReviseShortageRequest(Guid ClientOrderKey, Guid RetailerId,
+    string? PaymentMethod, DateOnly? RequestedDeliveryDate, string? DeliveryAddress, string? Note,
+    IReadOnlyCollection<CreateAssistedOrderLineRequest> Lines, int ExpectedVersion);
+
 public sealed record SubmitOfflineOrderRequest(
     Guid ClientOrderKey,
     Guid RetailerId,

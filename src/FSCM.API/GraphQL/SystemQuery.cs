@@ -292,6 +292,15 @@ public sealed partial class SystemQuery
         service.ListAsync(CurrentUser.Id(accessor), CurrentUser.Role(accessor), status, cancellationToken);
 
     [Authorize]
+    [Authorize(Policy = "operation:Payments.GetByOrder")]
+    public Task<PaymentResult> OrderPayment(
+        Guid orderId,
+        [Service] PaymentService service,
+        [Service] IHttpContextAccessor accessor,
+        CancellationToken ct) =>
+        service.GetByOrderAsync(orderId, CurrentUser.Id(accessor), CurrentUser.Role(accessor), ct);
+
+    [Authorize]
     [Authorize(Policy = "operation:Reports.SalesKpis")]
     public Task<SalesKpiResult> SalesKpis(
         SalesKpiQuery query,
