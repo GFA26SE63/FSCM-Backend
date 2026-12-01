@@ -36,6 +36,15 @@ for attempt in {1..90}; do
       jq -r '.records[] | select(.type == "Stage" or .type == "Job" or .result == "failed") |
         [.name, .state, (.result // "pending"), (.log.id // "")] | @tsv' "$response_file"
       jq -r '.records[] | .issues[]? | select(.type == "error") | .message' "$response_file"
+      jq -r '.records[] | select(.type == "Task" and .state == "inProgress") |
+        [.name, (.startTime // ""), (.log.id // "")] | @tsv' "$response_file"
+      active_log="$(jq -r '[.records[] | select(.type == "Task" and .state == "inProgress" and .log.id != null) | .log.id] | first // empty' "$response_file")"
+      if [[ "$active_log" =~ ^[0-9]+$ ]]; then
+        curl --silent --show-error --user ":$AZURE_DEVOPS_PAT" -H 'Accept: text/plain' \
+          "$base/builds/$build_id/logs/$active_log?api-version=7.1" |
+          grep -Ei 'passed|failed|timeout|error|Starting test execution|Collecting|Total tests|Waiting for' |
+          tail -n 12 || true
+      fi
       exit 0
     fi
     if [[ "$status" == completed ]]; then
