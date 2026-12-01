@@ -6,6 +6,7 @@ using FSCM.Application.Features.Payments;
 using FSCM.Application.Features.Refunds;
 using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Authorization;
+using FSCM.Domain.Entities;
 using FSCM.Persistence.WarehouseWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -136,13 +137,32 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
             ? await service.ReceiveInspectedPalletAsync(id, request, Actor, Role, ct)
             : await service.ReceiveFactorySupplementAsync(id, request, Actor, Role, ct), ct);
     public sealed record ScanRequest(string CartonId, int ExpectedVersion);
-    public sealed record PostRequest(int ExpectedVersion);
+    public sealed record PostRequest(int ExpectedVersion, ReceiptCartonInspection[]? CartonExceptions = null);
     public sealed record RemoveCartonRequest(string CartonCode, string? ReplacementCode, string Reason, int ExpectedVersion);
     [HttpPost("{id:guid}/remove-carton")]
     [Authorize]
     public async Task<WarehouseWorkResult> RemoveCarton(Guid id, RemoveCartonRequest request, CancellationToken ct) =>
         await Get(await service.RemoveCartonAsync(id, request.CartonCode, request.ReplacementCode,
             request.Reason, request.ExpectedVersion, Actor, Role, ct), ct);
+    [HttpPost("{id:guid}/picking-shortages")]
+    public async Task<WarehouseWorkResult> ReportPickingShortage(Guid id, ReportPickingShortageRequest request, CancellationToken ct) =>
+        await Get(await service.ReportPickingShortageAsync(id, request, Actor, Role, ct), ct);
+    [HttpGet("picking-shortages")]
+    public Task<PickingShortageQueueRow[]> ListPickingShortages(CancellationToken ct) =>
+        service.ListOpenPickingShortagesAsync(Role, ct);
+    [HttpPost("{id:guid}/picking-shortages/{shortageId:guid}/lot-offer")]
+    public Task<PickingLotOffer> ProposePickingLot(Guid id, Guid shortageId, ProposePickingLotRequest request, CancellationToken ct) =>
+        service.ProposePickingLotAsync(id, shortageId, request, Actor, Role, ct);
+    [HttpGet("picking-lot-offers/{orderId:guid}")]
+    public Task<PickingLotOffer[]> ListPickingLotOffers(Guid orderId, CancellationToken ct) =>
+        service.ListPickingLotOffersAsync(orderId, Actor, Role, ct);
+    [HttpPost("picking-lot-offers/{orderId:guid}/{offerId:guid}")]
+    public Task<bool> DecidePickingLot(Guid orderId, Guid offerId, DecidePickingLotRequest request, CancellationToken ct) =>
+        service.DecidePickingLotAsync(orderId, offerId, request, Actor, Role, ct);
+    [HttpPost("{id:guid}/picking-shortages/{shortageId:guid}/acknowledge")]
+    public async Task<WarehouseWorkResult> AcknowledgePickingShortage(Guid id, Guid shortageId,
+        AcknowledgePickingShortageRequest request, CancellationToken ct) =>
+        await Get(await service.AcknowledgePickingShortageAsync(id, shortageId, request, Actor, Role, ct), ct);
     [HttpPost("{id:guid}/prepare-cartons")]
     [Authorize]
     public async Task<WarehouseWorkResult> PrepareCartons(Guid id, CancellationToken ct) =>
@@ -161,7 +181,7 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [HttpPost("{id:guid}/post")]
     [Authorize]
     public async Task<WarehouseWorkResult> Post(Guid id, PostRequest request, CancellationToken ct) =>
-        await Get(await service.PostAsync(id, request.ExpectedVersion, Actor, Role, ct), ct);
+        await Get(await service.PostAsync(id, request.ExpectedVersion, Actor, Role, ct, request.CartonExceptions), ct);
     [HttpGet("{id:guid}/labels")]
     public async Task<ContentResult> Labels(Guid id, CancellationToken ct) =>
         Content(await print.Labels(id, Actor, Role, ct), "text/html; charset=utf-8");

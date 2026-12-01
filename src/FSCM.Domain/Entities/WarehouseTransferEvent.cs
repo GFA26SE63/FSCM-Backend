@@ -10,5 +10,6 @@ public sealed class WarehouseTransferEvent
     public string FromStatus { get; set; } = string.Empty;
     public string ToStatus { get; set; } = string.Empty;
     public string? Note { get; set; }
+    public string? ReceiptRequestHash { get; set; }
     public DateTimeOffset OccurredAt { get; set; }
 }

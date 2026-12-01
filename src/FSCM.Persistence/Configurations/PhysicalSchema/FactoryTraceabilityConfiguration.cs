@@ -43,6 +43,7 @@ public sealed class FactoryReceiptSyncConfiguration : IEntityTypeConfiguration<F
         b.HasKey(x => x.PalletId);
         b.Property(x => x.LastError).HasMaxLength(300);
         b.HasIndex(x => x.SyncedAt);
+        b.HasIndex(x => new { x.SyncedAt, x.NextAttemptAt });
         b.HasOne<FactoryPallet>().WithMany().HasForeignKey(x => x.PalletId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<WarehouseDocument>().WithMany().HasForeignKey(x => x.ReceiptDocumentId).OnDelete(DeleteBehavior.Restrict);
     }

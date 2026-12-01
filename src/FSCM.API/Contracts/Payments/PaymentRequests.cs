@@ -7,6 +7,8 @@ public sealed record CollectPaymentRequest(
 
 public sealed record CreatePayOsCheckoutRequest(int ExpectedVersion);
 
+public sealed record ResolvePayOsReconciliationRequest(string Reference, string Note, string EvidenceReference);
+
 public sealed record AdjustReceivableRequest(
     decimal Amount,
     string Reason,

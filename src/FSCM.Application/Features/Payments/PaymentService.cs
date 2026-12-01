@@ -431,6 +431,12 @@ public sealed class PaymentService(
             ValidatePayOsEligible(current, data.ExpectedVersion);
 
             var now = timeProvider.GetUtcNow();
+            store.AddPrepaidPayOsCheckout(new PrepaidPayOsCheckout
+            {
+                PaymentId = current.Payment.Id,
+                OrderCode = link.OrderCode,
+                PaymentLinkId = link.PaymentLinkId
+            });
             current.Payment.PayOsOrderCode = link.OrderCode;
             current.Payment.PayOsPaymentLinkId = link.PaymentLinkId;
             current.Payment.PayOsCheckoutUrl = link.CheckoutUrl;
@@ -477,6 +483,50 @@ public sealed class PaymentService(
         return await HandleVerifiedPrepaidPayOsWebhookAsync(verified, cancellationToken);
     }
 
+    public Task<IReadOnlyCollection<PayOsReconciliationResult>> ListPayOsReconciliationsAsync(
+        CancellationToken cancellationToken) => store.ListPayOsReconciliationsAsync(cancellationToken);
+
+    public async Task ResolvePayOsReconciliationAsync(
+        string reference, string note, string evidenceReference, Guid actorUserId,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(reference) || reference.Length > 74)
+            throw PaymentOperationException.Validation("Mã giao dịch payOS không hợp lệ.");
+        note = NormalizeNote(note)
+            ?? throw PaymentOperationException.Validation("Nhập kết quả đối soát.");
+        evidenceReference = NormalizeNote(evidenceReference)
+            ?? throw PaymentOperationException.Validation("Nhập mã hoặc liên kết chứng từ.");
+        if (note.Length > 500 || evidenceReference.Length > 500)
+            throw PaymentOperationException.Validation("Kết quả và chứng từ tối đa 500 ký tự mỗi mục.");
+
+        await store.ExecuteInTransactionAsync(async token =>
+        {
+            var transfer = await store.FindPrepaidPayOsTransferAsync(reference, true, token);
+            if (transfer?.ExceptionReason is null)
+                throw PaymentOperationException.NotFound("Không tìm thấy giao dịch cần đối soát.");
+            if (transfer.ResolvedAt is not null)
+            {
+                if (transfer.ResolutionNote == note && transfer.EvidenceReference == evidenceReference)
+                    return;
+                throw PaymentOperationException.Conflict("Giao dịch này đã được đối soát.");
+            }
+
+            var now = timeProvider.GetUtcNow();
+            transfer.ResolvedAt = now;
+            transfer.ResolvedByUserId = actorUserId;
+            transfer.ResolutionNote = note;
+            transfer.EvidenceReference = evidenceReference;
+            store.AddAuditLog(new AuditLog
+            {
+                Id = Guid.NewGuid(), UserAccountId = actorUserId, EntityName = nameof(Payment),
+                EntityId = transfer.PaymentId, Action = "PayOsTransferReconciled",
+                NewValues = JsonSerializer.Serialize(new { transfer.Reference, transfer.EvidenceReference }),
+                Reason = note, CreatedAt = now
+            });
+            await store.SaveChangesAsync(token);
+        }, cancellationToken);
+    }
+
     private async Task<PayOsWebhookResult> HandleVerifiedPrepaidPayOsWebhookAsync(
         PayOsVerifiedWebhook verified,
         CancellationToken cancellationToken)
@@ -484,36 +534,76 @@ public sealed class PaymentService(
         if (!verified.Success || verified.Code != "00" || verified.Data.Code != "00")
             return new(false, "Webhook was verified but does not represent a successful payment.", null);
 
-        var existing = await store.FindByPayOsOrderCodeAsync(
-            verified.Data.OrderCode, false, cancellationToken);
-        if (existing is null)
-            return new(false, "Webhook was verified but does not match an FSCM payment.", null);
-
+        var data = verified.Data;
+        ValidatePayOsTransfer(data);
         PayOsWebhookResult? result = null;
-        await store.ExecuteInTransactionAsync(async transactionCancellationToken =>
+        Guid? paidOrderId = null;
+        async Task ProcessAsync(CancellationToken transactionCancellationToken)
         {
+            paidOrderId = null;
             var current = await store.FindByPayOsOrderCodeAsync(
-                verified.Data.OrderCode, true, transactionCancellationToken)
-                ?? throw PaymentOperationException.NotFound("Payment was not found.");
-            ValidatePayOsWebhook(current.Payment, verified.Data);
-            if (current.Payment.Status == PaymentStatuses.Paid)
+                data.OrderCode, true, transactionCancellationToken)
+                ?? await store.FindByPayOsLinkIdAsync(data.PaymentLinkId, transactionCancellationToken);
+            if (current is null)
             {
-                if (current.Payment.CollectionMethod == PaymentCollectionMethods.BankTransfer &&
-                    current.Payment.PayOsPaymentLinkId is not null &&
-                    current.Payment.PayOsReference == verified.Data.Reference &&
-                    current.Payment.PayOsWebhookHash == HashPayOsWebhook(verified.Data))
-                {
-                    result = new(true, "Payment webhook was already processed.", current.Payment.Id);
-                    return;
-                }
-                throw PaymentOperationException.Conflict("Payment was already collected by another method.");
+                result = new(false, "Webhook was verified but does not match an FSCM payment.", null);
+                return;
             }
 
+            var prior = await store.FindPrepaidPayOsTransferAsync(data.Reference, false, transactionCancellationToken);
+            if (prior is not null)
+            {
+                if (prior.PaymentId != current.Payment.Id || prior.OrderCode != data.OrderCode ||
+                    prior.PaymentLinkId != data.PaymentLinkId || prior.Amount != data.Amount ||
+                    !string.Equals(prior.Currency, data.Currency, StringComparison.OrdinalIgnoreCase))
+                    throw PaymentOperationException.Validation("payOS transaction reference has inconsistent details.");
+                if (prior.ExceptionReason is null) paidOrderId = current.Order.Id;
+                result = new(true, "Payment webhook was already processed.", current.Payment.Id);
+                return;
+            }
+
+            var webhookHash = HashPayOsWebhook(data);
+            var matchesCurrent = current.Payment.PayOsOrderCode == data.OrderCode &&
+                current.Payment.PayOsPaymentLinkId == data.PaymentLinkId;
+            var alreadyApplied = matchesCurrent &&
+                current.Payment.CollectionMethod == PaymentCollectionMethods.BankTransfer &&
+                DataMatchesPreviouslyAppliedTransfer(current.Payment, data, webhookHash);
+            var exceptionReason = alreadyApplied ? null : PayOsExceptionReason(current, data, matchesCurrent);
             var now = timeProvider.GetUtcNow();
-            var paidAt = ParsePayOsTransactionTime(verified.Data.TransactionDateTime, now);
-            var webhookHash = HashPayOsWebhook(verified.Data);
-            if (current.Payment.ConfirmedAmount + verified.Data.Amount > current.Payment.Amount)
-                throw PaymentOperationException.Conflict("payOS payment would exceed the final approved amount.");
+            var paidAt = ParsePayOsTransactionTime(data.TransactionDateTime, now).ToUniversalTime();
+            store.AddPrepaidPayOsTransfer(new PrepaidPayOsTransfer
+            {
+                Reference = data.Reference,
+                PaymentId = current.Payment.Id,
+                OrderCode = data.OrderCode,
+                PaymentLinkId = data.PaymentLinkId,
+                Amount = data.Amount,
+                Currency = data.Currency.ToUpperInvariant(),
+                TransferredAt = paidAt,
+                RecordedAt = now,
+                ExceptionReason = exceptionReason
+            });
+            if (exceptionReason is not null || alreadyApplied)
+            {
+                if (alreadyApplied)
+                {
+                    if (current.Payment.PayOsReference != data.Reference)
+                    {
+                        current.Payment.PayOsReference = data.Reference;
+                        current.Payment.PayOsWebhookHash = webhookHash;
+                        current.Payment.Version++;
+                        current.Payment.UpdatedAt = now;
+                    }
+                    if (current.Payment.Status == PaymentStatuses.Paid)
+                        paidOrderId = current.Order.Id;
+                }
+                await store.SaveChangesAsync(transactionCancellationToken);
+                result = new(true, exceptionReason is not null
+                    ? "Payment transfer was recorded for Finance reconciliation."
+                    : "Payment webhook was already processed.", current.Payment.Id);
+                return;
+            }
+
             var oldValues = new
             {
                 current.Payment.Status,
@@ -522,13 +612,13 @@ public sealed class PaymentService(
                 current.Payment.Version
             };
             current.Payment.Status = PaymentStatuses.Paid;
-            current.Payment.ConfirmedAmount += verified.Data.Amount;
+            current.Payment.ConfirmedAmount += data.Amount;
             current.Payment.PaidDate = DateOnly.FromDateTime(paidAt.ToOffset(VietnamOffset).DateTime);
             current.Payment.CollectionMethod = PaymentCollectionMethods.BankTransfer;
-            current.Payment.OperationKey = $"payos:{verified.Data.Reference}";
+            current.Payment.OperationKey = $"payos:{data.Reference}";
             current.Payment.RequestHash = webhookHash;
             current.Payment.PayOsLinkStatus = "PAID";
-            current.Payment.PayOsReference = verified.Data.Reference;
+            current.Payment.PayOsReference = data.Reference;
             current.Payment.PayOsWebhookHash = webhookHash;
             current.Payment.ConfirmedByUserId = null;
             current.Payment.ConfirmedAt = paidAt;
@@ -558,14 +648,25 @@ public sealed class PaymentService(
                 CreatedAt = now
             });
             await store.SaveChangesAsync(transactionCancellationToken);
+            paidOrderId = current.Order.Id;
             result = new(true, "Payment was confirmed by payOS.", current.Payment.Id);
-        }, cancellationToken);
-        if (result?.Processed == true && purchaseOrderGateService is not null)
-            await purchaseOrderGateService.TryCreateAsync(existing.Order.Id, cancellationToken);
-        if (result?.Processed == true && notifications is not null)
+        }
+
+        try
         {
-            var paid = await store.FindByOrderAsync(existing.Order.Id, false, cancellationToken);
-            if (paid is not null) await NotifyPaidAsync(paid, cancellationToken);
+            await store.ExecuteInTransactionAsync(ProcessAsync, cancellationToken);
+        }
+        catch (PaymentOperationException exception) when (exception.Code == "conflict")
+        {
+            // A concurrent replay, cancellation or checkout replacement may have committed first.
+            await store.ExecuteInTransactionAsync(ProcessAsync, cancellationToken);
+        }
+        if (paidOrderId.HasValue && purchaseOrderGateService is not null)
+            await purchaseOrderGateService.TryCreateAsync(paidOrderId.Value, cancellationToken);
+        if (paidOrderId.HasValue && notifications is not null)
+        {
+            var paid = await store.FindByOrderAsync(paidOrderId.Value, false, cancellationToken);
+            if (paid?.Payment.Status == PaymentStatuses.Paid) await NotifyPaidAsync(paid, cancellationToken);
         }
         return result ?? throw PaymentOperationException.Conflict("Payment webhook could not be processed.");
     }
@@ -595,21 +696,23 @@ public sealed class PaymentService(
         var status = link.Status.ToUpperInvariant();
         if (status == "PAID")
         {
-            var now = timeProvider.GetUtcNow();
-            await HandleVerifiedPrepaidPayOsWebhookAsync(new PayOsVerifiedWebhook(
-                "00", true,
-                new PayOsWebhookPayload(
-                    link.OrderCode,
-                    ToPayOsAmount(view.Payment.Amount - view.Payment.ConfirmedAmount),
-                    $"FSCM {view.Order.OrderCode}",
-                    string.Empty,
-                    $"PAYOS-STATUS-{link.OrderCode}",
-                    now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
-                    "VND",
-                    link.PaymentLinkId,
-                    "00",
-                    "paid",
-                    null, null, null, null, null, null)), cancellationToken);
+            foreach (var transaction in link.Transactions ?? [])
+            {
+                await HandleVerifiedPrepaidPayOsWebhookAsync(new PayOsVerifiedWebhook(
+                    "00", true,
+                    new PayOsWebhookPayload(
+                        link.OrderCode,
+                        transaction.Amount,
+                        $"FSCM {view.Order.OrderCode}",
+                        string.Empty,
+                        transaction.Reference,
+                        transaction.TransactionDateTime,
+                        "VND",
+                        link.PaymentLinkId,
+                        "00",
+                        "paid",
+                        null, null, null, null, null, null)), cancellationToken);
+            }
             return;
         }
 
@@ -773,19 +876,35 @@ public sealed class PaymentService(
         return decimal.ToInt64(amount);
     }
 
-    private static void ValidatePayOsWebhook(Payment payment, PayOsWebhookPayload data)
+    private static void ValidatePayOsTransfer(PayOsWebhookPayload data)
     {
-        if (payment.Status == PaymentStatuses.Cancelled)
-            throw PaymentOperationException.Conflict(
-                "Payment deadline has passed and the order was cancelled; the transfer requires manual reconciliation.");
-        if (payment.PayOsPaymentLinkId != data.PaymentLinkId)
-            throw PaymentOperationException.Conflict("payOS payment-link identifier does not match.");
-        if (ToPayOsAmount(payment.Amount) != data.Amount)
-            throw PaymentOperationException.Conflict("payOS payment amount does not match.");
-        if (!string.Equals(data.Currency, "VND", StringComparison.OrdinalIgnoreCase))
-            throw PaymentOperationException.Conflict("payOS payment currency must be VND.");
         if (string.IsNullOrWhiteSpace(data.Reference) || data.Reference.Length > 74)
             throw PaymentOperationException.Validation("payOS transaction reference is invalid.");
+        if (string.IsNullOrWhiteSpace(data.PaymentLinkId) || data.PaymentLinkId.Length > 100 ||
+            data.Amount <= 0 || string.IsNullOrWhiteSpace(data.Currency) || data.Currency.Length != 3)
+            throw PaymentOperationException.Validation("payOS transaction details are invalid.");
+    }
+
+    private static bool DataMatchesPreviouslyAppliedTransfer(
+        Payment payment, PayOsWebhookPayload data, string webhookHash) =>
+        (payment.PayOsReference == data.Reference && payment.PayOsWebhookHash == webhookHash) ||
+        // Earlier status polling used a synthetic reference for the same full transfer.
+        (payment.PayOsReference == $"PAYOS-STATUS-{data.OrderCode}" &&
+         payment.ConfirmedAmount == data.Amount && string.Equals(data.Currency, "VND", StringComparison.OrdinalIgnoreCase));
+
+    private static string? PayOsExceptionReason(PaymentView view, PayOsWebhookPayload data, bool matchesCurrent)
+    {
+        if (view.Payment.Status == PaymentStatuses.Cancelled ||
+            view.Order.Status is OrderStatuses.Withdrawn or OrderStatuses.QuoteRejected or OrderStatuses.QuoteExpired)
+            return "OrderCancelled";
+        if (!matchesCurrent || view.Payment.Method != OrderPaymentMethods.Prepaid)
+            return "CheckoutMismatch";
+        if (view.Payment.Status == PaymentStatuses.Paid)
+            return "AlreadyPaid";
+        if (data.Amount != view.Payment.Amount || view.Payment.ConfirmedAmount != 0 ||
+            !string.Equals(data.Currency, "VND", StringComparison.OrdinalIgnoreCase))
+            return "AmountOrCurrencyMismatch";
+        return null;
     }
 
     private static DateTimeOffset ParsePayOsTransactionTime(string value, DateTimeOffset fallback)

@@ -149,6 +149,7 @@ public sealed record ShipmentResult(
     public DeliveryOutcomeSummary? DeliveryOutcome { get; init; }
     public decimal? RetryQuantity { get; init; }
     public DeliveryWarehouseReturnSummary? WarehouseReturn { get; init; }
+    public DeliveryWarehouseReturnSummary? LossDocument { get; init; }
     public Guid? ReplacementCaseId { get; init; }
     public DeliveryLossReport? LossReport { get; init; }
     public Guid? RetryOfShipmentId { get; init; }
@@ -159,7 +160,7 @@ public sealed record DeliveryLossReport(string? Reason, string? Evidence, string
 
 public sealed record DeliveryWarehouseReturnSummary(Guid Id, Guid ShipmentId, string Code, string Status, decimal ReceivedQuantity,
     int Version, DateTimeOffset? PostedAt, DateTimeOffset? SettlementAt, decimal DebtOffsetAmount, decimal RefundAmount, Guid? RefundId,
-    string SourceKind = "Delivery");
+    string SourceKind = "Delivery", decimal ExpectedQuantity = 0);
 
 public sealed record RecordDeliveryOutcomeData(
     Guid AttemptId, int ExpectedVersion, string Reason, string? Evidence,

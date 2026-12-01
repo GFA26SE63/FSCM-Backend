@@ -2,6 +2,7 @@ using System.Data;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Picking;
 using FSCM.Application.Features.QrLabels;
@@ -25,11 +26,13 @@ public sealed record WarehouseWorkResult(WarehouseDocument Document,
     IReadOnlyCollection<WarehouseDocumentLine> Lines, IReadOnlyCollection<WarehouseDocumentCarton> Cartons,
     IReadOnlyCollection<WarehousePalletMapping>? Pallets = null, string? TransportStatus = null,
     // Only filled on open issue/picking/transfer-receipt documents while the admin demo fast-scan switch is on.
-    IReadOnlyCollection<string>? DemoCartonIds = null);
+    IReadOnlyCollection<string>? DemoCartonIds = null,
+    IReadOnlyCollection<PickingShortage>? PickingShortages = null);
 
 /// <summary>Document orchestration shares the allocation/picking stock ledger and QR event history.</summary>
 public sealed partial class WarehouseWorkService(AppDbContext db, InventoryService inventory,
-    CurrentPickingService picking, ShipmentService shipments, QrLabelService qrLabels, TimeProvider clock, FactoryTraceabilityService factory)
+    CurrentPickingService picking, ShipmentService shipments, QrLabelService qrLabels, TimeProvider clock, FactoryTraceabilityService factory,
+    AllocationDeliveryGuard? deliveryGuard = null)
 {
     private DbSet<WarehouseDocument> Documents => db.Set<WarehouseDocument>();
     private DbSet<WarehouseDocumentLine> Lines => db.Set<WarehouseDocumentLine>();
@@ -53,10 +56,13 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         var linesByDocument = lines.ToLookup(x => x.DocumentId);
         var cartonsByDocument = cartons.ToLookup(x => x.DocumentId);
         var mappingsByCarton = mapping.ToLookup(x => x.CartonCode);
+        var shortages = await ReadPickingShortagesAsync(
+            docs.Where(d => d.Kind == "Picking" && d.Reason == "Order").Select(d => d.Id).ToArray(), cartons, ct);
         return docs.Select(d => new WarehouseWorkResult(d, linesByDocument[d.Id].ToArray(),
             cartonsByDocument[d.Id].ToArray(),
             cartonsByDocument[d.Id].SelectMany(c => mappingsByCarton[c.CartonId]).ToArray(),
-            transport.GetValueOrDefault(d.Kind == "Receipt" && d.SourceDocumentId.HasValue ? d.SourceDocumentId.Value : d.Id))).ToArray();
+            transport.GetValueOrDefault(d.Kind == "Receipt" && d.SourceDocumentId.HasValue ? d.SourceDocumentId.Value : d.Id),
+            PickingShortages: shortages.Contains(d.Id) ? shortages[d.Id].ToArray() : null)).ToArray();
     }
 
     public async Task<WarehouseWorkResult> GetAsync(Guid id, Guid actor, string role, CancellationToken ct)
@@ -69,8 +75,9 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         var issueId = d.Kind == "Receipt" && d.SourceDocumentId.HasValue ? d.SourceDocumentId.Value : d.Id;
         var transportStatus = await db.Set<WarehouseTransfer>().AsNoTracking().Where(x => x.SourceIssueDocumentId == issueId).Select(x => x.Status).SingleOrDefaultAsync(ct);
         var lines = await Lines.AsNoTracking().Where(x => x.DocumentId == id).ToArrayAsync(ct);
+        var shortages = await ReadPickingShortagesAsync(d.Kind == "Picking" && d.Reason == "Order" ? [id] : [], cartons, ct);
         return new(d, lines, cartons, await PalletMappings(cartons.Select(c => c.CartonId).ToArray(), ct), transportStatus,
-            await DemoCartonIds(d, lines, cartons, actor, role, ct));
+            await DemoCartonIds(d, lines, cartons, actor, role, ct), shortages.Contains(id) ? shortages[id].ToArray() : null);
     }
 
     /// <summary>
@@ -88,7 +95,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             .Where(x => x.ConfigKey == BusinessConfigurationKeys.DemoFastScanEnabled && x.IsActive)
             .Select(x => x.ConfigValue).FirstOrDefaultAsync(ct);
         if (flag?.Trim() != "true") return null;
-        if (receipt) return cartons.Where(c => c.ScannedAt is null).Select(c => c.CartonId).ToArray();
+        if (receipt) return cartons.Where(c => c.ScannedAt is null && c.ResolvedAt is null).Select(c => c.CartonId).ToArray();
         var codes = new List<string>();
         foreach (var line in lines.Where(x => x.BatchId.HasValue))
         {
@@ -228,6 +235,8 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             var existing = await Cartons.SingleOrDefaultAsync(x => x.DocumentId == id && x.CartonId == cartonId, ct);
             // A repeated scanner delivery is an idempotent read, including after another scan changed the version.
             if (existing?.ScannedAt is not null) return id;
+            if (existing?.ResolvedAt is not null)
+                throw PickingOperationException.Conflict("Carton đã được xác nhận thiếu trên phiếu nhập.");
             if (d.Kind is not ("Picking" or "Issue" or "Receipt") || d.Status != "Open") throw PickingOperationException.Conflict("Phiếu không nhận quét.");
             Version(d, version);
             if (d.Kind == "Receipt")
@@ -295,13 +304,18 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             return id;
         }
 
-    public Task<Guid> PostAsync(Guid id, int version, Guid actor, string role, CancellationToken ct) =>
+    public Task<Guid> PostAsync(Guid id, int version, Guid actor, string role, CancellationToken ct,
+        ReceiptCartonInspection[]? cartonExceptions = null) =>
         Atomic(async () =>
         {
             var workId = id;
             var d = await Find(workId, ct);
             await Access(d.WarehouseId, actor, role, ct);
             if (d.Status == "Cancelled") throw PickingOperationException.Conflict("Phiếu đã hủy, không thể ghi sổ.");
+            if (d.Kind == "Receipt" && d.Reason == "Transfer")
+                return await PostTransferReceiptAsync(d, version, actor, cartonExceptions ?? [], ct);
+            if (cartonExceptions is { Length: > 0 })
+                throw PickingOperationException.Validation("Kết quả thùng thiếu/hỏng chỉ áp dụng cho phiếu nhập luân chuyển.");
             if (d.Status == "Posted") return workId;
             if (d.Kind == "Picking" && d.Status == "Fulfilled")
                 return await Documents.Where(x => x.SourceDocumentId == workId && x.Kind == "Issue").Select(x => x.Id).SingleAsync(ct);
@@ -355,65 +369,35 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             {
                 foreach (var l in lines)
                 {
-                    var sourceBatch = await db.BatchRecords.SingleAsync(x => x.Id == l.BatchId, ct);
-                    Batch batch;
-                    if (d.Kind == "Issue") { batch = sourceBatch; await ValidBatch(batch, d.WarehouseId, ct); }
-                    else
-                    {
-                        batch = db.BatchRecords.Local.FirstOrDefault(x => x.WarehouseId == d.WarehouseId && x.ProductId == sourceBatch.ProductId &&
-                            x.FactoryProductionBatchId == sourceBatch.FactoryProductionBatchId &&
-                            (sourceBatch.FactoryProductionBatchId == null || x.WarehouseReceiptDate == FactoryTraceabilityService.VietnamDate(clock.GetUtcNow())) &&
-                            x.ProductionDate == sourceBatch.ProductionDate && x.ExpirationDate == sourceBatch.ExpirationDate)
-                            ?? await db.BatchRecords.SingleOrDefaultAsync(x => x.WarehouseId == d.WarehouseId && x.ProductId == sourceBatch.ProductId &&
-                            x.FactoryProductionBatchId == sourceBatch.FactoryProductionBatchId &&
-                            (sourceBatch.FactoryProductionBatchId == null || x.WarehouseReceiptDate == FactoryTraceabilityService.VietnamDate(clock.GetUtcNow())) &&
-                            x.ProductionDate == sourceBatch.ProductionDate && x.ExpirationDate == sourceBatch.ExpirationDate, ct) ?? new Batch {
-                                Id = Guid.NewGuid(), ParentBatchId = sourceBatch.Id, RootBatchId = sourceBatch.RootBatchId ?? sourceBatch.Id,
-                                WarehouseId = d.WarehouseId, ProductId = sourceBatch.ProductId,
-                                FactoryProductionBatchId = sourceBatch.FactoryProductionBatchId,
-                                WarehouseReceiptDate = FactoryTraceabilityService.VietnamDate(clock.GetUtcNow()),
-                                BatchCode = sourceBatch.FactoryProductionBatchId.HasValue
-                                    ? FactoryTraceabilityService.StockCode((await db.WarehouseRecords.SingleAsync(x => x.Id == d.WarehouseId, ct)).Code,
-                                        (await db.ProductRecords.SingleAsync(x => x.Id == sourceBatch.ProductId, ct)).Sku,
-                                        (await db.Set<FactoryProductionBatch>().SingleAsync(x => x.Id == sourceBatch.FactoryProductionBatchId, ct)).Code,
-                                        FactoryTraceabilityService.VietnamDate(clock.GetUtcNow()), sourceBatch.ExpirationDate)
-                                    : $"TR-{Guid.NewGuid():N}", ProductionDate = sourceBatch.ProductionDate,
-                                ExpirationDate = sourceBatch.ExpirationDate, ExpiryStatus = sourceBatch.ExpiryStatus,
-                                StockStatus = BatchStockStatuses.InStock, CreatedAt = clock.GetUtcNow() };
-                        if (db.Entry(batch).State == EntityState.Detached) db.BatchRecords.Add(batch);
-                        l.BatchId = batch.Id; l.BatchCode = batch.BatchCode;
-                    }
+                    var batch = await db.BatchRecords.SingleAsync(x => x.Id == l.BatchId, ct);
+                    await ValidBatch(batch, d.WarehouseId, ct);
                     var balance = db.InventoryBalanceRecords.Local.FirstOrDefault(x => x.BatchId == batch.Id)
                         ?? await db.InventoryBalanceRecords.SingleOrDefaultAsync(x => x.BatchId == batch.Id, ct);
                     if (balance is null) { balance = new() { Id = Guid.NewGuid(), BatchId = batch.Id }; db.InventoryBalanceRecords.Add(balance); }
-                    var delta = d.Kind == "Issue" ? -l.Quantity : l.Quantity;
-                    if (d.Kind == "Issue" && (balance.PhysicalQuantity < l.Quantity || balance.ReservedQuantity < l.Quantity))
+                    if (balance.PhysicalQuantity < l.Quantity || balance.ReservedQuantity < l.Quantity)
                         throw PickingOperationException.Conflict("Tồn giữ cho luân chuyển đã thay đổi.");
-                    balance.PhysicalQuantity += delta;
-                    if (d.Kind == "Issue") balance.ReservedQuantity -= l.Quantity;
+                    balance.PhysicalQuantity -= l.Quantity;
+                    balance.ReservedQuantity -= l.Quantity;
                     balance.AvailableQuantity = balance.PhysicalQuantity - balance.ReservedQuantity;
                     if (balance.AvailableQuantity < 0) throw PickingOperationException.Conflict("Tồn khả dụng âm.");
                     balance.Version++; balance.UpdatedAt = clock.GetUtcNow();
-                    batch.Quantity += delta; batch.Version++; batch.UpdatedAt = clock.GetUtcNow();
-                    Ledger(d, batch, balance, actor, delta, d.Kind == "Issue" ? -l.Quantity : 0,
-                        d.Kind == "Issue" ? InventoryTransactionTypes.TransferDispatch : InventoryTransactionTypes.TransferReceipt);
+                    batch.Quantity -= l.Quantity; batch.Version++; batch.UpdatedAt = clock.GetUtcNow();
+                    Ledger(d, batch, balance, actor, -l.Quantity, -l.Quantity, InventoryTransactionTypes.TransferDispatch);
                     foreach (var c in cartons.Where(x => x.LineId == l.Id))
                     {
                         var label = await db.BatchQrLabelRecords.SingleAsync(x => x.Id == c.LabelId, ct);
-                        var from = d.Kind == "Issue" ? QrLabelStatuses.Picked : QrLabelStatuses.InTransit;
+                        var from = QrLabelStatuses.Picked;
                         if (label.Status != from) throw PickingOperationException.Conflict("Trạng thái carton đã thay đổi.");
                         label.BatchId = batch.Id; label.CurrentWarehouseId = d.WarehouseId;
-                        label.Status = d.Kind == "Issue" ? QrLabelStatuses.InTransit : QrLabelStatuses.Available;
+                        label.Status = QrLabelStatuses.InTransit;
                         label.Version++; label.UpdatedAt = clock.GetUtcNow();
-                        Event(label, d, actor, d.Kind == "Issue" ? "Issued" : "Received", from, label.Status);
+                        Event(label, d, actor, "Issued", from, label.Status);
                     }
                 }
             }
             d.Status = "Posted"; d.PostedAt = clock.GetUtcNow(); d.Version++;
             if (d.Kind == "Issue" && d.Reason == "Transfer")
                 await CreateTransferDispatchAsync(d, lines, cartons, actor, ct);
-            if (d.Kind == "Receipt" && d.Reason == "Transfer" && d.SourceDocumentId.HasValue)
-                await CompleteTransferDispatchAsync(d.SourceDocumentId.Value, actor, ct);
             if (d.SourceDocumentId.HasValue)
             {
                 var source = await Find(d.SourceDocumentId.Value, ct);
@@ -734,10 +718,10 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
     }
     private static void Version(WarehouseDocument d, int v) { if (d.Version != v) throw PickingOperationException.Conflict("Phiếu đã thay đổi, tải lại trước khi thao tác."); }
     public static void WholeCartons(decimal quantity) { if (quantity <= 0 || quantity != decimal.Truncate(quantity)) throw PickingOperationException.Validation("Số carton phải là số nguyên dương."); }
-    private void Event(BatchQrLabel label, WarehouseDocument d, Guid actor, string action, string from, string to) =>
+    private void Event(BatchQrLabel label, WarehouseDocument d, Guid actor, string action, string from, string to, string? note = null) =>
         db.QrLabelEventRecords.Add(new() { Id = Guid.NewGuid(), BatchQrLabelId = label.Id, WarehouseId = d.WarehouseId,
             PerformedByUserId = actor, OperationKey = $"wd:{d.Id:N}:{label.Id:N}:{d.Version}:{action}", EventType = action,
-            FromStatus = from, ToStatus = to, Quantity = 1, ReferenceCode = d.Code, OccurredAt = clock.GetUtcNow() });
+            FromStatus = from, ToStatus = to, Quantity = 1, ReferenceCode = d.Code, Note = note, OccurredAt = clock.GetUtcNow() });
     private void Ledger(WarehouseDocument d, Batch batch, InventoryBalance balance, Guid actor, decimal physical, decimal reserved, string type) =>
         db.InventoryTransactionRecords.Add(new() { Id = Guid.NewGuid(), BatchId = batch.Id, WarehouseId = batch.WarehouseId,
             ProductId = batch.ProductId, CreatedByUserId = actor, TransactionType = type, SourceType = "WarehouseDocument",

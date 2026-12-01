@@ -240,6 +240,35 @@ public sealed class ShipmentServiceTests
     }
 
     [Fact]
+    public async Task Dispatch_rejects_cartons_from_an_unexpected_batch_before_updating_inventory_or_labels()
+    {
+        var fixture = new Fixture();
+        var (shipment, _, _) = fixture.AddReadyShipment(fixture.WarehouseA, 8);
+        var issued = await fixture.Service.ConfirmIssueAsync(
+            shipment.Id, new ConfirmShipmentIssueData(shipment.Version), Guid.NewGuid(),
+            SystemRoles.WarehouseKeeper, default);
+        var label = new BatchQrLabel
+        {
+            Id = Guid.NewGuid(), BatchId = Guid.NewGuid(), CurrentWarehouseId = fixture.WarehouseA,
+            QrCode = "TEM-009001", Quantity = 8, Status = QrLabelStatuses.Picked, Version = 1
+        };
+        fixture.Store.Labels.Add(new ShipmentLabelView(label, label.BatchId));
+        var assigned = await fixture.Service.AssignAsync(
+            shipment.Id, new AssignShipmentData(fixture.DriverA.Id, fixture.VehicleA.Id, issued.Version),
+            SystemRoles.Operator, default);
+        var before = fixture.Store.InventoryTransactions.Count;
+
+        var error = await Assert.ThrowsAsync<ShipmentOperationException>(() => fixture.Service.DispatchAsync(
+            shipment.Id, new DispatchShipmentData(assigned.Version), Guid.NewGuid(), SystemRoles.Operator, default));
+
+        Assert.Equal("conflict", error.Code);
+        Assert.Equal(ShipmentStatuses.Issued, shipment.Status);
+        Assert.Equal(QrLabelStatuses.Picked, label.Status);
+        Assert.Equal(before, fixture.Store.InventoryTransactions.Count);
+        Assert.Empty(fixture.Store.LabelEvents);
+    }
+
+    [Fact]
     public async Task Dispatch_rejects_an_issued_shipment_without_transport_assignment()
     {
         var fixture = new Fixture();
