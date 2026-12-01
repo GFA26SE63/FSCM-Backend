@@ -8,9 +8,13 @@ namespace FSCM.Infrastructure.ExternalServices;
 /// Sends transactional SMS through Brevo (<c>POST /v3/transactionalSMS/send</c>).
 /// Brevo SMS is prepaid: the account needs SMS credits, otherwise Brevo rejects the request.
 /// </summary>
-public sealed class BrevoSmsSender(HttpClient client, IOptions<BrevoOptions> options) : ISmsSender
+public sealed class BrevoSmsSender(HttpClient client, IOptions<BrevoOptions> options, RetailerOtpSettings? otpSettings = null) : ISmsSender
 {
     public async Task SendRetailerActivationOtpAsync(string phone, string otp, CancellationToken cancellationToken)
+        => await SendRetailerActivationOtpAsync(phone, otp,
+            otpSettings is null ? new RetailerOtpPolicy() : await otpSettings.ReadAsync(cancellationToken), cancellationToken);
+
+    public async Task SendRetailerActivationOtpAsync(string phone, string otp, RetailerOtpPolicy policy, CancellationToken cancellationToken)
     {
         var settings = options.Value;
         if (string.IsNullOrWhiteSpace(settings.ApiKey) || string.IsNullOrWhiteSpace(settings.SmsSender))
@@ -25,7 +29,7 @@ public sealed class BrevoSmsSender(HttpClient client, IOptions<BrevoOptions> opt
             // ASCII (no Vietnamese diacritics) keeps the message in one 160-character GSM segment.
             // Do not add a STOP code: Brevo would reclassify the message as marketing.
             content = $"FSCM: Ma OTP kich hoat tai khoan cua ban la {otp}. " +
-                      "Ma co hieu luc 5 phut. Khong chia se ma nay cho bat ky ai.",
+                      $"Ma co hieu luc {policy.LifetimeMinutes} phut. Khong chia se ma nay cho bat ky ai.",
             type = "transactional",
             tag = "retailer-activation-otp",
             unicodeEnabled = false

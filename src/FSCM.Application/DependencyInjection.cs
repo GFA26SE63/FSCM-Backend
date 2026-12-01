@@ -58,6 +58,7 @@ public static class DependencyInjection
         services.AddScoped<IdentityService>();
         services.AddScoped<FSCM.Application.Features.Roles.RoleService>();
         services.AddScoped<RetailerActivationService>();
+        services.AddScoped<RetailerOtpSettings>();
         services.AddScoped<InventoryService>();
         services.AddScoped<InventoryLifecycleService>();
         services.AddScoped<InventoryLockService>();
