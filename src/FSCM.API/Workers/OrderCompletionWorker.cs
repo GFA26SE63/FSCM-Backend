@@ -1,4 +1,5 @@
 using FSCM.Application.Features.Orders;
+using FSCM.Application.Features.Complaints;
 
 namespace FSCM.API.Workers;
 
@@ -17,6 +18,21 @@ public sealed class OrderCompletionWorker(
             try
             {
                 await using var scope = scopes.CreateAsyncScope();
+                var claims = scope.ServiceProvider.GetRequiredService<ComplaintService>();
+                foreach (var pending in await claims.ListPendingHandlingAsync(stoppingToken))
+                {
+                    await using var claimScope = scopes.CreateAsyncScope();
+                    try
+                    {
+                        await claimScope.ServiceProvider.GetRequiredService<ComplaintService>()
+                            .ProcessPendingHandlingAsync(pending, stoppingToken);
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
+                    catch (Exception error)
+                    {
+                        logger.LogWarning(error, "Claim {ClaimId} could not be settled; retrying on next tick.", pending.Id);
+                    }
+                }
                 var store = scope.ServiceProvider.GetRequiredService<IOrderCompletionStore>();
                 var orderIds = await store.ListDeliveredOrderIdsAsync(stoppingToken);
                 foreach (var orderId in orderIds)

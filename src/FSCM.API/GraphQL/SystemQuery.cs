@@ -57,7 +57,7 @@ public sealed partial class SystemQuery
         {
             var canReadUsers = await operations.AllowsAsync(accessor.HttpContext!.User, "Users", "Get", ct);
             var salesIds = rows.Select(r => r.SalesUserId).Distinct().ToArray();
-            var names = await db.Set<UserAccount>().AsNoTracking()
+            var names = await db.UserAccountRecords.AsNoTracking()
                 .Where(u => salesIds.Contains(u.Id) && (canReadUsers || u.Id == actorId))
                 .Select(u => new { u.Id, u.FullName, u.Email }).ToArrayAsync(ct);
             var matchingSalesIds = names.Where(u => u.FullName.Contains(term, StringComparison.OrdinalIgnoreCase) ||

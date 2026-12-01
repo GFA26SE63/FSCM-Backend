@@ -48,6 +48,9 @@ public sealed class WarehouseDocumentCartonConfiguration : IEntityTypeConfigurat
         b.ToTable("WAREHOUSE_DOCUMENT_CARTON");
         b.HasKey(x => x.Id);
         b.Property(x => x.CartonId).HasMaxLength(120);
+        b.Property(x => x.ReceiptDisposition).HasMaxLength(30);
+        b.Property(x => x.ReceiptReason).HasMaxLength(300);
+        b.Property(x => x.QuarantineLocation).HasMaxLength(100);
         b.HasIndex(x => new { x.DocumentId, x.CartonId }).IsUnique();
         b.HasOne<WarehouseDocument>().WithMany().HasForeignKey(x => x.DocumentId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<WarehouseDocumentLine>().WithMany().HasForeignKey(x => x.LineId).OnDelete(DeleteBehavior.Restrict);

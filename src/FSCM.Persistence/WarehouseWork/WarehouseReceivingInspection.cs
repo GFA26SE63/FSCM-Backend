@@ -5,8 +5,9 @@ using System.Text.Json;
 
 namespace FSCM.Persistence.WarehouseWork;
 
-public sealed record InspectedPalletRequest(string PalletCode, int ExpectedVersion, ReceiptCartonInspection[] Cartons, Guid? ScanId = null);
-public sealed record PalletReceiptReport(string PalletCode, ReceiptCartonInspection[] Cartons);
+public sealed record InspectedPalletRequest(string PalletCode, int ExpectedVersion, ReceiptCartonInspection[] Cartons, Guid? ScanId = null, FactorySupplementRequest? Supplement = null);
+public sealed record PalletReceiptReport(string PalletCode, ReceiptCartonInspection[] Cartons,
+    string[]? MissingCartonCodes = null, FactorySupplementHistory[]? Supplements = null);
 
 public sealed partial class WarehouseWorkService
 {
@@ -48,6 +49,14 @@ public sealed partial class WarehouseWorkService
         var d = await Find(id, ct);
         await Access(d.WarehouseId, actor, role, ct);
         var pallets = await db.Set<FactoryPallet>().AsNoTracking().Where(x => x.ReceiptDocumentId == id && x.ReceiptInspectionJson != null).ToArrayAsync(ct);
-        return pallets.Select(x => new PalletReceiptReport(x.Code, ReceiptInspection.Read(x.ReceiptInspectionJson!))).ToArray();
+        var supplements = await FactorySupplementHistoryAsync(id, ct);
+        return pallets.Select(pallet =>
+        {
+            var cartons = ReceiptInspection.Read(pallet.ReceiptInspectionJson!);
+            var received = supplements.Where(row => row.OriginalPalletCode == pallet.Code).ToArray();
+            var missing = cartons.Where(row => row.Disposition == "Missing").Select(row => row.CartonCode)
+                .Except(received.SelectMany(row => row.CoveredCodes)).ToArray();
+            return new PalletReceiptReport(pallet.Code, cartons, missing, received);
+        }).ToArray();
     }
 }

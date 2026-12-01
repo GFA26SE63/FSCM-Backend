@@ -20,6 +20,52 @@ public sealed class PaymentStore(AppDbContext dbContext) : IPaymentStore
         return payment is null ? null : await LoadAsync(payment, forUpdate, cancellationToken);
     }
 
+    public async Task<PaymentView?> FindByPayOsLinkIdAsync(string linkId, CancellationToken cancellationToken)
+    {
+        var paymentId = await dbContext.Set<PrepaidPayOsCheckout>()
+            .Where(item => item.PaymentLinkId == linkId)
+            .Select(item => (Guid?)item.PaymentId)
+            .SingleOrDefaultAsync(cancellationToken)
+            ?? await dbContext.PaymentRecords.Where(item => item.PayOsPaymentLinkId == linkId)
+                .Select(item => (Guid?)item.Id).SingleOrDefaultAsync(cancellationToken);
+        return paymentId.HasValue ? await FindByPaymentIdAsync(paymentId.Value, true, cancellationToken) : null;
+    }
+
+    private async Task<PaymentView?> FindByPaymentIdAsync(
+        Guid paymentId, bool forUpdate, CancellationToken cancellationToken)
+    {
+        var query = dbContext.PaymentRecords.Where(item => item.Id == paymentId);
+        if (!forUpdate) query = query.AsNoTracking();
+        var payment = await query.SingleOrDefaultAsync(cancellationToken);
+        return payment is null ? null : await LoadAsync(payment, forUpdate, cancellationToken);
+    }
+
+    public void AddPrepaidPayOsCheckout(PrepaidPayOsCheckout checkout) =>
+        dbContext.Set<PrepaidPayOsCheckout>().Add(checkout);
+
+    public void AddPrepaidPayOsTransfer(PrepaidPayOsTransfer transfer) =>
+        dbContext.Set<PrepaidPayOsTransfer>().Add(transfer);
+
+    public Task<PrepaidPayOsTransfer?> FindPrepaidPayOsTransferAsync(
+        string reference, bool forUpdate, CancellationToken cancellationToken)
+    {
+        var query = dbContext.Set<PrepaidPayOsTransfer>().Where(item => item.Reference == reference);
+        if (!forUpdate) query = query.AsNoTracking();
+        return query.SingleOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyCollection<PayOsReconciliationResult>> ListPayOsReconciliationsAsync(
+        CancellationToken cancellationToken) =>
+        await (from transfer in dbContext.Set<PrepaidPayOsTransfer>().AsNoTracking()
+               join payment in dbContext.PaymentRecords.AsNoTracking() on transfer.PaymentId equals payment.Id
+               join order in dbContext.SalesOrderRecords.AsNoTracking() on payment.SalesOrderId equals order.Id
+               where transfer.ExceptionReason != null
+               orderby transfer.ResolvedAt != null, transfer.RecordedAt descending, transfer.Reference
+               select new PayOsReconciliationResult(transfer.Reference, order.Id, order.OrderCode,
+                   order.RetailerNameSnapshot, transfer.OrderCode, transfer.PaymentLinkId, transfer.Amount,
+                   transfer.Currency, transfer.TransferredAt, transfer.ExceptionReason!, transfer.ResolvedAt,
+                   transfer.ResolutionNote, transfer.EvidenceReference)).ToArrayAsync(cancellationToken);
+
     public async Task<PaymentView?> FindByOperationKeyAsync(
         string operationKey, CancellationToken cancellationToken)
     {
@@ -36,7 +82,14 @@ public sealed class PaymentStore(AppDbContext dbContext) : IPaymentStore
         var query = dbContext.PaymentRecords.Where(item => item.PayOsOrderCode == payOsOrderCode);
         if (!forUpdate) query = query.AsNoTracking();
         var payment = await query.SingleOrDefaultAsync(cancellationToken);
-        return payment is null ? null : await LoadAsync(payment, forUpdate, cancellationToken);
+        if (payment is not null) return await LoadAsync(payment, forUpdate, cancellationToken);
+        var paymentId = await dbContext.Set<PrepaidPayOsCheckout>()
+            .Where(item => item.OrderCode == payOsOrderCode)
+            .Select(item => (Guid?)item.PaymentId)
+            .SingleOrDefaultAsync(cancellationToken);
+        return paymentId.HasValue
+            ? await FindByPaymentIdAsync(paymentId.Value, forUpdate, cancellationToken)
+            : null;
     }
 
     public async Task<IReadOnlyCollection<PaymentView>> ListAsync(
@@ -60,34 +113,34 @@ public sealed class PaymentStore(AppDbContext dbContext) : IPaymentStore
                     retailer.Id == order.RetailerId && retailer.UserAccountId == actorUserId))),
             _ => query.Where(_ => false)
         };
-        var orderIds = await query.OrderBy(item => item.DueDate).ThenBy(item => item.CreatedAt)
-            .Select(item => item.SalesOrderId).ToArrayAsync(cancellationToken);
-        var results = new List<PaymentView>(orderIds.Length);
-        foreach (var orderId in orderIds)
-        {
-            var view = await FindByOrderAsync(orderId, false, cancellationToken);
-            if (view is not null) results.Add(view);
-        }
-        return results;
+        return await ReadPaymentViews(query, cancellationToken);
     }
 
     public async Task<IReadOnlyCollection<PaymentView>> ListCreditForRetailerAsync(
         Guid retailerId, CancellationToken cancellationToken)
     {
-        var orderIds = await (from payment in dbContext.PaymentRecords.AsNoTracking()
-                              join order in dbContext.SalesOrderRecords.AsNoTracking()
-                                  on payment.SalesOrderId equals order.Id
-                              where order.RetailerId == retailerId && payment.Method == OrderPaymentMethods.Credit
-                              select payment.SalesOrderId)
-            .ToArrayAsync(cancellationToken);
-        var results = new List<PaymentView>(orderIds.Length);
-        foreach (var orderId in orderIds)
-        {
-            var view = await FindByOrderAsync(orderId, false, cancellationToken);
-            if (view is not null) results.Add(view);
-        }
-        return results;
+        var payments = dbContext.PaymentRecords.AsNoTracking()
+            .Where(payment => payment.Method == OrderPaymentMethods.Credit &&
+                dbContext.SalesOrderRecords.Any(order =>
+                    order.Id == payment.SalesOrderId && order.RetailerId == retailerId));
+        return await ReadPaymentViews(payments, cancellationToken);
     }
+
+    private Task<PaymentView[]> ReadPaymentViews(IQueryable<Payment> payments, CancellationToken ct) =>
+        (from payment in payments
+         join order in dbContext.SalesOrderRecords.AsNoTracking() on payment.SalesOrderId equals order.Id
+         join retailer in dbContext.RetailerRecords.AsNoTracking() on order.RetailerId equals retailer.Id
+         orderby payment.DueDate, payment.CreatedAt
+         select new PaymentView(payment, order, retailer,
+             dbContext.ManualRefundRecords
+                 .Where(refund => refund.PaymentId == payment.Id && RefundStatuses.Open.Contains(refund.Status))
+                 .Sum(refund => (decimal?)refund.Amount) ?? 0,
+             dbContext.ManualRefundRecords
+                 .Where(refund => refund.PaymentId == payment.Id && refund.Status == RefundStatuses.Refunded)
+                 .Sum(refund => (decimal?)refund.Amount) ?? 0,
+             dbContext.ReceiptDiscrepancyRecords.Any(dispute =>
+                 dispute.SalesOrderId == order.Id && dispute.ResolvedAt == null)))
+        .ToArrayAsync(ct);
 
     public Task<bool> CanViewAsync(
         PaymentView view,

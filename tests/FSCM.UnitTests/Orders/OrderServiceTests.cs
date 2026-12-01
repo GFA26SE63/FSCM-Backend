@@ -391,8 +391,7 @@ public sealed class OrderServiceTests
         Assert.Empty(fixture.Store.Orders);
     }
 
-    // Review 2: there is no SO approval/rejection. The only pre-allocation exit is Withdraw while
-    // the order is still Allocating; after Quoted the retailer rejects the quote instead.
+    // Withdraw remains pre-quote; Sales may also close their own failed shortage allocation.
     [Fact]
     public async Task Sales_can_withdraw_their_own_order_before_allocation_without_inventory_side_effect()
     {
@@ -433,6 +432,74 @@ public sealed class OrderServiceTests
 
         Assert.Equal(OrderStatuses.Withdrawn, again.Status);
         Assert.Equal(withdrawn.Version, again.Version);
+    }
+
+    [Fact]
+    public async Task Sales_can_withdraw_their_offline_shortage_order_and_replay_without_duplicate_effects()
+    {
+        var fixture = new Fixture();
+        var created = await fixture.SubmitOfflineAsync(10, 900m);
+        var order = Assert.Single(fixture.Store.Orders);
+        order.Status = OrderStatuses.OutOfStock;
+        var key = order.ClientOrderKey;
+        var hash = order.RequestHash;
+        var historyBefore = fixture.Store.History.Count;
+
+        var result = await fixture.Service.CancelAsync(created.Id, order.Version, fixture.SalesUserId,
+            SystemRoles.Sales, "Không đủ hàng theo yêu cầu", default);
+        var replay = await fixture.Service.CancelAsync(created.Id, created.Version, fixture.SalesUserId,
+            SystemRoles.Sales, "Không đủ hàng theo yêu cầu", default);
+
+        Assert.Equal(OrderStatuses.Withdrawn, result.Status);
+        Assert.Equal(result.Version, replay.Version);
+        Assert.Equal("Không đủ hàng theo yêu cầu", order.RejectionReason);
+        Assert.Equal(historyBefore + 1, fixture.Store.History.Count);
+        Assert.Equal(OrderStatuses.OutOfStock, fixture.Store.History.Last().FromStatus);
+        Assert.Equal(50m, fixture.Store.Balance.AvailableQuantity);
+        Assert.Equal(0, fixture.Inventory.ReleaseCalls);
+        Assert.Equal(1, fixture.PickingPlan.CancelCalls);
+        Assert.Equal(key, order.ClientOrderKey);
+        Assert.Equal(hash, order.RequestHash);
+        var retry = await fixture.SubmitOfflineAsync(10, 900m);
+        Assert.Equal(OrderStatuses.Withdrawn, retry.Status);
+        Assert.Single(fixture.Store.Orders);
+    }
+
+    [Fact]
+    public async Task Shortage_withdraw_requires_current_version_and_ownership()
+    {
+        var fixture = new Fixture();
+        var created = await fixture.CreateAsync(10);
+        var order = Assert.Single(fixture.Store.Orders);
+        order.Status = OrderStatuses.OutOfStock;
+        order.Version++;
+
+        var stale = await Assert.ThrowsAsync<OrderOperationException>(() => fixture.Service.CancelAsync(
+            created.Id, created.Version, fixture.SalesUserId, SystemRoles.Sales, "Thiếu hàng", default));
+        Assert.Equal("conflict", stale.Code);
+        var other = await Assert.ThrowsAsync<OrderOperationException>(() => fixture.Service.CancelAsync(
+            created.Id, order.Version, Guid.NewGuid(), SystemRoles.Sales, "Thiếu hàng", default));
+        Assert.Equal("forbidden", other.Code);
+        Assert.Equal(OrderStatuses.OutOfStock, order.Status);
+        Assert.Equal(0, fixture.PickingPlan.CancelCalls);
+    }
+
+    [Theory]
+    [InlineData(OrderStatuses.Quoted)]
+    [InlineData(OrderStatuses.PaymentPending)]
+    [InlineData(OrderStatuses.Delivering)]
+    [InlineData(OrderStatuses.AllocationFailed)]
+    [InlineData(OrderStatuses.AllocationConflict)]
+    public async Task Shortage_withdraw_does_not_open_cancellation_for_other_states(string status)
+    {
+        var fixture = new Fixture();
+        var created = await fixture.CreateAsync(10);
+        var order = Assert.Single(fixture.Store.Orders);
+        order.Status = status;
+        await Assert.ThrowsAsync<OrderOperationException>(() => fixture.Service.CancelAsync(
+            created.Id, order.Version, fixture.SalesUserId, SystemRoles.Sales, "Hủy", default));
+        Assert.Equal(status, order.Status);
+        Assert.Equal(0, fixture.PickingPlan.CancelCalls);
     }
 
     [Fact]

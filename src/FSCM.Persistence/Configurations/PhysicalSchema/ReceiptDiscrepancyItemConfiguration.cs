@@ -16,6 +16,7 @@ public sealed class ReceiptDiscrepancyItemConfiguration : IEntityTypeConfigurati
         builder.Property(entity => entity.ShipmentId).HasColumnType("uuid").IsRequired(false);
         builder.Property(entity => entity.AllocationPlanPriceId).HasColumnType("uuid").IsRequired(false);
         builder.Property(entity => entity.AllocationId).HasColumnType("uuid").IsRequired(false);
+        builder.Property(entity => entity.CartonCodes).HasColumnType("text[]").IsRequired(false);
         builder.Property(entity => entity.IssueType).HasMaxLength(30).IsRequired();
         builder.Property(entity => entity.ExpectedQuantity).HasPrecision(18, 3).IsRequired();
         builder.Property(entity => entity.ActualReceivedQuantity).HasPrecision(18, 3).IsRequired();
@@ -31,6 +32,7 @@ public sealed class ReceiptDiscrepancyItemConfiguration : IEntityTypeConfigurati
             .WithMany()
             .HasForeignKey(entity => entity.BatchId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<BatchQrLabel>().WithMany().HasForeignKey(entity => entity.BatchQrLabelId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<Allocation>()
             .WithMany()
             .HasForeignKey(entity => entity.AllocationId)

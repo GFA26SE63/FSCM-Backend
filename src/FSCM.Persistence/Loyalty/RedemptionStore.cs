@@ -145,6 +145,10 @@ public sealed class RedemptionStore(AppDbContext dbContext) : IRedemptionStore, 
         var redemption = await dbContext.RewardRedemptionRecords.SingleOrDefaultAsync(
             item => item.Id == redemptionId, cancellationToken)
             ?? throw LoyaltyOperationException.NotFound("Redemption request was not found.");
+        // Ownership is checked before replay: another retailer cannot confirm or read a completed request.
+        if (targetStatus == "Completed" && !await dbContext.RetailerRecords.AsNoTracking().AnyAsync(
+                item => item.Id == redemption.RetailerId && item.UserAccountId == actorUserId, cancellationToken))
+            throw LoyaltyOperationException.Forbidden("Chỉ điểm bán sở hữu yêu cầu được xác nhận đã nhận quà.");
         var reward = await dbContext.LoyaltyRewardRecords.SingleAsync(
             item => item.Id == redemption.LoyaltyRewardId, cancellationToken);
         var loyalty = await dbContext.RetailerLoyaltyRecords.SingleOrDefaultAsync(

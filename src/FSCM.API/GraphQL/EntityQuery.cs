@@ -14,6 +14,8 @@ using FSCM.Persistence.DbContexts;
 using FSCM.Persistence.Inventory;
 using FSCM.Persistence.Shipments;
 using HotChocolate.Data;
+using HotChocolate.Language;
+using HotChocolate.Resolvers;
 using HotChocolate.Types;
 using Microsoft.EntityFrameworkCore;
 using InventoryBatchEntity = FSCM.Domain.Entities.Batch;
@@ -322,7 +324,14 @@ public sealed class EntityQuery(EntityQueryAccess access)
     [UsePaging(typeof(DomainEntityObjectType<PromotionRetailer>), ConnectionName = "EntityPromotionRetailers", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<PromotionRetailer> PromotionRetailers([Service] IEntityQueryService source) => source.Query<PromotionRetailer>(access);
     [UsePaging(typeof(DomainEntityObjectType<SalesOrder>), ConnectionName = "EntitySalesOrders", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
-    public IQueryable<SalesOrder> SalesOrders([Service] IEntityQueryService source) => source.Query<SalesOrder>(access);
+    public IQueryable<SalesOrder> SalesOrders([Service] IEntityQueryService source, IResolverContext context)
+    {
+        // Hot Chocolate appends sorting to an already ordered query. With an explicit sort,
+        // let it add the first ordering so the selected column takes precedence over the ID.
+        var order = context.ArgumentLiteral<IValueNode>("order");
+        var useDefaultOrder = order is NullValueNode or ListValueNode { Items.Count: 0 };
+        return source.Query<SalesOrder>(access, orderByPrimaryKey: useDefaultOrder);
+    }
     [UsePaging(typeof(DomainEntityObjectType<SalesOrderLine>), ConnectionName = "EntitySalesOrderLines", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<SalesOrderLine> SalesOrderLines([Service] IEntityQueryService source) => source.Query<SalesOrderLine>(access);
     [UsePaging(typeof(DomainEntityObjectType<OrderPromotion>), ConnectionName = "EntityOrderPromotions", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]

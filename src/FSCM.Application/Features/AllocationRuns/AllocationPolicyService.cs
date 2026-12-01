@@ -3,6 +3,8 @@ using FSCM.Application.Features.DeliveryEta;
 using FSCM.Application.Features.Orders;
 using FSCM.Domain.Allocation;
 using FSCM.Application.Features.Maps;
+using FSCM.Application.Features.Inventory;
+using FSCM.Application.Features.Shipments;
 using FSCM.Application.Features.TransitTables;
 
 namespace FSCM.Application.Features.AllocationRuns;
@@ -77,11 +79,14 @@ public class AllocationPolicyService(IOrderStore store, DeliveryEtaService eta, 
         public void Dispose() => owner.Value = previous;
     }
 
+    public virtual Task<EtaResult?> EstimateDispatchAsync(Guid warehouseId, Guid retailerId,
+        DateTimeOffset departureAt, CancellationToken ct) => ResolveRouteAsync(warehouseId, retailerId, departureAt, ct, departingNow: true);
+
     private async Task<EtaResult?> ResolveRouteAsync(Guid warehouseId, Guid retailerId,
-        DateTimeOffset at, CancellationToken ct)
+        DateTimeOffset at, CancellationToken ct, bool departingNow = false)
     {
         ct.ThrowIfCancellationRequested();
-        try { return await eta.EstimateAsync(new(warehouseId, retailerId, at), ct); }
+        try { return await eta.EstimateAsync(new(warehouseId, retailerId, at, DepartingNow: departingNow), ct); }
         catch (DeliveryEtaOperationException e) when (e.Code is "not_found" or "conflict")
         {
             if (!e.CanRefreshDistance) return null;
@@ -105,7 +110,7 @@ public class AllocationPolicyService(IOrderStore store, DeliveryEtaService eta, 
         try
         {
             return await eta.EstimateAsync(new(warehouseId, retailerId, at,
-                AllowStaleDistance: allowStaleDistance), ct);
+                AllowStaleDistance: allowStaleDistance, DepartingNow: departingNow), ct);
         }
         catch (DeliveryEtaOperationException e) when (e.Code is "not_found" or "conflict") { return null; }
         catch (TransitTableOperationException e) when (e.Code == "not_found") { return null; }
@@ -114,6 +119,44 @@ public class AllocationPolicyService(IOrderStore store, DeliveryEtaService eta, 
 
 public sealed class AllocationDeliveryGuard(IOrderStore store, AllocationPolicyService policy, TimeProvider clock)
 {
+    public async Task ValidateDispatchAsync(ShipmentView shipment, DateTimeOffset departureAt, CancellationToken ct,
+        bool useOriginalDeadline = true)
+    {
+        var view = await store.FindAsync(shipment.Order.Id, false, ct)
+            ?? throw ShipmentOperationException.Conflict("Không tìm thấy đơn để kiểm tra điều kiện giao.");
+        var route = await policy.EstimateDispatchAsync(shipment.Shipment.WarehouseId, shipment.Order.RetailerId, departureAt, ct);
+        if (route is not { IsWithinServingDistance: true })
+            throw ShipmentOperationException.Conflict("Chuyến hàng không có tuyến giao hợp lệ để kiểm tra ETA/MLOR.");
+
+        var arrival = route.EstimatedArrivalAt;
+        var arrivalDate = DateOnly.FromDateTime(arrival.ToOffset(TimeSpan.FromHours(7)).DateTime);
+        var engine = new AllocationEngine(await policy.WeightsAsync(ct));
+        var deadline = !useOriginalDeadline || shipment.Shipment.ReplacementCaseId.HasValue ||
+            shipment.Shipment.RetryOfShipmentId.HasValue || shipment.Shipment.BackorderPart > 0
+            ? null : view.Order.RequestedDeliveryDate;
+        foreach (var group in shipment.Lines.GroupBy(item => item.OrderLineId))
+        {
+            var line = view.Lines.SingleOrDefault(item => item.Line.Id == group.Key)?.Line
+                ?? throw ShipmentOperationException.Conflict("Không tìm thấy dòng đơn của carton trên chuyến.");
+            var product = await store.FindPublishedProductAsync(line.ProductId, ct)
+                ?? throw ShipmentOperationException.Conflict("Sản phẩm không còn được phép giao.");
+            var positions = await store.ListCandidatesAsync(product.Id, ct);
+            foreach (var outgoing in group)
+            {
+                var position = positions.SingleOrDefault(item => item.Batch.Id == outgoing.BatchId &&
+                    item.Warehouse.Id == shipment.Shipment.WarehouseId);
+                if (position is null || position.ActiveLockedQuantity > 0 || position.Batch.ExpiryStatus == BatchExpiryStatuses.Expired ||
+                    !engine.Allocate(new(line.SkuSnapshot, outgoing.Quantity, product.ShelfLifeHours,
+                            line.MlorMinimumLifeRatio, deadline, line.MlorMinimumLifeHours),
+                        [new(position.Batch.Id, position.Batch.BatchCode, position.Warehouse.Id, position.Warehouse.Code,
+                            BatchExpiration.ExclusiveEnd(position.Batch.ExpirationDate), outgoing.Quantity,
+                            route.DistanceMeters, arrival, arrivalDate)]).IsFullyAllocated)
+                    throw ShipmentOperationException.Conflict(
+                        $"Lô {outgoing.BatchCode} của {line.SkuSnapshot} trên chuyến không còn đạt ETA/MLOR.");
+            }
+        }
+    }
+
     public async Task ValidateAsync(Guid orderId, CancellationToken ct)
     {
         var view = await store.FindAsync(orderId, false, ct)

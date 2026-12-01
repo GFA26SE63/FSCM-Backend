@@ -149,6 +149,29 @@ public sealed class ShipmentServiceTests
     }
 
     [Fact]
+    public async Task Clearing_assignment_before_dispatch_preserves_issued_stock_and_records_reason()
+    {
+        var fixture = new Fixture();
+        fixture.AddCompletedPickingList(fixture.WarehouseA, totalPicked: 8);
+        var part = (await fixture.Service.ListAsync(
+            Guid.Empty, SystemRoles.Operator, fixture.Order.Id, null, null, default)).Single();
+        var assigned = await fixture.Service.AssignAsync(part.Id,
+            new AssignShipmentData(fixture.DriverA.Id, fixture.VehicleA.Id, part.Version),
+            SystemRoles.Operator, default);
+        fixture.Store.Shipments.Single().Status = ShipmentStatuses.Issued;
+
+        var result = await fixture.Service.AssignAsync(part.Id,
+            new AssignShipmentData(null, null, assigned.Version, "Xe cần bảo trì"),
+            SystemRoles.Operator, default, Guid.NewGuid());
+
+        Assert.Equal(ShipmentStatuses.Issued, result.Status);
+        Assert.Null(result.DriverId);
+        Assert.Null(result.VehicleId);
+        Assert.Null(result.AssignedAt);
+        Assert.Contains("Xe cần bảo trì", fixture.Store.History.Single().Reason);
+    }
+
+    [Fact]
     public async Task Assign_rejects_driver_from_another_warehouse()
     {
         var fixture = new Fixture();
@@ -214,6 +237,35 @@ public sealed class ShipmentServiceTests
         Assert.Single(fixture.Store.LabelEvents);
         Assert.Equal(QrLabelEventTypes.Dispatched, fixture.Store.LabelEvents[0].EventType);
         Assert.Equal(inventoryTransactionsBeforeDispatch, fixture.Store.InventoryTransactions.Count);
+    }
+
+    [Fact]
+    public async Task Dispatch_rejects_cartons_from_an_unexpected_batch_before_updating_inventory_or_labels()
+    {
+        var fixture = new Fixture();
+        var (shipment, _, _) = fixture.AddReadyShipment(fixture.WarehouseA, 8);
+        var issued = await fixture.Service.ConfirmIssueAsync(
+            shipment.Id, new ConfirmShipmentIssueData(shipment.Version), Guid.NewGuid(),
+            SystemRoles.WarehouseKeeper, default);
+        var label = new BatchQrLabel
+        {
+            Id = Guid.NewGuid(), BatchId = Guid.NewGuid(), CurrentWarehouseId = fixture.WarehouseA,
+            QrCode = "TEM-009001", Quantity = 8, Status = QrLabelStatuses.Picked, Version = 1
+        };
+        fixture.Store.Labels.Add(new ShipmentLabelView(label, label.BatchId));
+        var assigned = await fixture.Service.AssignAsync(
+            shipment.Id, new AssignShipmentData(fixture.DriverA.Id, fixture.VehicleA.Id, issued.Version),
+            SystemRoles.Operator, default);
+        var before = fixture.Store.InventoryTransactions.Count;
+
+        var error = await Assert.ThrowsAsync<ShipmentOperationException>(() => fixture.Service.DispatchAsync(
+            shipment.Id, new DispatchShipmentData(assigned.Version), Guid.NewGuid(), SystemRoles.Operator, default));
+
+        Assert.Equal("conflict", error.Code);
+        Assert.Equal(ShipmentStatuses.Issued, shipment.Status);
+        Assert.Equal(QrLabelStatuses.Picked, label.Status);
+        Assert.Equal(before, fixture.Store.InventoryTransactions.Count);
+        Assert.Empty(fixture.Store.LabelEvents);
     }
 
     [Fact]
@@ -306,6 +358,118 @@ public sealed class ShipmentServiceTests
             "receipt-full-1", fixture.RetailerUserId, SystemRoles.Retailer, default);
         Assert.Equal(result.Receipt.Id, retry.Receipt!.Id);
         Assert.Single(fixture.Store.Receipts);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Partial_delivery_outcome_keeps_refused_stock_in_transit_and_only_marks_actual_missing(int missing)
+    {
+        var fixture = new Fixture();
+        var (shipment, line, batchId, _) = fixture.AddDeliveringShipment(quantity: 10);
+        var stored = fixture.Store.Shipments.Single();
+        stored.DispatchedAt = DateTimeOffset.UtcNow;
+        stored.DriverId = fixture.DriverA.Id;
+        stored.VehicleId = fixture.VehicleA.Id;
+        fixture.Store.Labels.Clear();
+        var codes = Enumerable.Range(1, 10).Select(i => $"CID-{i:D6}").ToArray();
+        foreach (var code in codes)
+            fixture.Store.Labels.Add(new ShipmentLabelView(new BatchQrLabel
+            {
+                Id = Guid.NewGuid(), BatchId = batchId, CurrentWarehouseId = fixture.WarehouseA,
+                QrCode = code, Quantity = 1, Status = QrLabelStatuses.InTransit
+            }, batchId));
+        var data = new RecordDeliveryOutcomeData(Guid.NewGuid(), shipment.Version, "Khách nhận 6 thùng", "POD-1",
+            codes[..6], codes[6..(10 - missing)], codes[(10 - missing)..], false);
+
+        var result = await fixture.Service.RecordDeliveryOutcomeAsync(shipment.Id, data,
+            fixture.RetailerUserId, SystemRoles.Retailer, default);
+        var retry = await fixture.Service.RecordDeliveryOutcomeAsync(shipment.Id, data,
+            fixture.RetailerUserId, SystemRoles.Retailer, default);
+
+        Assert.Equal(ShipmentStatuses.Exception, result.Status);
+        Assert.Equal(6, result.ReceivedQuantity);
+        Assert.Equal(4 - missing, result.DeliveryOutcome!.OnVehicleQuantity);
+        Assert.Equal(missing, result.DeliveryOutcome.MissingQuantity);
+        Assert.Equal(result.DeliveryOutcome, retry.DeliveryOutcome);
+        Assert.Equal(6 + missing, fixture.Store.LabelEvents.Count);
+        Assert.Equal(4 - missing, fixture.Store.Labels.Count(label => label.Label.Status == QrLabelStatuses.InTransit));
+        Assert.Equal(missing, fixture.Store.Labels.Count(label => label.Label.Status == QrLabelStatuses.Missing));
+        Assert.Empty(fixture.Store.InventoryTransactions);
+        Assert.NotEqual(OrderStatuses.Delivered, fixture.Order.Status);
+
+        if (missing == 0)
+        {
+            var actorId = Guid.NewGuid();
+            var schedule = await fixture.Service.ScheduleDeliveryRetryAsync(shipment.Id,
+                new(result.Version, Now), actorId, SystemRoles.Operator, default);
+            var retryShipment = await fixture.Service.StartDeliveryRetryAsync(shipment.Id, schedule.Version, actorId, SystemRoles.Operator, default);
+            Assert.Equal(4, retryShipment.RetryQuantity);
+            var confirmed = await fixture.Service.ConfirmReceiptAsync(shipment.Id,
+                new(codes[6..], [new(line.OrderLineId, batchId, 4, 0)], retryShipment.Version, null),
+                "partial-retry", fixture.RetailerUserId, SystemRoles.Retailer, default);
+            Assert.Equal(10, confirmed.ReceivedQuantity);
+            Assert.Equal(10, confirmed.Receipt!.QrCodes.Count);
+            Assert.Equal(10, fixture.Store.LabelEvents.Count);
+            Assert.Empty(fixture.Store.InventoryTransactions);
+        }
+    }
+
+    [Fact]
+    public async Task Refusal_can_be_scheduled_and_retried_without_a_second_stock_issue()
+    {
+        var fixture = new Fixture();
+        var (part, line, batchId, qrCode) = fixture.AddDeliveringShipment(quantity: 8);
+        var shipment = fixture.Store.Shipments.Single();
+        shipment.DriverId = fixture.DriverA.Id;
+        shipment.VehicleId = fixture.VehicleA.Id;
+        shipment.DispatchedAt = Now.AddHours(-1);
+        var refusal = new RecordDeliveryOutcomeData(Guid.NewGuid(), part.Version, "Khách vắng mặt", "Biên bản giao",
+            [], [], [], true);
+        var actor = Guid.NewGuid();
+        var outcome = await fixture.Service.RecordDeliveryOutcomeAsync(part.Id, refusal, actor, SystemRoles.Operator, default);
+        await Assert.ThrowsAsync<ShipmentOperationException>(() => fixture.Service.ResolveExceptionAsync(part.Id,
+            new("Bỏ qua", outcome.Version), actor, SystemRoles.Operator, default));
+
+        var scheduled = await fixture.Service.ScheduleDeliveryRetryAsync(part.Id,
+            new(outcome.Version, Now), actor, SystemRoles.Operator, default);
+        Assert.Equal(Now, scheduled.DeliveryOutcome!.ScheduledRetryAt);
+        var retry = await fixture.Service.StartDeliveryRetryAsync(part.Id, scheduled.Version, actor, SystemRoles.Operator, default);
+        Assert.Equal(ShipmentStatuses.Delivering, retry.Status);
+        Assert.Equal(fixture.DriverA.Id, retry.DriverId);
+        Assert.Equal(QrLabelStatuses.InTransit, fixture.Store.Labels.Single().Label.Status);
+        Assert.Empty(fixture.Store.InventoryTransactions);
+        Assert.Empty(fixture.Store.LabelEvents);
+
+        var received = await fixture.Service.ConfirmReceiptAsync(part.Id,
+            new([qrCode], [new(line.OrderLineId, batchId, 8, 0)], retry.Version, null),
+            "refusal-retried", fixture.RetailerUserId, SystemRoles.Retailer, default);
+        Assert.Equal(ShipmentStatuses.Received, received.Status);
+        Assert.Equal(8, received.ReceivedQuantity);
+        Assert.Contains(refusal.AttemptId.ToString(), shipment.DeliveryOutcomeJson);
+    }
+
+    [Fact]
+    public void Unresolved_delivery_exception_stays_in_the_active_dispatch_list()
+    {
+        var order = new SalesOrder { Id = Guid.NewGuid(), OrderCode = "DH-1" };
+        var part = new ShipmentReadinessPartResult(Guid.NewGuid(), "SHIP-1", Guid.NewGuid(), "WH-A",
+            ShipmentStatuses.Exception, "Hàng còn trên xe", true);
+        Assert.False(ShipmentService.ComposeReadiness(order, [part], [], true).IsHistory);
+    }
+
+    [Fact]
+    public async Task Retailer_cannot_record_an_outcome_for_another_order()
+    {
+        var fixture = new Fixture();
+        var (shipment, _, _, _) = fixture.AddDeliveringShipment(quantity: 8);
+        fixture.Store.ViewableOrders.Clear();
+        var error = await Assert.ThrowsAsync<ShipmentOperationException>(() =>
+            fixture.Service.RecordDeliveryOutcomeAsync(shipment.Id,
+                new(Guid.NewGuid(), shipment.Version, "Từ chối", null, [], [], [], true),
+                Guid.NewGuid(), SystemRoles.Retailer, default));
+        Assert.Equal("forbidden", error.Code);
+        Assert.Null(fixture.Store.Shipments.Single().DeliveryOutcomeJson);
     }
 
     [Fact]
@@ -1025,6 +1189,7 @@ public sealed class ShipmentServiceTests
         public Task<bool> IsTransportResourceBusyAsync(Guid driverId, Guid vehicleId, Guid? excludedShipmentId, CancellationToken ct) =>
             Task.FromResult(TransportBusy);
         public List<Shipment> Shipments { get; } = [];
+        public List<OrderStatusHistory> History { get; } = [];
         public List<ReceiptConfirmation> Receipts { get; } = [];
         public List<ReceiptConfirmationItem> ReceiptLines { get; } = [];
         public List<ReceiptConfirmationQrLabel> ReceiptLabels { get; } = [];
@@ -1131,7 +1296,7 @@ public sealed class ShipmentServiceTests
         public void AddReceiptLine(ReceiptConfirmationItem line) => ReceiptLines.Add(line);
         public void AddReceiptQrLabel(ReceiptConfirmationQrLabel qrLabel) => ReceiptLabels.Add(qrLabel);
         public void AddLabelEvent(QrLabelEvent labelEvent) => LabelEvents.Add(labelEvent);
-        public void AddOrderHistory(OrderStatusHistory history) { }
+        public void AddOrderHistory(OrderStatusHistory history) => History.Add(history);
 
         public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken) =>

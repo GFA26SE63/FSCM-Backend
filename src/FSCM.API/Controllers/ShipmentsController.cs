@@ -2,6 +2,7 @@ using System.Security.Claims;
 using FSCM.API.Contracts.Shipments;
 using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Authorization;
+using FSCM.Persistence.WarehouseWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -53,9 +54,11 @@ public sealed class ShipmentsController(ShipmentService service) : ControllerBas
     [HttpPatch("{id:guid}/exception")]
     public Task<ShipmentResult> FlagException(
         Guid id, [FromBody] FlagShipmentExceptionRequest request, CancellationToken cancellationToken) =>
-        service.FlagExceptionAsync(id,
-            new FlagShipmentExceptionData(request.Reason, request.ExpectedVersion),
-            GetActorRole(), cancellationToken);
+        request.Outcome is { } outcome
+            ? service.RecordDeliveryOutcomeAsync(id, outcome, GetActorUserId(), GetActorRole(), cancellationToken)
+            : service.FlagExceptionAsync(id,
+                new FlagShipmentExceptionData(request.Reason, request.ExpectedVersion),
+                GetActorRole(), cancellationToken);
 
     /// <summary>F92: settle a shipment exception; the part leaves Exception and the order can reach Delivered.</summary>
     [Authorize]
@@ -71,8 +74,8 @@ public sealed class ShipmentsController(ShipmentService service) : ControllerBas
     public Task<ShipmentResult> Assign(
         Guid id, [FromBody] AssignShipmentRequest request, CancellationToken cancellationToken) =>
         service.AssignAsync(id,
-            new AssignShipmentData(request.DriverId, request.VehicleId, request.ExpectedVersion),
-            GetActorRole(), cancellationToken);
+            new AssignShipmentData(request.DriverId, request.VehicleId, request.ExpectedVersion, request.Reason),
+            GetActorRole(), cancellationToken, GetActorUserId());
 
     /// <summary>
     /// Starts delivery after stock has been issued and a driver/vehicle have been assigned.
@@ -82,9 +85,16 @@ public sealed class ShipmentsController(ShipmentService service) : ControllerBas
     [Authorize]
     [HttpPost("{id:guid}/dispatch")]
     public Task<ShipmentResult> Dispatch(
-        Guid id, [FromBody] DispatchShipmentRequest request, CancellationToken cancellationToken) =>
-        service.DispatchAsync(id, new DispatchShipmentData(request.ExpectedVersion),
-            GetActorUserId(), GetActorRole(), cancellationToken);
+        Guid id, [FromBody] DispatchShipmentRequest request, CancellationToken cancellationToken)
+    {
+        var actor = GetActorUserId();
+        var role = GetActorRole();
+        if (request.ScheduledRetryAt is { } scheduledAt)
+            return service.ScheduleDeliveryRetryAsync(id, new(request.ExpectedVersion, scheduledAt), actor, role, cancellationToken);
+        if (request.StartRetry)
+            return service.StartDeliveryRetryAsync(id, request.ExpectedVersion, actor, role, cancellationToken);
+        return service.DispatchAsync(id, new DispatchShipmentData(request.ExpectedVersion), actor, role, cancellationToken);
+    }
 
     /// <summary>
     /// F61: confirms actual received and damaged quantities for one warehouse shipment.
@@ -96,16 +106,23 @@ public sealed class ShipmentsController(ShipmentService service) : ControllerBas
     public Task<ShipmentResult> ConfirmReceipt(
         Guid id,
         [FromBody] ConfirmShipmentReceiptRequest request,
-        [FromHeader(Name = "Idempotency-Key")] string operationKey,
+        [FromHeader(Name = "Idempotency-Key")] string? operationKey,
         CancellationToken cancellationToken) =>
-        service.ConfirmReceiptAsync(id,
-            new ConfirmShipmentReceiptData(
-                request.QrCodes,
-                request.Lines.Select(line => new ConfirmShipmentReceiptLineData(
-                    line.OrderLineId, line.BatchId, line.ReceivedQuantity, line.DamagedQuantity)).ToArray(),
-                request.ExpectedVersion,
-                request.Note),
-            operationKey, GetActorUserId(), GetActorRole(), cancellationToken);
+        request.Outcome is { } outcome
+            ? service.RecordDeliveryOutcomeAsync(id, outcome, GetActorUserId(), GetActorRole(), cancellationToken)
+            : service.ConfirmReceiptAsync(id,
+                new ConfirmShipmentReceiptData(
+                    request.QrCodes ?? [],
+                    (request.Lines ?? []).Select(line => new ConfirmShipmentReceiptLineData(
+                        line.OrderLineId, line.BatchId, line.ReceivedQuantity, line.DamagedQuantity)).ToArray(),
+                    request.ExpectedVersion,
+                    request.Note),
+                operationKey ?? string.Empty, GetActorUserId(), GetActorRole(), cancellationToken);
+
+    [HttpPost("{id:guid}/receipt/correct")]
+    public Task<ShipmentResult> CorrectReceipt(Guid id, CorrectShipmentReceiptRequest request, [FromServices] WarehouseWorkService work,
+        [FromServices] IShipmentStore store, CancellationToken ct) =>
+        work.CorrectShipmentReceiptAsync(id, request, GetActorUserId(), GetActorRole(), store, ct);
 
     private Guid GetActorUserId() =>
         Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)

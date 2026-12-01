@@ -24,6 +24,16 @@ public interface IIdentityStore
 
     Task<UserCredential?> FindCredentialAsync(Guid userId, CancellationToken cancellationToken);
 
+    async Task<IReadOnlyDictionary<Guid, DateTimeOffset>> GetLoginLockoutsAsync(
+        Guid[] userIds, DateTimeOffset now, CancellationToken ct)
+    {
+        var lockouts = new Dictionary<Guid, DateTimeOffset>();
+        foreach (var id in userIds)
+            if ((await FindCredentialAsync(id, ct))?.LockoutEndAt is { } end && end > now)
+                lockouts[id] = end;
+        return lockouts;
+    }
+
     Task<RefreshToken?> FindRefreshTokenAsync(string tokenHash, CancellationToken cancellationToken);
 
     Task<AccountToken?> FindAccountTokenAsync(

@@ -4,6 +4,7 @@ using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
+using FSCM.Persistence.WarehouseWork;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
 using System.Text;
@@ -12,14 +13,26 @@ using FSCM.Application.Features.Deliveries;
 
 namespace FSCM.Persistence.Complaints;
 
-public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
+public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
 {
+    // Read the optional carton column by name from the row JSON during rollout.
+    // PostgreSQL then returns an empty array on both legacy rows and pre-migration schemas.
+    private IQueryable<ReceiptDiscrepancyItem> ReadItems() =>
+        db.ReceiptDiscrepancyItemRecords.FromSqlRaw("""
+            SELECT item."Id", item."ReceiptDiscrepancyId", item."BatchId", item."ShipmentId",
+                   (to_jsonb(item) ->> 'BatchQrLabelId')::uuid AS "BatchQrLabelId",
+                   item."AllocationPlanPriceId", item."AllocationId", item."IssueType",
+                   item."ExpectedQuantity", item."ActualReceivedQuantity", item."FinalUnitPrice",
+                   item."AdjustmentAmount", item."EvidenceBlobUrl", item."Note",
+                   ARRAY(SELECT jsonb_array_elements_text(NULLIF(to_jsonb(item) -> 'CartonCodes', 'null'::jsonb))) AS "CartonCodes"
+            FROM "RECEIPT_DISCREPANCY_ITEM" AS item
+            """).AsNoTracking();
+
     public async Task<IReadOnlyCollection<ComplaintTarget>> ListTargetsAsync(Guid actor, Guid orderId, DateTimeOffset now, CancellationToken ct)
     {
         var owned = await (from o in db.SalesOrderRecords join r in db.RetailerRecords on o.RetailerId equals r.Id
-            where o.Id == orderId && r.UserAccountId == actor select new { o.Id, o.PaymentMethod }).SingleOrDefaultAsync(ct);
-        if (owned is null) throw ComplaintOperationException.NotFound("Không tìm thấy đơn của cửa hàng.");
-        if (IsCredit(owned.PaymentMethod) && await HasCollectedPaymentAsync(orderId, ct)) return [];
+            where o.Id == orderId && r.UserAccountId == actor select o.Id).AnyAsync(ct);
+        if (!owned) throw ComplaintOperationException.NotFound("Không tìm thấy đơn của cửa hàng.");
         var windowDays = await ClaimWindowDaysAsync(ct);
         var rows = await (from receipt in db.ReceiptConfirmationRecords
             join part in db.ShipmentRecords on receipt.ShipmentId equals part.Id
@@ -29,26 +42,59 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
             join batch in db.BatchRecords on item.BatchId equals batch.Id
             join pick in db.PickingItemRecords on part.PickingListId equals pick.PickingListId
             join allocation in db.AllocationRecords on pick.AllocationId equals allocation.Id
-            join link in db.ReceiptConfirmationQrLabelRecords on receipt.Id equals link.ReceiptConfirmationId
-            join label in db.BatchQrLabelRecords on link.BatchQrLabelId equals label.Id
+            join fallback in db.BatchQrLabelRecords on item.BatchQrLabelId equals fallback.Id
+            let scanned = (from link in db.ReceiptConfirmationQrLabelRecords
+                join label in db.BatchQrLabelRecords on link.BatchQrLabelId equals label.Id
+                where link.ReceiptConfirmationId == receipt.Id && label.BatchId == item.BatchId && label.Status != "Split"
+                orderby label.Status == "Delivered" descending, label.QrCode select label.QrCode).FirstOrDefault()
             where receipt.SalesOrderId == orderId && receipt.ShipmentId != null
                 && (receipt.Status == ReceiptConfirmationStatuses.Confirmed || receipt.Status == ReceiptConfirmationStatuses.Exception)
-                && allocation.SalesOrderLineId == line.Id && pick.SourceBatchId == item.BatchId && label.BatchId == item.BatchId
-            select new ComplaintTarget(part.Id, part.ShipmentCode, allocation.Id, product.Sku,
-                product.Name, batch.BatchCode, label.QrCode, item.ExpectedQuantity,
-                item.ReceivedQuantity + item.DamagedQuantity, 0, 0, receipt.ConfirmedAt)).ToArrayAsync(ct);
-        rows = rows.Select(t => t with { ClaimDeadline = t.ClaimDeadline!.Value.AddDays(windowDays) })
-            .Where(t => now <= t.ClaimDeadline).ToArray();
-        var allocationIds = rows.Select(x => x.AllocationId).Distinct().ToArray();
-        var prior = await (from d in db.ReceiptDiscrepancyRecords join i in db.ReceiptDiscrepancyItemRecords on d.Id equals i.ReceiptDiscrepancyId
-            where i.AllocationId.HasValue && allocationIds.Contains(i.AllocationId.Value) && d.Status != "Rejected" && d.Status != "Cancelled"
-            select new { i.AllocationId, SettlementMethod = d.ApprovedSettlementMethod ?? d.SettlementMethod, d.RequestType, d.RequiresCollection,
-                Quantity = d.HandledQuantity ?? d.ApprovedQuantity ?? d.RequestedQuantity }).ToArrayAsync(ct);
-        return rows.GroupBy(t => t.AllocationId).Select(g => g.OrderBy(t => t.LabelCode).First()).Select(t => t with {
-            RemainingClaimableQuantity = Math.Max(0, t.ExpectedQuantity - prior.Where(p => p.AllocationId == t.AllocationId && p.SettlementMethod != "None").Sum(p => p.Quantity)),
-            RemainingReturnableQuantity = Math.Max(0, t.ReceivedQuantity - prior.Where(p => p.AllocationId == t.AllocationId && (p.RequestType != "Complaint" || p.RequiresCollection)).Sum(p => p.Quantity))
-        }).Where(t => t.RemainingClaimableQuantity > 0 || t.RemainingReturnableQuantity > 0).ToArray();
+                && allocation.SalesOrderLineId == line.Id && pick.SourceBatchId == item.BatchId
+                && (scanned != null || (item.ReceivedQuantity == 0 && item.MissingQuantity > 0))
+            select new { ReceiptId = receipt.Id, Target = new ComplaintTarget(part.Id, part.ShipmentCode, allocation.Id, product.Sku,
+                product.Name, batch.BatchCode, scanned ?? fallback.QrCode, item.ExpectedQuantity,
+                item.ReceivedQuantity + item.DamagedQuantity, 0, 0, receipt.ConfirmedAt), item.BatchId, allocation.AllocatedQuantity }).ToArrayAsync(ct);
+        var receiptIds = rows.Select(row => row.ReceiptId).Distinct().ToArray();
+        var scannedLabels = (await (from link in db.ReceiptConfirmationQrLabelRecords
+            join label in db.BatchQrLabelRecords on link.BatchQrLabelId equals label.Id
+            where receiptIds.Contains(link.ReceiptConfirmationId) && label.Status != "Split"
+            select new { link.ReceiptConfirmationId, label.BatchId, label.QrCode, label.Quantity }).ToArrayAsync(ct))
+            .ToLookup(row => (row.ReceiptConfirmationId, row.BatchId));
+        var cutoff = now.AddDays(-windowDays);
+        var targets = rows.Where(row => row.Target.ClaimDeadline >= cutoff)
+            .Select(row =>
+            {
+                var labels = scannedLabels[(row.ReceiptId, row.BatchId)];
+                return new ClaimTarget(row.Target with
+                {
+                    CartonCodes = labels.Where(label => label.Quantity == 1).Select(label => label.QrCode).Order().ToArray(),
+                    AllowsManualQuantity = !labels.Any(label => label.Quantity == 1) && labels.Any(label => label.Quantity > 1)
+                }, row.BatchId, row.AllocatedQuantity);
+            })
+            .Concat(await RedeliveryTargetsAsync(orderId, null, cutoff, ct))
+            .GroupBy(row => (row.Target.ShipmentId, row.Target.AllocationId, row.BatchId, row.LabelId))
+            .Select(group => group.OrderBy(row => row.Target.LabelCode).First()).ToArray();
+        var allocationIds = targets.Select(row => row.Target.AllocationId).Distinct().ToArray();
+        var prior = (await ClaimBudgets().Where(row => row.AllocationId.HasValue && allocationIds.Contains(row.AllocationId.Value))
+            .ToArrayAsync(ct)).ToLookup(row => row.AllocationId);
+        return targets.Select(row =>
+        {
+            var target = row.Target;
+            var claims = prior[target.AllocationId];
+            var local = claims.Where(claim => claim.ShipmentId == target.ShipmentId && claim.BatchId == row.BatchId && (!row.LabelId.HasValue || claim.LabelId == row.LabelId)).ToArray();
+            var remaining = Math.Max(0, Math.Min(target.ExpectedQuantity - local.Sum(claim => claim.Quantity),
+                row.AllocationQuantity - claims.Sum(claim => claim.Quantity)));
+            return target with
+            {
+                ClaimDeadline = target.ClaimDeadline!.Value.AddDays(windowDays),
+                CartonCodes = target.CartonCodes.Except(claims.SelectMany(claim => claim.CartonCodes ?? [])).ToArray(),
+                RemainingClaimableQuantity = remaining,
+                RemainingReturnableQuantity = Math.Max(0, Math.Min(remaining,
+                    target.ReceivedQuantity - local.Where(claim => claim.RequestType != "Complaint" || claim.RequiresCollection).Sum(claim => claim.Quantity)))
+            };
+        }).Where(row => row.RemainingClaimableQuantity > 0).ToArray();
     }
+
     public async Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken ct)
     {
         if (db.Database.CurrentTransaction is not null) { await operation(ct); return; }
@@ -103,8 +149,6 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
             ?? throw ComplaintOperationException.Forbidden("The account is not linked to an active retailer.");
         var order = await db.SalesOrderRecords.SingleOrDefaultAsync(x => x.OrderCode == data.OrderCode && x.RetailerId == retailer.Id, ct)
             ?? throw ComplaintOperationException.NotFound("The delivered order was not found for this retailer.");
-        if (IsCredit(order.PaymentMethod) && await HasCollectedPaymentAsync(order.Id, ct))
-            throw ComplaintOperationException.Conflict("Đơn công nợ đã phát sinh thanh toán, không thể tạo yêu cầu.");
         if (data.SettlementMethod != RequiredSettlement(order.PaymentMethod))
             throw ComplaintOperationException.Validation("Phương án bồi hoàn không đúng với phương thức thanh toán của đơn.");
         var line = await (from l in db.SalesOrderLineRecords join p in db.ProductRecords on l.ProductId equals p.Id
@@ -131,69 +175,97 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
         var receiptItem = receiptRows[0].Item;
         if (now > receipt.ConfirmedAt.AddDays(await ClaimWindowDaysAsync(ct)))
             throw ComplaintOperationException.Conflict("Đã quá hạn gửi yêu cầu cho phần giao này.");
-        if (!await db.ReceiptConfirmationQrLabelRecords.AnyAsync(l => l.ReceiptConfirmationId == receipt.Id && l.BatchQrLabelId == label.Label.Id, ct))
+        var isMissingBatchReference = issueType == "Shortage" && data.RequestType == "Complaint" && !data.RequiresCollection
+            && label.Label.Id == receiptItem.BatchQrLabelId
+            && receiptItem.ExpectedQuantity > receiptItem.ReceivedQuantity + receiptItem.DamagedQuantity;
+        if (!isMissingBatchReference && !await db.ReceiptConfirmationQrLabelRecords.AnyAsync(l => l.ReceiptConfirmationId == receipt.Id && l.BatchQrLabelId == label.Label.Id, ct))
             throw ComplaintOperationException.Validation("Tem không thuộc phiếu nhận của phần hàng này.");
         var shipment = await db.ShipmentRecords.SingleOrDefaultAsync(x => x.Id == receipt.ShipmentId && x.SalesOrderId == order.Id, ct)
             ?? throw ComplaintOperationException.Conflict("The receipt shipment part was not found.");
-        var affected = data.RequestType == "Complaint" ? receiptItem.ExpectedQuantity - data.ActualQuantity
-            : data.AffectedQuantity ?? 0;
+        var requestedAllocationId = data.AllocationId ?? data.AllocationPlanPriceId;
+        var expected = receiptItem.ExpectedQuantity;
+        var received = receiptItem.ReceivedQuantity + receiptItem.DamagedQuantity;
+        Allocation allocation;
+        if (shipment.RetryOfShipmentId.HasValue)
+        {
+            var matches = (await RedeliveryTargetsAsync(order.Id, shipment.Id, receipt.ConfirmedAt, ct)).Where(row =>
+                row.BatchId == receiptItem.BatchId && row.LabelId == label.Label.Id &&
+                (!requestedAllocationId.HasValue || row.Target.AllocationId == requestedAllocationId)).ToArray();
+            if (matches.Length != 1)
+                throw ComplaintOperationException.Validation("Tem chưa khớp với phần phân bổ giá gốc của phiếu giao lại.");
+            if (issueType == "Shortage")
+                throw ComplaintOperationException.Validation("Phiếu giao lại này đã xác nhận nhận đủ. Hãy chọn hàng hỏng hoặc trả hàng.");
+            var match = matches[0];
+            expected = match.Target.ExpectedQuantity;
+            received = match.Target.ReceivedQuantity;
+            allocation = await db.AllocationRecords.AsNoTracking().SingleAsync(row => row.Id == match.Target.AllocationId, ct);
+        }
+        else
+        {
+            allocation = await (from item in db.PickingItemRecords.AsNoTracking()
+                                join source in db.AllocationRecords.AsNoTracking() on item.AllocationId equals source.Id
+                                where shipment.PickingListId.HasValue && item.PickingListId == shipment.PickingListId.Value &&
+                                      source.SalesOrderLineId == receiptItem.SalesOrderLineId && item.SourceBatchId == receiptItem.BatchId
+                                select source).SingleOrDefaultAsync(ct)
+                ?? throw ComplaintOperationException.Conflict("The received batch is not linked to an allocation price.");
+        }
+        if (requestedAllocationId.HasValue && requestedAllocationId.Value != allocation.Id)
+            throw ComplaintOperationException.Validation("Allocation does not belong to the shipment batch.");
+        var affected = data.RequestType == "Complaint" ? expected - data.ActualQuantity : data.AffectedQuantity ?? 0;
         if (affected <= 0 || decimal.Truncate(affected) != affected)
             throw ComplaintOperationException.Validation("Số thùng yêu cầu phải là số nguyên lớn hơn 0.");
-        var actual = receiptItem.ExpectedQuantity - affected;
-        if (actual < 0 || data.ActualQuantity > receiptItem.ExpectedQuantity)
+        if (isMissingBatchReference && affected > receiptItem.ExpectedQuantity - receiptItem.ReceivedQuantity - receiptItem.DamagedQuantity)
+            throw ComplaintOperationException.Validation("Số thùng thiếu vượt số đã ghi nhận trên phiếu nhận.");
+        var actual = expected - affected;
+        if (actual < 0 || data.ActualQuantity > expected)
             throw ComplaintOperationException.Validation("Actual quantity cannot exceed the received expectation.");
-        if (actual == receiptItem.ExpectedQuantity)
-            throw ComplaintOperationException.Validation(
-                "A complaint must identify at least one missing or unusable carton.");
-        if (receipt.ShipmentId is not Guid shipmentId)
-            throw ComplaintOperationException.Conflict("The receipt is not linked to a shipment part.");
-        if (data.ShipmentId.HasValue && data.ShipmentId.Value != shipmentId)
-            throw ComplaintOperationException.Validation("Shipment part does not belong to the receipt.");
-        var priceRow = await (from item in db.PickingItemRecords.AsNoTracking()
-                              join allocation in db.AllocationRecords.AsNoTracking() on item.AllocationId equals allocation.Id
-                              where shipment.PickingListId.HasValue
-                                    && item.PickingListId == shipment.PickingListId.Value
-                                    && allocation.SalesOrderLineId == receiptItem.SalesOrderLineId
-                                    && item.SourceBatchId == receiptItem.BatchId
-                              select new
-                              {
-                                  allocation.Id,
-                                  FinalNetUnitPrice = allocation.AllocatedQuantity == 0
-                                      ? 0
-                                      : allocation.NetAmount / allocation.AllocatedQuantity
-                              }).SingleOrDefaultAsync(ct)
-            ?? throw ComplaintOperationException.Conflict("The received batch is not linked to an allocation price.");
-        var requestedAllocationId = data.AllocationId ?? data.AllocationPlanPriceId;
-        if (requestedAllocationId.HasValue && requestedAllocationId.Value != priceRow.Id)
-            throw ComplaintOperationException.Validation("Allocation does not belong to the shipment batch.");
-        var adjustment = data.SettlementMethod == "None" ? 0 : Math.Round(affected * priceRow.FinalNetUnitPrice, 0,
-            MidpointRounding.AwayFromZero);
-        var previous = await (from d in db.ReceiptDiscrepancyRecords
-            join i in db.ReceiptDiscrepancyItemRecords on d.Id equals i.ReceiptDiscrepancyId
-            where i.AllocationId == priceRow.Id && d.Status != "Rejected" && d.Status != "Cancelled"
-            select new { d.Status, d.RequestType, d.RequiresCollection, SettlementMethod = d.ApprovedSettlementMethod ?? d.SettlementMethod, i.AdjustmentAmount,
-                Quantity = d.HandledQuantity ?? d.ApprovedQuantity ?? d.RequestedQuantity }).ToArrayAsync(ct);
-        if (data.RequestType == "Complaint" && !data.RequestId.HasValue && previous.Any())
+        var unitPrice = allocation.AllocatedQuantity == 0 ? 0 : allocation.NetAmount / allocation.AllocatedQuantity;
+        var adjustment = data.SettlementMethod == "None" ? 0 : Money(affected * unitPrice);
+        var previous = await ClaimBudgets().Where(row => row.AllocationId == allocation.Id).ToArrayAsync(ct);
+        var local = previous.Where(row => row.ShipmentId == shipment.Id && row.BatchId == receiptItem.BatchId &&
+            (!shipment.RetryOfShipmentId.HasValue || row.LabelId == label.Label.Id)).ToArray();
+        if (data.CartonCodes is { } codes)
+        {
+            if (issueType == "Shortage" || data.ShipmentId is null || requestedAllocationId is null ||
+                codes.Length == 0 || codes.Length != affected || !codes.Contains(data.LabelCode, StringComparer.Ordinal) ||
+                codes.Any(string.IsNullOrWhiteSpace) || codes.Distinct(StringComparer.Ordinal).Count() != codes.Length)
+                throw ComplaintOperationException.Validation("Danh sách QR phải có một mã cho mỗi thùng thuộc chuyến giao.");
+            if (shipment.RetryOfShipmentId.HasValue && (codes.Length != 1 || label.Label.Quantity != 1))
+                throw ComplaintOperationException.Validation("Chọn từng tem thuộc phân bổ của phiếu giao lại.");
+            var linkedCount = await (from link in db.ReceiptConfirmationQrLabelRecords
+                join carton in db.BatchQrLabelRecords on link.BatchQrLabelId equals carton.Id
+                where link.ReceiptConfirmationId == receipt.Id && carton.BatchId == receiptItem.BatchId
+                    && carton.Quantity == 1 && codes.Contains(carton.QrCode)
+                select carton.QrCode).Distinct().CountAsync(ct);
+            if (linkedCount != codes.Length)
+                throw ComplaintOperationException.Validation("Có QR thùng không thuộc phần hàng đã nhận của chuyến giao.");
+            var alreadyClaimed = previous.SelectMany(p => p.CartonCodes ?? []).ToHashSet(StringComparer.Ordinal);
+            if (codes.Any(alreadyClaimed.Contains))
+                throw ComplaintOperationException.Conflict("Có thùng đã được gửi trong một yêu cầu khác.");
+        }
+        if (data.RequestType == "Complaint" && !data.RequestId.HasValue && local.Length > 0)
             throw ComplaintOperationException.Conflict("Phần hàng này đã có yêu cầu. Vui lòng kiểm tra trước khi gửi lại.");
         var needsCollection = data.RequiresCollection || data.RequestType == "DamagedCollection";
         if (issueType == "Shortage" && data.RequestType == "Complaint" && needsCollection)
             throw ComplaintOperationException.Validation("Hàng giao thiếu không có hàng để thu hồi.");
         var physical = data.RequestType != "Complaint" || needsCollection;
-        if (physical && affected + previous.Where(p => p.RequestType != "Complaint" || p.RequiresCollection).Sum(p => p.Quantity) > receiptItem.ReceivedQuantity + receiptItem.DamagedQuantity)
+        if (physical && affected + local.Where(row => row.RequestType != "Complaint" || row.RequiresCollection).Sum(row => row.Quantity) > received)
             throw ComplaintOperationException.Conflict("Số thùng trả/thu hồi vượt phần hàng đã nhận còn đủ điều kiện.");
-        if (data.SettlementMethod != "None" && (previous.Where(p => p.SettlementMethod != "None").Sum(p => p.Quantity) + affected > receiptItem.ExpectedQuantity ||
-            previous.Sum(p => p.AdjustmentAmount) + adjustment > Math.Round(receiptItem.ExpectedQuantity * priceRow.FinalNetUnitPrice, 0, MidpointRounding.AwayFromZero)))
-            throw ComplaintOperationException.Conflict("Tổng hàng/tiền khiếu nại vượt phần hàng đã giao.");
+        if (local.Sum(row => row.Quantity) + affected > expected ||
+            previous.Sum(row => row.Quantity) + affected > allocation.AllocatedQuantity ||
+            previous.Sum(row => row.AdjustmentAmount) + adjustment > Money(allocation.NetAmount))
+            throw ComplaintOperationException.Conflict("Tổng hàng/tiền khiếu nại vượt hạn mức của phần phân bổ gốc.");
         var discrepancy = new ReceiptDiscrepancy { Id = Guid.NewGuid(), SalesOrderId = order.Id, ReceiptConfirmationId = receipt.Id,
             ReportedByRetailerUserId = actor, Status = "Submitted", Note = data.Note, ReportedAt = now,
             RequestType = data.RequestType, SettlementMethod = data.SettlementMethod, RequestedQuantity = affected,
             RequiresCollection = needsCollection, RequestId = data.RequestId, RequestHash = hash };
         db.ReceiptDiscrepancyRecords.Add(discrepancy);
         db.ReceiptDiscrepancyItemRecords.Add(new ReceiptDiscrepancyItem { Id = Guid.NewGuid(), ReceiptDiscrepancyId = discrepancy.Id,
-            BatchId = label.Batch.Id, ShipmentId = shipmentId, AllocationId = priceRow.Id,
+            BatchId = receiptItem.BatchId, ShipmentId = shipment.Id, AllocationId = allocation.Id, BatchQrLabelId = label.Label.Id,
+            CartonCodes = data.CartonCodes,
             IssueType = issueType,
-            ExpectedQuantity = receiptItem.ExpectedQuantity, ActualReceivedQuantity = actual,
-            FinalUnitPrice = priceRow.FinalNetUnitPrice, AdjustmentAmount = adjustment,
+            ExpectedQuantity = expected, ActualReceivedQuantity = actual,
+            FinalUnitPrice = unitPrice, AdjustmentAmount = adjustment,
             EvidenceBlobUrl = data.EvidenceUrl, Note = data.Note });
         await db.SaveChangesAsync(ct);
         return discrepancy;
@@ -204,15 +276,18 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
         var q = from d in db.ReceiptDiscrepancyRecords.AsNoTracking()
                 join o in db.SalesOrderRecords.AsNoTracking() on d.SalesOrderId equals o.Id
                 join r in db.RetailerRecords.AsNoTracking() on o.RetailerId equals r.Id
-                join i in db.ReceiptDiscrepancyItemRecords.AsNoTracking() on d.Id equals i.ReceiptDiscrepancyId
+                join i in ReadItems() on d.Id equals i.ReceiptDiscrepancyId
                 join b in db.BatchRecords.AsNoTracking() on i.BatchId equals b.Id into batches
                 from b in batches.DefaultIfEmpty()
                 join p in db.ProductRecords.AsNoTracking() on b.ProductId equals p.Id into products
                 from p in products.DefaultIfEmpty()
-                join l in db.BatchQrLabelRecords.AsNoTracking() on b.Id equals l.BatchId into labels
-                from l in labels.Where(l => db.ReceiptConfirmationQrLabelRecords.Any(link => link.ReceiptConfirmationId == d.ReceiptConfirmationId && link.BatchQrLabelId == l.Id))
+                from l in db.BatchQrLabelRecords.AsNoTracking().Where(l => i.BatchQrLabelId == l.Id ||
+                    (i.BatchQrLabelId == null && l.BatchId == i.BatchId && db.ReceiptConfirmationQrLabelRecords.Any(
+                        link => link.ReceiptConfirmationId == d.ReceiptConfirmationId && link.BatchQrLabelId == l.Id)))
                     .OrderByDescending(x => x.UpdatedAt).Take(1).DefaultIfEmpty()
-                select new { d, o, r, i, p, l };
+                join s in db.ShipmentRecords.AsNoTracking() on i.ShipmentId equals (Guid?)s.Id into shipments
+                from s in shipments.DefaultIfEmpty()
+                select new { d, o, r, i, p, l, ShipmentCode = s == null ? null : s.ShipmentCode };
         if (role == SystemRoles.Retailer)
         {
             var retailerId = await db.RetailerRecords.Where(x => x.UserAccountId == actor).Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct)
@@ -222,13 +297,41 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
         var rows = await q.OrderByDescending(x => x.d.ReportedAt).ToArrayAsync(ct);
         var ids = rows.Select(x => x.d.Id).ToArray();
         var documents = await db.ReturnHandlingDocumentRecords.AsNoTracking().Where(x => ids.Contains(x.ReceiptDiscrepancyId)).ToArrayAsync(ct);
+        var returns = await db.Set<WarehouseReturnReceipt>().AsNoTracking()
+            .Where(row => row.SourceKind == "Claim" && ids.Contains(row.SourceId))
+            .Select(row => new { row.SourceId, row.Code, row.Status, row.Id, row.Version, row.ReceivedQuantity, row.CollectionRetryAt, row.CartonsJson }).ToDictionaryAsync(row => row.SourceId, ct);
+        var refundIds = rows.Where(row => row.d.RefundId.HasValue).Select(row => row.d.RefundId!.Value).Distinct().ToArray();
+        var refunds = await db.ManualRefundRecords.AsNoTracking().Where(row => refundIds.Contains(row.Id))
+            .ToDictionaryAsync(row => row.Id, row => row.Status, ct);
+        var replacements = await db.Set<ReplacementCase>().AsNoTracking().Where(row => ids.Contains(row.ReceiptDiscrepancyId))
+            .Select(row => new
+            {
+                row.ReceiptDiscrepancyId, row.Status,
+                ShipmentId = db.ShipmentRecords.Where(part => part.ReplacementCaseId == row.Id)
+                    .OrderByDescending(part => part.CreatedAt).Select(part => (Guid?)part.Id).FirstOrDefault()
+            }).ToDictionaryAsync(row => row.ReceiptDiscrepancyId, ct);
         var requests = (await db.AuditLogRecords.AsNoTracking()
             .Where(a => a.EntityName == nameof(ReceiptDiscrepancy) && a.Action == "ComplaintEvidenceRequested" && ids.Contains(a.EntityId))
             .OrderByDescending(a => a.CreatedAt).ToArrayAsync(ct))
             .GroupBy(a => a.EntityId).ToDictionary(g => g.Key, g => g.First().Reason);
-        return rows.Select(x => ToResult(x.d, x.o.OrderCode, x.r.Code, x.r.Name, x.p?.Sku ?? "", x.p?.Name ?? "", x.i, x.l?.QrCode, x.i.EvidenceBlobUrl,
+        return rows.Select(x => ToResult(x.d, x.o.OrderCode, x.r.Code, x.r.Name, x.p?.Sku ?? "", x.p?.Name ?? "", x.i, x.i.CartonCodes?.FirstOrDefault() ?? x.l?.QrCode, x.i.EvidenceBlobUrl,
             x.d.Status == "UnderReview" ? requests.GetValueOrDefault(x.d.Id) : null) with {
                 OrderPaymentMethod = x.o.PaymentMethod,
+                ShipmentCode = x.ShipmentCode,
+                CartonCodes = x.i.CartonCodes ?? [],
+                RefundStatus = x.d.RefundId is { } refundId ? refunds.GetValueOrDefault(refundId) : null,
+                WarehouseReturnStatus = returns.GetValueOrDefault(x.d.Id)?.Status,
+                WarehouseReturnCode = returns.GetValueOrDefault(x.d.Id)?.Code,
+                WarehouseReturnId = returns.GetValueOrDefault(x.d.Id)?.Id,
+                ZeroCollectionWaived = x.d.ZeroCollectionWaived,
+                WarehouseReturnReceivedQuantity = returns.GetValueOrDefault(x.d.Id)?.ReceivedQuantity,
+                ReturnRemainingQrCodes = returns.GetValueOrDefault(x.d.Id)?.CartonsJson is { } json
+                    ? (JsonSerializer.Deserialize<WarehouseReturnCarton[]>(json) ?? [])
+                        .Where(row => !row.Posted && row.SourceQrCode != null).Select(row => row.QrCode).ToArray() : [],
+                CollectionRetryAt = returns.GetValueOrDefault(x.d.Id)?.CollectionRetryAt,
+                WarehouseReturnVersion = returns.GetValueOrDefault(x.d.Id)?.Version,
+                ReplacementShipmentId = replacements.GetValueOrDefault(x.d.Id)?.ShipmentId,
+                ReplacementStatus = replacements.GetValueOrDefault(x.d.Id)?.Status,
                 Documents = documents.Where(d => d.ReceiptDiscrepancyId == x.d.Id).Select(DocumentResult).ToArray()
             }).ToArray();
     }
@@ -237,6 +340,9 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
     {
         if (string.IsNullOrWhiteSpace(data.Result))
             throw ComplaintOperationException.Validation("Vui lòng nhập lý do / ghi chú khi xử lý khiếu nại.");
+        if (data.ResolutionType is not (null or "FinancialAdjustment" or "Replacement"))
+            throw ComplaintOperationException.Validation("Phương án xử lý không hợp lệ.");
+        var replacement = data.ResolutionType == "Replacement";
         var row = await (from d in db.ReceiptDiscrepancyRecords join o in db.SalesOrderRecords on d.SalesOrderId equals o.Id
                          join r in db.RetailerRecords on o.RetailerId equals r.Id join i in db.ReceiptDiscrepancyItemRecords on d.Id equals i.ReceiptDiscrepancyId
                          join b in db.BatchRecords on i.BatchId equals b.Id join p in db.ProductRecords on b.ProductId equals p.Id
@@ -249,7 +355,8 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
             if ((row.d.Status != "Rejected") != data.Approved)
                 throw ComplaintOperationException.Conflict("Khiếu nại đã chốt kết quả, không thể đổi quyết định.");
             if (data.ApprovedQuantity.HasValue && data.ApprovedQuantity != row.d.ApprovedQuantity ||
-                data.SettlementMethod is not null && data.SettlementMethod != row.d.ApprovedSettlementMethod)
+                !replacement && data.SettlementMethod is not null && data.SettlementMethod != row.d.ApprovedSettlementMethod ||
+                data.ResolutionType is not null && data.ResolutionType != row.d.ResolutionType)
                 throw ComplaintOperationException.Conflict("Yêu cầu đã được duyệt với phương án khác.");
             return await ResultAsync(id, ct);
         }
@@ -258,40 +365,47 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
         if (row.d.RequestType != "Complaint" && !data.ExpectedVersion.HasValue)
             throw ComplaintOperationException.Validation("Cần phiên bản hiện tại của yêu cầu.");
         var approvedQuantity = data.ApprovedQuantity ?? row.d.RequestedQuantity;
-        var settlement = data.SettlementMethod ?? row.d.SettlementMethod;
+        var settlement = replacement ? "None" : data.SettlementMethod ?? row.d.SettlementMethod;
         if (data.Approved && (approvedQuantity <= 0 || decimal.Truncate(approvedQuantity) != approvedQuantity || approvedQuantity > row.d.RequestedQuantity))
             throw ComplaintOperationException.Validation("Số thùng được duyệt phải nguyên, lớn hơn 0 và không vượt số yêu cầu.");
-        if (data.Approved && settlement != RequiredSettlement(row.o.PaymentMethod))
+        if (data.Approved && !replacement && settlement != RequiredSettlement(row.o.PaymentMethod))
             throw ComplaintOperationException.Validation("Phương án bồi hoàn không đúng với phương thức thanh toán của đơn.");
         if (data.WaivePhysicalHandling && string.IsNullOrWhiteSpace(data.WaiverReason))
             throw ComplaintOperationException.Validation("Miễn xử lý hàng thực tế phải có lý do.");
         if (data.Result.Length > 2000 || data.WaiverReason?.Length > 1000)
             throw ComplaintOperationException.Validation("Ghi chú tối đa 2000 ký tự, lý do miễn xử lý tối đa 1000 ký tự.");
         // Changing a collection-only request to compensation must reserve the financial budget too.
-        if (data.Approved && settlement != "None")
+        var approvedAdjustment = 0m;
+        if (data.Approved)
         {
-            var otherQuantities = await (from d in db.ReceiptDiscrepancyRecords
-                join i in db.ReceiptDiscrepancyItemRecords on d.Id equals i.ReceiptDiscrepancyId
-                where d.Id != id && i.AllocationId == row.i.AllocationId && d.Status != "Rejected" && d.Status != "Cancelled"
-                    && (d.ApprovedSettlementMethod ?? d.SettlementMethod) != "None"
-                select d.HandledQuantity ?? d.ApprovedQuantity ?? d.RequestedQuantity).ToArrayAsync(ct);
-            if (otherQuantities.Sum() + approvedQuantity > row.i.ExpectedQuantity)
-                throw ComplaintOperationException.Conflict("Phần hàng không còn đủ số lượng được bồi hoàn; hãy tải lại các yêu cầu liên quan.");
+            var other = await ClaimBudgets(id).Where(item => item.AllocationId == row.i.AllocationId).ToArrayAsync(ct);
+            var redelivery = await db.ShipmentRecords.AnyAsync(part => part.Id == row.i.ShipmentId && part.RetryOfShipmentId != null, ct);
+            var local = other.Where(item => item.ShipmentId == row.i.ShipmentId && item.BatchId == row.i.BatchId &&
+                (!redelivery || item.LabelId == row.i.BatchQrLabelId));
+            var original = await db.AllocationRecords.AsNoTracking().SingleOrDefaultAsync(a => a.Id == row.i.AllocationId, ct);
+            var unitPrice = original is { AllocatedQuantity: > 0 }
+                ? original.NetAmount / original.AllocatedQuantity : row.i.FinalUnitPrice;
+            approvedAdjustment = settlement == "None" ? 0 : Money(approvedQuantity * unitPrice);
+            if (local.Sum(item => item.Quantity) + approvedQuantity > row.i.ExpectedQuantity ||
+                (original is not null && (other.Sum(item => item.Quantity) + approvedQuantity > original.AllocatedQuantity ||
+                    (settlement != "None" && other.Sum(item => item.AdjustmentAmount) + approvedAdjustment > Money(original.NetAmount)))))
+                throw ComplaintOperationException.Conflict("Phần hàng không còn đủ hạn mức bồi hoàn; hãy tải lại các yêu cầu liên quan.");
         }
         var oldStatus = row.d.Status;
         row.d.Status = data.Approved ? "Approved" : "Rejected";
         row.d.ReviewedByUserId = actor; row.d.ReviewedAt = now;
         row.d.ResolvedAt = data.Approved ? null : now; row.d.Note = data.Result.Trim(); row.d.Version++;
-        // An approved claim is settled in money only: the receivable is adjusted and any amount the
-        // retailer already paid is refunded through a manual refund record (F101).
         if (data.Approved)
         {
             row.d.ApprovedQuantity = approvedQuantity;
             row.d.ApprovedSettlementMethod = settlement;
-            row.i.AdjustmentAmount = settlement == "None" ? 0 : Money(approvedQuantity * row.i.FinalUnitPrice);
-            row.d.ResolutionType = settlement == "None" ? null : "FinancialAdjustment";
-            var physical = row.d.RequestType != "Complaint" || row.d.RequiresCollection;
+            row.i.AdjustmentAmount = approvedAdjustment;
+            row.d.ResolutionType = replacement ? "Replacement" : "FinancialAdjustment";
+            var physical = row.d.RequestType != "Complaint" || row.d.RequiresCollection ||
+                (replacement && row.i.IssueType == "Damaged");
+            if (replacement && physical) row.d.RequiresCollection = true;
             row.d.PhysicalHandlingCompleted = !physical || data.WaivePhysicalHandling;
+            row.d.WarehouseReceiptRequired = physical && !data.WaivePhysicalHandling;
             if (row.d.PhysicalHandlingCompleted) row.d.HandledQuantity = approvedQuantity;
             if (physical)
             {
@@ -304,11 +418,22 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
                     CompletedByUserId = data.WaivePhysicalHandling ? actor : null,
                     Note = data.WaivePhysicalHandling ? data.WaiverReason?.Trim() : null
                 });
-                if (row.d.RequestType == "Return" || settlement != "None") AddDocument("ReturnOrder", "RT");
+                if (row.d.RequestType == "Return" || !replacement) AddDocument("ReturnOrder", "RT");
                 if (row.d.RequiresCollection) AddDocument("CollectionOrder", "TH");
             }
+            if (replacement)
+            {
+                var warehouseId = await db.ShipmentRecords.Where(item => item.Id == row.i.ShipmentId)
+                    .Select(item => (Guid?)item.WarehouseId).SingleOrDefaultAsync(ct)
+                    ?? throw ComplaintOperationException.Conflict("Không tìm thấy kho của phần giao cần giao bù.");
+                db.Set<ReplacementCase>().Add(new ReplacementCase
+                {
+                    Id = Guid.NewGuid(), ReceiptDiscrepancyId = id, WarehouseId = warehouseId,
+                    ApprovedAt = now, CreatedAt = now, UpdatedAt = now
+                });
+            }
         }
-        Audit(actor, data.Approved ? "ApproveClaimFinancial" : "RejectClaim", row.d, oldStatus, data.Result, now);
+        Audit(actor, data.Approved ? replacement ? "ApproveClaimReplacement" : "ApproveClaimFinancial" : "RejectClaim", row.d, oldStatus, data.Result, now);
         await db.SaveChangesAsync(ct);
         return await ResultAsync(id, ct);
     }
@@ -338,6 +463,14 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
         if (d.Status != "Approved" || docs.Length == 0)
             throw ComplaintOperationException.Conflict("Chỉ xác nhận phiếu đã được Admin duyệt và đang chờ xử lý hàng.");
         if (d.Version != data.ExpectedVersion) throw ComplaintOperationException.Conflict("Yêu cầu đã thay đổi, hãy tải lại.");
+        var verified = await db.Set<WarehouseReturnReceipt>().AsNoTracking().SingleOrDefaultAsync(row =>
+            row.SourceKind == "Claim" && row.SourceId == id, ct);
+        if (d.WarehouseReceiptRequired || verified is not null)
+        {
+            if (verified?.Status != "Posted" || data.ActualQuantity != verified.ReceivedQuantity ||
+                data.EvidenceReference != verified.Code || verified.PostedAt != completedAt)
+                throw ComplaintOperationException.Conflict("Cần phiếu hàng về đã ghi sổ đúng số lượng, mã và thời điểm xác nhận của kho.");
+        }
         if (data.ActualQuantity < 0 || decimal.Truncate(data.ActualQuantity) != data.ActualQuantity || data.ActualQuantity > d.ApprovedQuantity)
             throw ComplaintOperationException.Validation("Số thùng xử lý thực tế phải nguyên, từ 0 đến số được duyệt.");
         if (string.IsNullOrWhiteSpace(data.Note) || data.Note.Length > 1000 || string.IsNullOrWhiteSpace(data.EvidenceReference) || data.EvidenceReference.Length > 2000)
@@ -351,11 +484,30 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
         }
         d.HandledQuantity = data.ActualQuantity; d.PhysicalHandlingCompleted = true; d.Version++;
         var item = await db.ReceiptDiscrepancyItemRecords.SingleAsync(i => i.ReceiptDiscrepancyId == id, ct);
-        item.AdjustmentAmount = d.ApprovedSettlementMethod == "None" ? 0 : Money(data.ActualQuantity * item.FinalUnitPrice);
+        var allocation = await db.AllocationRecords.AsNoTracking().SingleOrDefaultAsync(row => row.Id == item.AllocationId, ct);
+        var unitPrice = allocation is { AllocatedQuantity: > 0 }
+            ? allocation.NetAmount / allocation.AllocatedQuantity : item.FinalUnitPrice;
+        item.AdjustmentAmount = d.ApprovedSettlementMethod == "None" ? 0 : Money(data.ActualQuantity * unitPrice);
         Audit(actor, "RequestHandlingCompleted", d, d.Status, data.Note, now);
         await db.SaveChangesAsync(ct);
         return await ResultAsync(id, ct);
     }
+
+    public async Task<PendingComplaintHandling[]> ListPendingHandlingAsync(CancellationToken ct) =>
+        await (from claim in db.ReceiptDiscrepancyRecords.AsNoTracking()
+            join payment in db.PaymentRecords on claim.SalesOrderId equals payment.SalesOrderId
+            join receipt in db.Set<WarehouseReturnReceipt>().Where(row => row.SourceKind == "Claim" && row.Status == "Posted")
+                on claim.Id equals receipt.SourceId into receipts
+            from receipt in receipts.DefaultIfEmpty()
+            where claim.Status == "Approved" && claim.ReviewedByUserId != null &&
+                ((claim.PhysicalHandlingCompleted && claim.ResolutionType != "Replacement" && !claim.FinancialAdjustmentApplied && payment.DeliveredDate != null) ||
+                 (!claim.PhysicalHandlingCompleted && receipt != null))
+            orderby claim.ReviewedAt
+            select new PendingComplaintHandling(claim.Id, claim.ReviewedByUserId!.Value, claim.Version,
+                claim.PhysicalHandlingCompleted ? null : (Guid?)receipt.Id,
+                receipt == null ? null : receipt.Code,
+                receipt == null ? null : (decimal?)receipt.ReceivedQuantity,
+                receipt == null ? null : receipt.PostedAt)).ToArrayAsync(ct);
 
     public async Task RecordSettlementAsync(Guid id, decimal debtOffset, decimal refundAmount, Guid? refundId, DateTimeOffset now, CancellationToken ct)
     {
@@ -378,10 +530,6 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
         string.Equals(paymentMethod, OrderPaymentMethods.Prepaid, StringComparison.OrdinalIgnoreCase) ? "CashRefund"
         : IsCredit(paymentMethod) ? "DebtOffset"
         : throw ComplaintOperationException.Conflict("Đơn chưa có phương thức thanh toán hợp lệ.");
-
-    // Any money collected on a credit order closes it to new requests, even a partial payment.
-    private Task<bool> HasCollectedPaymentAsync(Guid orderId, CancellationToken ct) =>
-        db.PaymentRecords.AsNoTracking().AnyAsync(p => p.SalesOrderId == orderId && p.ConfirmedAmount > 0, ct);
 
     // Shared with order completion: 0 or missing means requests close at receipt confirmation.
     private async Task<int> ClaimWindowDaysAsync(CancellationToken ct)
@@ -472,6 +620,7 @@ public sealed class ComplaintStore(AppDbContext db) : IComplaintStore
                 RequestType = d.RequestType, SettlementMethod = d.SettlementMethod, ApprovedSettlementMethod = d.ApprovedSettlementMethod,
                 RequestedQuantity = d.RequestedQuantity, ApprovedQuantity = d.ApprovedQuantity, HandledQuantity = d.HandledQuantity,
                 RequiresCollection = d.RequiresCollection, PhysicalHandlingCompleted = d.PhysicalHandlingCompleted,
+                WarehouseReceiptRequired = d.WarehouseReceiptRequired,
                 DebtOffsetAmount = d.DebtOffsetAmount, RefundAmount = d.RefundAmount, RefundId = d.RefundId, Version = d.Version
             };
 

@@ -9,8 +9,11 @@ namespace FSCM.Persistence.EntityQueries;
 
 public sealed class EntityQueryService(AppDbContext dbContext) : IEntityQueryService
 {
-    public IQueryable<TEntity> Query<TEntity>(EntityQueryAccess access) where TEntity : class =>
-        OrderByPrimaryKey(QueryWithGrants<TEntity>(access));
+    public IQueryable<TEntity> Query<TEntity>(EntityQueryAccess access, bool orderByPrimaryKey = true) where TEntity : class
+    {
+        var query = QueryWithGrants<TEntity>(access);
+        return orderByPrimaryKey ? OrderByPrimaryKey(query) : query;
+    }
 
     public IQueryable<Retailer> SearchRetailers(EntityQueryAccess access, string? search)
     {

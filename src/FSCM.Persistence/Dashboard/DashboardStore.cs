@@ -256,7 +256,7 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                 accepted + declined == 0 ? "Chưa có báo giá được chốt trong kỳ" : $"{accepted} chấp nhận · {declined} từ chối hoặc hết hạn"));
             var orderEta = db.SalesOrderLineRecords.AsNoTracking().GroupBy(l => l.SalesOrderId)
                 .Select(g => new { Id = g.Key, Eta = g.Max(l => l.EstimatedArrivalAt) });
-            var orderShipments = db.ShipmentRecords.AsNoTracking().Where(s => orderIds.Contains(s.SalesOrderId));
+            var orderShipments = db.ShipmentRecords.AsNoTracking().Where(s => s.ReplacementCaseId == null && s.RetryOfShipmentId == null && orderIds.Contains(s.SalesOrderId));
             var receivedParts = await (from s in orderShipments.Where(s => s.ReceivedAt >= start && s.ReceivedAt < end)
                 join eta in orderEta on s.SalesOrderId equals eta.Id into etaRows from eta in etaRows.DefaultIfEmpty()
                 select new { s.TotalQuantity, s.ReceivedQuantity, s.ReceivedAt, Eta = eta == null ? null : eta.Eta }).ToArrayAsync(ct);
@@ -389,7 +389,9 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                 System.Globalization.CultureInfo.InvariantCulture, out var configured) && configured >= 0 ? configured : 35m;
             var salesSince = now.AddDays(-30);
             var sold = await db.InventoryTransactionRecords.AsNoTracking()
-                .Where(t => t.TransactionType == InventoryTransactionTypes.SalesIssue && allowedWarehouses.Contains(t.WarehouseId) && t.OccurredAt >= salesSince)
+                .Where(t => t.TransactionType == InventoryTransactionTypes.SalesIssue && allowedWarehouses.Contains(t.WarehouseId) &&
+                    t.OccurredAt >= salesSince && !db.ShipmentRecords.Any(shipment =>
+                        shipment.Id == t.SourceId && shipment.RetryOfShipmentId != null))
                 .Join(db.WarehouseRecords.AsNoTracking(), t => t.WarehouseId, w => w.Id, (t, w) => new { t.ProductId, w.RegionId, t.PhysicalQuantityDelta })
                 .GroupBy(t => new { t.ProductId, t.RegionId }).Select(g => new { g.Key.ProductId, g.Key.RegionId, Qty = -g.Sum(t => t.PhysicalQuantityDelta) })
                 .ToDictionaryAsync(x => (x.ProductId, x.RegionId), x => x.Qty, ct);

@@ -88,6 +88,19 @@ public sealed class PaymentsController(PaymentService service) : ControllerBase
                 request.Data.VirtualAccountNumber),
             request.Signature), cancellationToken);
 
+    [HttpGet("payos/reconciliations")]
+    public Task<IReadOnlyCollection<PayOsReconciliationResult>> ListPayOsReconciliations(
+        CancellationToken cancellationToken) => service.ListPayOsReconciliationsAsync(cancellationToken);
+
+    [HttpPost("payos/reconciliations/resolve")]
+    public async Task<IActionResult> ResolvePayOsReconciliation(
+        ResolvePayOsReconciliationRequest request, CancellationToken cancellationToken)
+    {
+        await service.ResolvePayOsReconciliationAsync(request.Reference, request.Note,
+            request.EvidenceReference, GetActorUserId(), cancellationToken);
+        return NoContent();
+    }
+
     private Guid GetActorUserId() =>
         Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)
             ? userId
