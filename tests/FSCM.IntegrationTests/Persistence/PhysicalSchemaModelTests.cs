@@ -447,17 +447,21 @@ public sealed class PhysicalSchemaModelTests
     }
 
     [Fact]
-    public void Model_enforces_one_versioned_picking_list_per_order_warehouse_and_allocation()
+    public void Model_enforces_unique_picking_and_shipment_parts_per_order_and_warehouse()
     {
         using var context = CreateContext();
         var list = context.Model.FindEntityType(typeof(PickingList))!;
         var item = context.Model.FindEntityType(typeof(PickingItem))!;
+        var shipment = context.Model.FindEntityType(typeof(Shipment))!;
 
         Assert.True(list.FindProperty(nameof(PickingList.Version))!.IsConcurrencyToken);
         var orderId = list.FindProperty(nameof(PickingList.PurchaseOrderId))!;
         var warehouseId = list.FindProperty(nameof(PickingList.WarehouseId))!;
+        var part = list.FindProperty(nameof(PickingList.BackorderPart))!;
         Assert.True(list.GetIndexes().Single(index =>
-            index.Properties.SequenceEqual([orderId, warehouseId])).IsUnique);
+            index.Properties.SequenceEqual([orderId, warehouseId, part])).IsUnique);
+        Assert.True(shipment.GetIndexes().Single(index => index.Properties.Select(property => property.Name)
+            .SequenceEqual([nameof(Shipment.SalesOrderId), nameof(Shipment.WarehouseId), nameof(Shipment.BackorderPart)])).IsUnique);
 
         var allocationId = item.FindProperty(nameof(PickingItem.AllocationId))!;
         Assert.True(item.GetIndexes().Single(index =>

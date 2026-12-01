@@ -38,7 +38,7 @@ public sealed class ShipmentDispatchReadStore(AppDbContext db) : IShipmentDispat
             where part.ReplacementCaseId == null && part.RetryOfShipmentId == null && ids.Contains(part.SalesOrderId) && (role != SystemRoles.WarehouseKeeper || managed.Contains(part.WarehouseId))
             select new { part.SalesOrderId, Part = new ShipmentReadinessPartResult(part.Id, part.ShipmentCode,
                 warehouse.Id, warehouse.Code, part.Status, part.ExceptionReason,
-                part.DispatchedAt.HasValue && !part.ReceivedAt.HasValue) }).ToArrayAsync(ct);
+                part.DispatchedAt.HasValue && !part.ReceivedAt.HasValue, part.PickingListId, part.BackorderPart) }).ToArrayAsync(ct);
         var expected = await (from list in db.PickingListRecords.AsNoTracking()
             join po in db.PurchaseOrderRecords on list.PurchaseOrderId equals po.Id
             join warehouse in db.WarehouseRecords on list.WarehouseId equals warehouse.Id

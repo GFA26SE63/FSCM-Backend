@@ -98,6 +98,8 @@ public static class ScreenOperationDependencies
         "WarehouseDocuments" when action is "ListReturns" or "InspectReturn" or "PostReturn" or "DisposeReturn" => ["warehouse-inbound"],
         "WarehouseDocuments" when action == "ProposePickingLot" => ["readiness", "warehouse-outbound"],
         "WarehouseDocuments" when action is "ListPickingLotOffers" or "DecidePickingLot" => ["mobile-rt-orders"],
+        "WarehouseDocuments" when action is "ListBackorderStops" or "DecideBackorderStop" => ["mobile-rt-orders"],
+        "WarehouseDocuments" when action is "SplitPickingBackorder" or "ProposeBackorderStop" => ["readiness", "warehouse-outbound"],
         "WarehouseDocuments" when action is "FactoryPending" or "FactoryPendingDispatches" or "FactoryReceiptGroups" or "PrepareFactoryDispatch" or "PrepareFactory" or "Factory" or "ReceivePallet" or "MissingPallet" or "ScanPallet" => ["warehouse-inbound", "mobile-wk-operations"],
         "WarehouseDocuments" when action is "IssueWorkflow" or "PrepareCartons" or "RemoveCarton" => ["warehouse-outbound", "mobile-wk-picking", "mobile-wk-operations"],
         "WarehouseDocuments" when action == "ReportPickingShortage" => ["warehouse-outbound"],
