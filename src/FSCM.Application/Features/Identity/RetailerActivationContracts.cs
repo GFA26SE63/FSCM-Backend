@@ -12,7 +12,12 @@ public sealed record OtpRequestResult(
     string MaskedDestination,
     string? MaskedEmail,
     DateTimeOffset ExpiresAt,
-    DateTimeOffset ResendAvailableAt);
+    DateTimeOffset ResendAvailableAt)
+{
+    public int CodeLength { get; init; } = 6;
+    public int MaxFailedAttempts { get; init; } = 5;
+    public int LifetimeMinutes { get; init; } = 5;
+}
 
 public static class OtpChannels
 {
@@ -45,12 +50,16 @@ public interface ISmsSender
 {
     /// <param name="phone">Vietnamese local phone number (10 digits starting with 0).</param>
     Task SendRetailerActivationOtpAsync(string phone, string otp, CancellationToken cancellationToken);
+    Task SendRetailerActivationOtpAsync(string phone, string otp, RetailerOtpPolicy policy, CancellationToken ct) =>
+        SendRetailerActivationOtpAsync(phone, otp, ct);
 }
 public sealed record OtpVerificationResult(string SetupToken, DateTimeOffset ExpiresAt);
 
 public interface ITransactionalEmailSender
 {
     Task SendRetailerActivationOtpAsync(string recipientEmail, string recipientName, string otp, CancellationToken cancellationToken);
+    Task SendRetailerActivationOtpAsync(string recipientEmail, string recipientName, string otp, RetailerOtpPolicy policy, CancellationToken ct) =>
+        SendRetailerActivationOtpAsync(recipientEmail, recipientName, otp, ct);
 
     /// <summary>
     /// Notifies a Retailer that Admin approved the declaration and created the login account.
