@@ -304,6 +304,8 @@ public sealed class WarehouseDocumentsPostgresTests
         Assert.Equal(4, await Db(db => db.InventoryBalanceRecords.Where(b => b.BatchId == batchId).Select(b => b.PhysicalQuantity).SingleAsync()));
         var dispatch = await Db(db => db.Set<WarehouseTransfer>().SingleAsync(x => x.SourceIssueDocumentId == issueId));
         Assert.Equal("Approved", dispatch.Status);
+        var dispatchDate = dispatch.CreatedAt.ToOffset(TimeSpan.FromHours(7));
+        Assert.Matches($"^DPL-{dispatchDate:yyyyMMdd}-[0-9]{{4,}}$", dispatch.TransferCode);
         Assert.Equal("Approved", (await Call(s => s.GetAsync(issueId, keeper, SystemRoles.WarehouseKeeper, default))).TransportStatus);
         await Assert.ThrowsAsync<PickingOperationException>(() =>
             Call(s => s.CreateChildAsync(issueId, "inbound-before-assignment", keeper, SystemRoles.WarehouseKeeper, default)));

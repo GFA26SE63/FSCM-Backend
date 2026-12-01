@@ -72,7 +72,8 @@ public sealed record PayOsPaymentLinkStatus(
     string PaymentLinkId,
     string Status,
     long? ExpiredAt,
-    IReadOnlyCollection<PayOsLinkTransaction>? Transactions = null);
+    IReadOnlyCollection<PayOsLinkTransaction>? Transactions = null,
+    long AmountPaid = 0);
 
 public sealed record PayOsLinkTransaction(string Reference, long Amount, string TransactionDateTime);
 

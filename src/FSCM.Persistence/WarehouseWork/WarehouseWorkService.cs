@@ -668,26 +668,9 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         var whCode = warehouse?.Code ?? "WH";
         var today = FactoryTraceabilityService.VietnamDate(clock.GetUtcNow());
 
-        var connection = db.Database.GetDbConnection();
-        var openedHere = connection.State != ConnectionState.Open;
-        if (openedHere) await connection.OpenAsync(ct);
         try
         {
-            await using var command = connection.CreateCommand();
-            if (db.Database.CurrentTransaction != null)
-            {
-                command.Transaction = db.Database.CurrentTransaction.GetDbTransaction();
-            }
-            command.CommandText = """
-                INSERT INTO "BUSINESS_DOCUMENT_SEQUENCE" ("DocumentType", "BusinessDate", "LastNumber")
-                VALUES (@docType, @businessDate, 1)
-                ON CONFLICT ("DocumentType", "BusinessDate") DO UPDATE
-                SET "LastNumber" = "BUSINESS_DOCUMENT_SEQUENCE"."LastNumber" + 1
-                RETURNING "LastNumber";
-                """;
-            command.Parameters.Add(new NpgsqlParameter<string>("docType", prefix));
-            command.Parameters.Add(new NpgsqlParameter<DateOnly>("businessDate", today));
-            var number = Convert.ToInt32(await command.ExecuteScalarAsync(ct));
+            var number = await NextWarehouseBusinessNumberAsync(prefix, today, ct);
             var candidate = $"{prefix}-{whCode}-{today:yyyyMMdd}-{number:D4}";
             while (await Documents.AnyAsync(x => x.Code == candidate, ct))
             {
@@ -709,6 +692,28 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
                 candidate = $"{prefix}-{whCode}-{today:yyyyMMdd}-{number:D4}";
             }
             return candidate;
+        }
+    }
+
+    private async Task<int> NextWarehouseBusinessNumberAsync(string prefix, DateOnly today, CancellationToken ct)
+    {
+        var connection = db.Database.GetDbConnection();
+        var openedHere = connection.State != ConnectionState.Open;
+        if (openedHere) await connection.OpenAsync(ct);
+        try
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
+            command.CommandText = """
+                INSERT INTO "BUSINESS_DOCUMENT_SEQUENCE" ("DocumentType", "BusinessDate", "LastNumber")
+                VALUES (@docType, @businessDate, 1)
+                ON CONFLICT ("DocumentType", "BusinessDate") DO UPDATE
+                SET "LastNumber" = "BUSINESS_DOCUMENT_SEQUENCE"."LastNumber" + 1
+                RETURNING "LastNumber";
+                """;
+            command.Parameters.Add(new NpgsqlParameter<string>("docType", prefix));
+            command.Parameters.Add(new NpgsqlParameter<DateOnly>("businessDate", today));
+            return Convert.ToInt32(await command.ExecuteScalarAsync(ct));
         }
         finally
         {
