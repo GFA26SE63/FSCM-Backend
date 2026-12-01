@@ -933,6 +933,9 @@ namespace FSCM.Persistence.Migrations
                     b.Property<string>("BlobUrl")
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("CurrentPalletId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("CurrentWarehouseId")
                         .HasColumnType("uuid");
 
@@ -975,6 +978,8 @@ namespace FSCM.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("BatchId");
+
+                    b.HasIndex("CurrentPalletId");
 
                     b.HasIndex("CurrentWarehouseId");
 
@@ -6196,6 +6201,12 @@ namespace FSCM.Persistence.Migrations
 
                     b.Property<DateTimeOffset?>("ResolvedAt")
                         .HasColumnType("timestamp with time zone");
+                    b.Property<string>("ScanMethod")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("Carton");
 
                     b.Property<DateTimeOffset?>("ScannedAt")
                         .HasColumnType("timestamp with time zone");
@@ -6203,11 +6214,16 @@ namespace FSCM.Persistence.Migrations
                     b.Property<Guid?>("ScannedByUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("SourcePalletId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
                     b.HasIndex("LabelId");
 
                     b.HasIndex("LineId");
+
+                    b.HasIndex("SourcePalletId");
 
                     b.HasIndex("DocumentId", "CartonId")
                         .IsUnique();
@@ -6282,6 +6298,35 @@ namespace FSCM.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("WAREHOUSE_DOCUMENT_LINE", (string)null);
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.WarehousePallet", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("WarehouseId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("WarehouseId", "Code")
+                        .IsUnique();
+
+                    b.ToTable("WAREHOUSE_PALLET", (string)null);
                 });
 
             modelBuilder.Entity("FSCM.Domain.Entities.WarehouseReturnReceipt", b =>
@@ -6942,6 +6987,11 @@ namespace FSCM.Persistence.Migrations
                         .HasForeignKey("BatchId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.WarehousePallet", null)
+                        .WithMany()
+                        .HasForeignKey("CurrentPalletId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("FSCM.Domain.Entities.Warehouse", null)
                         .WithMany()
@@ -8361,6 +8411,11 @@ namespace FSCM.Persistence.Migrations
                         .HasForeignKey("LineId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.WarehousePallet", null)
+                        .WithMany()
+                        .HasForeignKey("SourcePalletId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("FSCM.Domain.Entities.WarehouseDocumentLine", b =>
@@ -8396,6 +8451,15 @@ namespace FSCM.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("SalesOrderId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.WarehousePallet", b =>
+                {
+                    b.HasOne("FSCM.Domain.Entities.Warehouse", null)
+                        .WithMany()
+                        .HasForeignKey("WarehouseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("FSCM.Domain.Entities.WarehouseReturnReceipt", b =>

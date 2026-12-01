@@ -32,6 +32,7 @@ jobs:
       TraceabilityProjectPath: ${{ github.workspace }}/.ci/traceability/FSCM.Traceability.csproj
       FSCM_DISPOSAL_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=disposal-ci-only
       FSCM_STOCKTAKE_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=disposal-ci-only;Command Timeout=120
+      FSCM_PALLET_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=disposal-ci-only
       FSCM_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Database=fscm_e2e_ci;Username=postgres;Password=disposal-ci-only
 
     steps:

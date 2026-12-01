@@ -157,6 +157,7 @@ public sealed class DisposalService(AppDbContext db, TimeProvider clock)
                         {
                             var from = label.Status;
                             label.Status = QrLabelStatuses.Invalidated; label.InvalidatedAt = now;
+                            label.CurrentPalletId = null;
                             label.Version++; label.UpdatedAt = now;
                             db.Set<QrLabelEvent>().Add(new QrLabelEvent { Id = Guid.NewGuid(), BatchQrLabelId = label.Id,
                                 WarehouseId = group.Key, PerformedByUserId = actor, OperationKey = $"writeoff:{id:N}:{label.Id:N}",

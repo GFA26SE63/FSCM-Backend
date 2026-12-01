@@ -46,6 +46,8 @@ public sealed class WarehouseDocumentCarton
     public Guid LineId { get; set; }
     public string CartonId { get; set; } = "";
     public Guid? LabelId { get; set; }
+    public Guid? SourcePalletId { get; set; }
+    public string ScanMethod { get; set; } = "Carton";
     public Guid? ScannedByUserId { get; set; }
     public DateTimeOffset? ScannedAt { get; set; }
     public string? ReceiptDisposition { get; set; }

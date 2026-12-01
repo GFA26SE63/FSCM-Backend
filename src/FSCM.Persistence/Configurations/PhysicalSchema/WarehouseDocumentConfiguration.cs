@@ -51,6 +51,8 @@ public sealed class WarehouseDocumentCartonConfiguration : IEntityTypeConfigurat
         b.Property(x => x.ReceiptDisposition).HasMaxLength(30);
         b.Property(x => x.ReceiptReason).HasMaxLength(300);
         b.Property(x => x.QuarantineLocation).HasMaxLength(100);
+        b.Property(x => x.ScanMethod).HasMaxLength(30).HasDefaultValue("Carton");
+        b.HasOne<WarehousePallet>().WithMany().HasForeignKey(x => x.SourcePalletId).OnDelete(DeleteBehavior.Restrict);
         b.HasIndex(x => new { x.DocumentId, x.CartonId }).IsUnique();
         b.HasOne<WarehouseDocument>().WithMany().HasForeignKey(x => x.DocumentId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<WarehouseDocumentLine>().WithMany().HasForeignKey(x => x.LineId).OnDelete(DeleteBehavior.Restrict);
