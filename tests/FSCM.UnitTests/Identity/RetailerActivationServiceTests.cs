@@ -166,6 +166,7 @@ public sealed class RetailerActivationServiceTests
     {
         public string? LastOtp { get; private set; }
         public Task SendRetailerActivationOtpAsync(string email, string name, string otp, CancellationToken token) { LastOtp = otp; return Task.CompletedTask; }
+        public Task SendPasswordResetAsync(string email, string name, string resetLink, int lifetimeMinutes, CancellationToken token) => Task.CompletedTask;
         public Task SendRetailerAccountCreatedAsync(RetailerAccountCreatedEmail email, CancellationToken token) => Task.CompletedTask;
     }
     private sealed class SmsSender : ISmsSender

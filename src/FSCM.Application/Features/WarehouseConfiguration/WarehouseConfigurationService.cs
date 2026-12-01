@@ -306,6 +306,10 @@ public sealed partial class WarehouseConfigurationService(
             results.Add(new(Guid.Empty, RetailerOtpPolicy.Key,
                 JsonSerializer.SerializeToElement(new RetailerOtpPolicy(), EmailTemplates.JsonOptions),
                 BusinessConfigurationKeys.Supported[RetailerOtpPolicy.Key].Description, "object", 0, true, null, DateTimeOffset.UnixEpoch));
+        if (results.All(item => item.Key != PasswordResetPolicy.Key))
+            results.Add(new(Guid.Empty, PasswordResetPolicy.Key,
+                JsonSerializer.SerializeToElement(new PasswordResetPolicy(), EmailTemplates.JsonOptions),
+                BusinessConfigurationKeys.Supported[PasswordResetPolicy.Key].Description, "object", 0, true, null, DateTimeOffset.UnixEpoch));
         return results;
     }
 
@@ -434,8 +438,12 @@ public sealed partial class WarehouseConfigurationService(
             case RetailerOtpPolicy.Key:
                 RetailerOtpPolicy.Parse(value);
                 break;
+            case PasswordResetPolicy.Key:
+                PasswordResetPolicy.Parse(value);
+                break;
             case EmailTemplates.AccountCreatedKey:
             case EmailTemplates.OtpKey:
+            case EmailTemplates.PasswordResetKey:
                 EmailTemplates.ParseAndValidate(key, value);
                 break;
             case BackgroundJobSettings.AllocationRecoveryKey:
