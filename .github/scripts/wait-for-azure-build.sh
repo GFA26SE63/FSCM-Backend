@@ -38,6 +38,9 @@ for attempt in {1..90}; do
       jq -r '.records[] | .issues[]? | select(.type == "error") | .message' "$response_file"
       jq -r '.records[] | select((.type + " " + .name) | test("approval|check.?point|environment"; "i")) |
         [.name, .type, .state, (.result // "pending")] | @tsv' "$response_file"
+      query "$base/builds?statusFilter=inProgress,notStarted&queryOrder=queueTimeDescending&%24top=12&api-version=7.1"
+      jq -r '.value[] | [.id, .definition.name, .sourceBranch, .status, (.startTime // "")] | @tsv' "$response_file"
+      query "$base/builds/$build_id/timeline?api-version=7.1"
       if [[ "$status" == completed && "$result" != succeeded ]]; then
         mapfile -t failed_logs < <(jq -r '[.records[] | select(.type == "Task" and .result == "failed" and .log.id != null) | .log.id] | unique[]' "$response_file")
         for log_id in "${failed_logs[@]}"; do
