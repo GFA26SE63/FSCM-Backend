@@ -31,6 +31,11 @@ public interface IIdentityStore
         string purpose,
         CancellationToken cancellationToken);
 
+    Task<DateTimeOffset?> FindLatestAccountTokenCreatedAtAsync(
+        Guid userId,
+        string purpose,
+        CancellationToken cancellationToken);
+
     Task<IdentityScope> GetScopeAsync(Guid userId, CancellationToken cancellationToken);
 
     Task<IdentityScopeLabels> GetScopeLabelsAsync(IdentityScope scope, CancellationToken cancellationToken);

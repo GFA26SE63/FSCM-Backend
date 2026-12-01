@@ -15,7 +15,6 @@ public sealed class IdentityService(
     private const int LockoutThreshold = 5;
     private static readonly TimeSpan LockoutDuration = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan ActivationTokenLifetime = TimeSpan.FromHours(24);
-    private static readonly TimeSpan PasswordResetTokenLifetime = TimeSpan.FromMinutes(30);
     public async Task<LoginLookupResult> LookupLoginAsync(string identifier, CancellationToken cancellationToken)
     {
         var value = identifier.Trim();
@@ -214,8 +213,15 @@ public sealed class IdentityService(
         await store.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task<string?> RequestPasswordResetAsync(
+    /// <summary>
+    /// Issues a reset token valid for <paramref name="lifetime"/> to an active local (non-Google) account.
+    /// Returns null when no token is issued, including when the previous one was created less than
+    /// <paramref name="resendCooldown"/> ago.
+    /// </summary>
+    public async Task<PasswordResetTicket?> RequestPasswordResetAsync(
         string email,
+        TimeSpan resendCooldown,
+        TimeSpan lifetime,
         CancellationToken cancellationToken)
     {
         var user = await store.FindUserByEmailAsync(NormalizeEmail(email), cancellationToken);
@@ -225,15 +231,23 @@ public sealed class IdentityService(
         }
 
         var now = timeProvider.GetUtcNow();
+        var latest = await store.FindLatestAccountTokenCreatedAtAsync(
+            user.Id, AccountTokenPurposes.PasswordReset, cancellationToken);
+        if (latest is not null && latest.Value.Add(resendCooldown) > now)
+        {
+            return null;
+        }
+
         var (rawToken, accountToken) = CreateAccountToken(
             user.Id,
             AccountTokenPurposes.PasswordReset,
             now,
-            PasswordResetTokenLifetime);
+            lifetime);
         store.AddAccountToken(accountToken);
         await store.SaveChangesAsync(cancellationToken);
 
-        return rawToken;
+        return new PasswordResetTicket(
+            user.Email, user.FullName, rawToken, (int)lifetime.TotalMinutes);
     }
 
     public async Task ResetPasswordAsync(

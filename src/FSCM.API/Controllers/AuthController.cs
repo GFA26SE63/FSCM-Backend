@@ -12,6 +12,7 @@ namespace FSCM.API.Controllers;
 public sealed class AuthController(
     IdentityService identityService,
     RetailerActivationService retailerActivationService,
+    PasswordResetService passwordResetService,
     IWebHostEnvironment environment) : ControllerBase
 {
     [AllowAnonymous]
@@ -100,7 +101,7 @@ public sealed class AuthController(
         PasswordResetRequest request,
         CancellationToken cancellationToken)
     {
-        var resetToken = await identityService.RequestPasswordResetAsync(request.Email, cancellationToken);
+        var resetToken = await passwordResetService.RequestAsync(request.Email, cancellationToken);
 
         return Accepted(new
         {

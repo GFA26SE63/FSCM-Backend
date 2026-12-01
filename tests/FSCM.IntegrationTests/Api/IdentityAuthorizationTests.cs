@@ -550,6 +550,7 @@ public sealed class IdentityAuthorizationTests : IClassFixture<IdentityAuthoriza
         public void AddCredential(UserCredential credential) => Credentials.Add(credential);
         public void AddRefreshToken(RefreshToken refreshToken) => RefreshTokens.Add(refreshToken);
         public void AddAccountToken(AccountToken accountToken) { }
+        public Task<DateTimeOffset?> FindLatestAccountTokenCreatedAtAsync(Guid userId, string purpose, CancellationToken cancellationToken) => Task.FromResult<DateTimeOffset?>(null);
         public void AddWarehouseAssignment(UserWarehouseAssignment assignment) { }
         public void AddSalesGroupMembership(SalesGroupMember membership) { }
         public void AddRegionAssignment(UserRegionAssignment assignment) { }

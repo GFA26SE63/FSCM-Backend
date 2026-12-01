@@ -127,6 +127,14 @@ public sealed class IdentityStore(AppDbContext dbContext) : IIdentityStore
             token => token.TokenHash == tokenHash && token.Purpose == purpose,
             cancellationToken);
 
+    public Task<DateTimeOffset?> FindLatestAccountTokenCreatedAtAsync(
+        Guid userId,
+        string purpose,
+        CancellationToken cancellationToken) =>
+        dbContext.AccountTokens
+            .Where(token => token.UserAccountId == userId && token.Purpose == purpose)
+            .MaxAsync(token => (DateTimeOffset?)token.CreatedAt, cancellationToken);
+
     public async Task<IdentityScope> GetScopeAsync(Guid userId, CancellationToken cancellationToken)
     {
         var role = await dbContext.UserAccountRecords
