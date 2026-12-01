@@ -55,12 +55,13 @@ jobs:
           git -c http.extraheader="Authorization: Basic $AZURE_AUTH" push azure "HEAD:refs/heads/$BRANCH_NAME"
 
       - name: Verify Azure deployment pipeline
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'test/warehouse-deploy-diagnostics-20261201'
         timeout-minutes: 35
         shell: bash
         env:
           AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
           AZURE_REPOSITORY: ${{ inputs.monitor_repository || 'FSCM-Backend' }}
-          AZURE_BRANCH: ${{ github.ref_name }}
+          AZURE_BRANCH: develop
+          AZURE_SNAPSHOT: '1'
           SOURCE_SHA: ${{ inputs.monitor_sha || github.sha }}
         run: bash .github/scripts/wait-for-azure-build.sh

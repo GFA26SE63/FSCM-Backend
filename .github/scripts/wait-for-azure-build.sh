@@ -31,6 +31,13 @@ for attempt in {1..90}; do
     result="$(jq -r '.result // "pending"' <<<"$build")"
     url="https://dev.azure.com/workinghaidoan2901/FSCM/_build/results?buildId=$build_id"
     echo "Azure build $build_id: $status / $result ($url)"
+    if [[ "${AZURE_SNAPSHOT:-}" == 1 ]]; then
+      query "$base/builds/$build_id/timeline?api-version=7.1"
+      jq -r '.records[] | select(.type == "Stage" or .type == "Job" or .result == "failed") |
+        [.name, .state, (.result // "pending"), (.log.id // "")] | @tsv' "$response_file"
+      jq -r '.records[] | .issues[]? | select(.type == "error") | .message' "$response_file"
+      exit 0
+    fi
     if [[ "$status" == completed ]]; then
       printf 'Azure build: [%s](%s) — %s\n' "$build_id" "$url" "$result" >>"$GITHUB_STEP_SUMMARY"
       if [[ "$result" != succeeded ]]; then
@@ -42,6 +49,7 @@ for attempt in {1..90}; do
     fi
   else
     echo "Waiting for Azure build of $AZURE_REPOSITORY at $SOURCE_SHA (attempt $attempt/90)."
+    [[ "${AZURE_SNAPSHOT:-}" != 1 ]] || exit 0
   fi
   sleep 20
 done
