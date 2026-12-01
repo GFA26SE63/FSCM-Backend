@@ -227,6 +227,7 @@ public sealed class InternalTransferService(IInternalTransferStore store, TimePr
             foreach (var label in itemLabels)
             {
                 label.Status = QrLabelStatuses.InTransit;
+                label.CurrentPalletId = null;
                 label.Version++;
                 label.UpdatedAt = now;
                 store.AddTransferLabel(new WarehouseTransferLabel

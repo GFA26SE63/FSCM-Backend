@@ -148,6 +148,7 @@ public sealed partial class WarehouseWorkService
                     RedeliveryTraceJson = redelivery is null ? null : JsonSerializer.Serialize(new RedeliveryIssueTrace(batch.Id, redelivery[label.Id]))
                 });
                 label.Status = QrLabelStatuses.Picked;
+                label.CurrentPalletId = null;
                 label.Version++;
                 label.UpdatedAt = now;
             }

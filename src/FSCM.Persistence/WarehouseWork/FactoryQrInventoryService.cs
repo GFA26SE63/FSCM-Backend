@@ -33,7 +33,7 @@ public sealed class FactoryQrInventoryRow
 
 public sealed record FactoryQrInventoryPage(FactoryQrInventoryRow[] Items, int TotalCount, int Page, int PageSize);
 
-/// <summary>Distinct factory pallets with at least one carton QR currently Available in the warehouse.</summary>
+/// <summary>Distinct current warehouse pallets with at least one available carton.</summary>
 public sealed record WarehousePalletCount(Guid WarehouseId, int CurrentPalletCount);
 
 /// <summary>Read the WMS snapshot and current QR location, even while the factory API is unavailable.</summary>
@@ -88,12 +88,11 @@ public sealed class FactoryQrInventoryService(AppDbContext db)
         return query;
     }
 
-    /// <summary>Pallet IDs counted as "đang có": a carton of the pallet is Available in the warehouse (owner decision 2026-11-25).</summary>
+    /// <summary>Current storage grouping, including warehouse pallets created by split/merge.</summary>
     public IQueryable<Guid> CurrentPalletIds(Guid warehouseId) =>
         (from label in db.BatchQrLabelRecords.AsNoTracking()
-         where label.CurrentWarehouseId == warehouseId && label.Status == QrLabelStatuses.Available
-         join carton in db.Set<FactoryCarton>().AsNoTracking() on label.QrCode equals carton.Code
-         select carton.PalletId).Distinct();
+         where label.CurrentWarehouseId == warehouseId && label.Status == QrLabelStatuses.Available && label.CurrentPalletId.HasValue
+         select label.CurrentPalletId!.Value).Distinct();
 
     public async Task<WarehousePalletCount> CurrentPalletCountAsync(Guid actor, string role, Guid warehouseId, CancellationToken ct)
     {
