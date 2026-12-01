@@ -87,6 +87,9 @@ public sealed class TerritoryStore(AppDbContext dbContext) : ITerritoryStore
             item => item.UserAccountId == userId && item.SalesGroupId == salesGroupId && item.IsActive,
             cancellationToken);
 
+    public Task<bool> CanReadSalesGroupAsync(Guid userId, Guid salesGroupId, CancellationToken cancellationToken) =>
+        ReportingScopeQueries.ManagedGroups(dbContext, userId).AnyAsync(item => item.Id == salesGroupId, cancellationToken);
+
     public void AddMembership(SalesGroupMember membership) => dbContext.SalesGroupMemberRecords.Add(membership);
 
     public Task<Retailer?> FindRetailerAsync(Guid retailerId, CancellationToken cancellationToken) =>

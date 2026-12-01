@@ -8,7 +8,10 @@ using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Picking;
 using FSCM.Application.Features.QrLabels;
 using FSCM.Application.Features.Orders;
+using FSCM.Application.Features.Payments;
 using FSCM.Application.Features.Quotes;
+using FSCM.Application.Features.Refunds;
+using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Infrastructure;
@@ -303,10 +306,24 @@ public sealed class WarehouseDocumentsPostgresTests
         Assert.Equal("InTransit", (await Call(s => s.GetAsync(issueId, keeper, SystemRoles.WarehouseKeeper, default))).TransportStatus);
         var inboundId = await Call(s => s.CreateChildAsync(issueId, "inbound-key", keeper, SystemRoles.WarehouseKeeper, default));
         var inbound = await Call(s => s.GetAsync(inboundId, keeper, SystemRoles.WarehouseKeeper, default));
+        var firstArrival = true;
+        var movedCarton = inbound.Cartons.First().CartonId;
         foreach (var carton in inbound.Cartons)
         {
             inbound = await Call(s => s.GetAsync(inboundId, keeper, SystemRoles.WarehouseKeeper, default));
             await Call(s => s.ScanAsync(inboundId, carton.CartonId, inbound.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+            if (!firstArrival) continue;
+            firstArrival = false;
+            var scanned = await Call(s => s.GetAsync(inboundId, keeper, SystemRoles.WarehouseKeeper, default));
+            await Call(s => s.PostAsync(inboundId, scanned.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+            await Call(s => s.PostAsync(inboundId, scanned.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+            var partial = await Call(s => s.GetAsync(inboundId, keeper, SystemRoles.WarehouseKeeper, default));
+            Assert.Equal("Open", partial.Document.Status);
+            Assert.Equal("InTransit", partial.TransportStatus);
+            Assert.Single(partial.Cartons, c => c.ReceiptDisposition == "Accepted");
+            Assert.Single(partial.Cartons, c => c.ResolvedAt is null);
+            Assert.Equal(1, await Db(db => db.InventoryBalanceRecords.Where(b => b.BatchId == partial.Lines.Single().BatchId)
+                .Select(b => b.PhysicalQuantity).SingleAsync()));
         }
         inbound = await Call(s => s.GetAsync(inboundId, keeper, SystemRoles.WarehouseKeeper, default));
         await Call(s => s.PostAsync(inboundId, inbound.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
@@ -317,7 +334,6 @@ public sealed class WarehouseDocumentsPostgresTests
         Assert.Equal(2, await Db(db => db.InventoryBalanceRecords.Where(b => b.BatchId == movedId).Select(b => b.PhysicalQuantity).SingleAsync()));
         Assert.All(await Db(db => db.BatchQrLabelRecords.Where(l => l.BatchId == movedId && l.QrCode.StartsWith("CID-")).ToArrayAsync()), l => Assert.Equal(1, l.Quantity));
         Assert.Equal(productionId, await Db(db => db.BatchRecords.Where(b => b.Id == movedId).Select(b => b.FactoryProductionBatchId).SingleAsync()));
-        var movedCarton = inbound.Cartons.First().CartonId;
         var movedTrace = await Factory(s => s.TraceAsync(movedCarton, admin, SystemRoles.Admin, default));
         Assert.Equal(destination, movedTrace.CurrentStock.Single().WarehouseId);
         Assert.Collection(movedTrace.History,
@@ -364,6 +380,42 @@ public sealed class WarehouseDocumentsPostgresTests
         var grouped = await Call(s => s.CreateRequestAsync(new(source, null, "Order", orderIds.ToArray(), [], null), "orders-key", admin, SystemRoles.Admin, default));
         var groupedIssueId = await Call(s => s.CreateChildAsync(grouped, "grouped-issue", keeper, SystemRoles.WarehouseKeeper, default));
         var openBeforeInvalidScan = await Call(s => s.GetAsync(groupedIssueId, keeper, SystemRoles.WarehouseKeeper, default));
+        var shortageLine = openBeforeInvalidScan.Lines.First();
+        var shortageOrder = shortageLine.SalesOrderId!.Value;
+        var retailerOwner = await Db(db => db.UserAccountRecords.Where(row => row.Email == "retailer@fscm.local")
+            .Select(row => row.Id).SingleAsync());
+        var original = await Db(db => db.BatchRecords.SingleAsync(row => row.Id == shortageLine.BatchId));
+        var alternateCode = "LOT-E2E-SUBSTITUTE";
+        await Db(async db =>
+        {
+            var alternateId = Guid.NewGuid();
+            db.BatchRecords.Add(new Batch { Id = alternateId, BatchCode = alternateCode, WarehouseId = source,
+                ProductId = product, Quantity = 1, ProductionDate = original.ProductionDate, ExpirationDate = original.ExpirationDate,
+                StockStatus = original.StockStatus, ExpiryStatus = original.ExpiryStatus, CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow });
+            db.InventoryBalanceRecords.Add(new InventoryBalance { Id = Guid.NewGuid(), BatchId = alternateId, PhysicalQuantity = 1,
+                AvailableQuantity = 1, UpdatedAt = DateTimeOffset.UtcNow });
+            return await db.SaveChangesAsync();
+        });
+        await Call(s => s.ReportPickingShortageAsync(groupedIssueId, new(shortageLine.Id, 1, "Thiếu tại vị trí soạn",
+            openBeforeInvalidScan.Document.Version), keeper, SystemRoles.WarehouseKeeper, default));
+        var shortage = Assert.Single(await Call(s => s.ListOpenPickingShortagesAsync(SystemRoles.Admin, default)));
+        var offer = await Call(s => s.ProposePickingLotAsync(groupedIssueId, shortage.Shortage.Id,
+            new(alternateCode, shortage.DocumentVersion), admin, SystemRoles.Admin, default));
+        Assert.Equal(offer, Assert.Single(await Call(s => s.ListPickingLotOffersAsync(shortageOrder, retailerOwner, SystemRoles.Retailer, default))));
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call(s =>
+            s.DecidePickingLotAsync(shortageOrder, offer.Id, new(true), admin, SystemRoles.Admin, default)));
+        Assert.Equal(original.Id, (await Call(s => s.GetAsync(groupedIssueId, keeper, SystemRoles.WarehouseKeeper, default)))
+            .Lines.Single(row => row.Id == shortageLine.Id).BatchId);
+        Assert.True(await Call(s => s.DecidePickingLotAsync(shortageOrder, offer.Id, new(true), retailerOwner, SystemRoles.Retailer, default)));
+        Assert.True(await Call(s => s.DecidePickingLotAsync(shortageOrder, offer.Id, new(true), retailerOwner, SystemRoles.Retailer, default)));
+        var swapped = await Call(s => s.GetAsync(groupedIssueId, keeper, SystemRoles.WarehouseKeeper, default));
+        Assert.Equal(alternateCode, swapped.Lines.Single(row => row.Id == shortageLine.Id).BatchCode);
+        var restoreOffer = await Call(s => s.ProposePickingLotAsync(groupedIssueId, shortage.Shortage.Id,
+            new(original.BatchCode, swapped.Document.Version), admin, SystemRoles.Admin, default));
+        Assert.Equal(offer.LockedAmount, restoreOffer.LockedAmount);
+        Assert.True(await Call(s => s.DecidePickingLotAsync(shortageOrder, restoreOffer.Id, new(true), retailerOwner, SystemRoles.Retailer, default)));
+        openBeforeInvalidScan = await Call(s => s.GetAsync(groupedIssueId, keeper, SystemRoles.WarehouseKeeper, default));
         var physicalBeforeInvalidScan = await Db(db => db.InventoryBalanceRecords.Where(b => b.BatchId == batchId)
             .Select(b => b.PhysicalQuantity).SingleAsync());
         await Assert.ThrowsAsync<PickingOperationException>(() => Call(s => s.ScanAsync(groupedIssueId,
@@ -440,6 +492,57 @@ public sealed class WarehouseDocumentsPostgresTests
             }
             return 0;
         });
+        // A second trip closes with an explicit missing carton and a scanned carton in quarantine.
+        var exceptionCodes = await Db(db => db.BatchQrLabelRecords
+            .Where(l => l.BatchId == batchId && l.Status == QrLabelStatuses.Available).OrderBy(l => l.QrCode)
+            .Select(l => l.QrCode).ToArrayAsync());
+        Assert.Equal(2, exceptionCodes.Length);
+        var exceptionRequest = await Call(s => s.CreateRequestAsync(
+            new(source, destination, "Transfer", [], [new(batchId, 2)], null), "transfer-exceptions", admin, SystemRoles.Admin, default));
+        var exceptionIssue = await Call(s => s.CreateChildAsync(exceptionRequest, "transfer-exception-issue", keeper, SystemRoles.WarehouseKeeper, default));
+        foreach (var code in exceptionCodes)
+        {
+            var work = await Call(s => s.GetAsync(exceptionIssue, keeper, SystemRoles.WarehouseKeeper, default));
+            await Call(s => s.ScanAsync(exceptionIssue, code, work.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+        }
+        var readyExceptionIssue = await Call(s => s.GetAsync(exceptionIssue, keeper, SystemRoles.WarehouseKeeper, default));
+        await Call(s => s.PostAsync(exceptionIssue, readyExceptionIssue.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+        var exceptionDispatch = await Db(db => db.Set<WarehouseTransfer>().SingleAsync(x => x.SourceIssueDocumentId == exceptionIssue));
+        Assert.True(await Call(s => s.AssignTransferTransportAsync(
+            exceptionDispatch.Id, driver.Id, vehicle.Id, exceptionDispatch.Version, admin, SystemRoles.Admin, default)));
+        var exceptionReceipt = await Call(s => s.CreateChildAsync(exceptionIssue, "transfer-exception-receipt", keeper, SystemRoles.WarehouseKeeper, default));
+        var workWithExceptions = await Call(s => s.GetAsync(exceptionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        var damaged = new ReceiptCartonInspection(exceptionCodes[0], "Damaged", "Wet carton", "QUARANTINE-01");
+        var missing = new ReceiptCartonInspection(exceptionCodes[1], "Missing", "Missing after recount", null);
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call(s => s.PostAsync(exceptionReceipt,
+            workWithExceptions.Document.Version, keeper, SystemRoles.WarehouseKeeper, default, [damaged])));
+        await Call(s => s.ScanAsync(exceptionReceipt, damaged.CartonCode, workWithExceptions.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+        var exceptionVersion = (await Call(s => s.GetAsync(exceptionReceipt, keeper, SystemRoles.WarehouseKeeper, default))).Document.Version;
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call(s => s.PostAsync(exceptionReceipt, exceptionVersion,
+            keeper, SystemRoles.WarehouseKeeper, default, [damaged, missing with { CartonCode = damaged.CartonCode }])));
+        await Call(s => s.PostAsync(exceptionReceipt, exceptionVersion, keeper, SystemRoles.WarehouseKeeper, default, [damaged]));
+        await Call(s => s.PostAsync(exceptionReceipt, exceptionVersion, keeper, SystemRoles.WarehouseKeeper, default, [damaged]));
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call(s => s.PostAsync(exceptionReceipt, exceptionVersion,
+            keeper, SystemRoles.WarehouseKeeper, default, [damaged with { Reason = "Different request" }])));
+        var quarantined = await Db(db => db.BatchQrLabelRecords.SingleAsync(l => l.QrCode == damaged.CartonCode));
+        Assert.Equal(destination, quarantined.CurrentWarehouseId);
+        Assert.Equal(QrLabelStatuses.Quarantined, quarantined.Status);
+        var afterDamage = await Call(s => s.GetAsync(exceptionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        Assert.Equal("InTransit", afterDamage.TransportStatus);
+        Assert.Equal("QUARANTINE-01", Assert.Single(afterDamage.Cartons, c => c.ReceiptDisposition == "Damaged").QuarantineLocation);
+        Assert.Equal(QrLabelStatuses.InTransit, await Db(db => db.BatchQrLabelRecords.Where(l => l.QrCode == missing.CartonCode).Select(l => l.Status).SingleAsync()));
+        await Call(s => s.PostAsync(exceptionReceipt, afterDamage.Document.Version, keeper, SystemRoles.WarehouseKeeper, default, [missing]));
+        await Call(s => s.PostAsync(exceptionReceipt, afterDamage.Document.Version, keeper, SystemRoles.WarehouseKeeper, default, [missing]));
+        var closedExceptions = await Call(s => s.GetAsync(exceptionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        Assert.Equal("Posted", closedExceptions.Document.Status);
+        Assert.Equal("Received", closedExceptions.TransportStatus);
+        Assert.Equal(missing.Reason, Assert.Single(closedExceptions.Cartons, c => c.ReceiptDisposition == "Missing").ReceiptReason);
+        var missingLabel = await Db(db => db.BatchQrLabelRecords.SingleAsync(l => l.QrCode == missing.CartonCode));
+        Assert.Equal(QrLabelStatuses.Missing, missingLabel.Status);
+        Assert.Equal(source, missingLabel.CurrentWarehouseId);
+        Assert.Equal(0, await Db(db => db.InventoryTransactionRecords.CountAsync(tx => tx.SourceId == exceptionReceipt)));
+        Assert.Equal(0, await Db(db => db.Set<WarehouseTransferItem>().Where(i => i.WarehouseTransferId == exceptionDispatch.Id)
+            .Select(i => i.ReceivedQuantity).SingleAsync()));
         // Receive mixed quality and an entirely missing pallet without creating sellable stock for exceptions.
         await SetPackagingAsync(3);
         var inspectedProduction = await Factory(s => s.SimulateAsync(productionData with { PalletCount = 2, CartonsPerPallet = 3 }, "inspection-production", admin, default));
@@ -489,6 +592,44 @@ public sealed class WarehouseDocumentsPostgresTests
         Assert.Contains("Damaged", acknowledged.ReceiptInspectionJson!);
         Assert.Contains("Missing", acknowledged.ReceiptInspectionJson!);
         await SetPackagingAsync(1);
+        var postedSource = await Call(s => s.GetAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        var lateCode = missingManifest.Cartons[0].Code;
+        var supplementRequest = new InspectedPalletRequest(missingManifest.Pallet.Code, postedSource.Document.Version, [],
+            Supplement: new(Guid.NewGuid(), missingManifest.Pallet.Code, [lateCode], "Late carton"));
+        var supplementalReceipt = await Call(s => s.ReceiveFactorySupplementAsync(inspectionReceipt,
+            supplementRequest, keeper, SystemRoles.WarehouseKeeper, default));
+        Assert.Equal(supplementalReceipt, await Call(s => s.ReceiveFactorySupplementAsync(inspectionReceipt,
+            supplementRequest, keeper, SystemRoles.WarehouseKeeper, default)));
+        Assert.Single((await Call(s => s.GetAsync(supplementalReceipt, keeper, SystemRoles.WarehouseKeeper, default))).Cartons);
+        var originalReports = await Call(s => s.ReceiptReportsAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        var supplemented = Assert.Single(originalReports, row => row.PalletCode == missingManifest.Pallet.Code);
+        Assert.Equal(3, supplemented.Cartons.Count(row => row.Disposition == "Missing"));
+        Assert.Equal(2, supplemented.MissingCartonCodes!.Length);
+        await SetPackagingAsync(2);
+        var freshProduction = await Factory(s => s.SimulateAsync(productionData with { PalletCount = 1, CartonsPerPallet = 2 },
+            "replacement-pallet", admin, default));
+        await Factory(s => s.DispatchAsync(freshProduction, source, default));
+        var fresh = (await Factory(s => s.ListAsync(default))).Single(row => row.Batch.Id == freshProduction).Pallets.Single();
+        var previewReceipt = await Call(s => s.CreateFactoryAsync(new(source), "replacement-preview", keeper, SystemRoles.WarehouseKeeper, default));
+        var replacementManifest = await Call(s => s.PreviewPalletAsync(previewReceipt, fresh.Code, keeper, SystemRoles.WarehouseKeeper, default));
+        postedSource = await Call(s => s.GetAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        var receivedReplacement = await Call(s => s.ReceiveFactorySupplementAsync(inspectionReceipt,
+            supplementRequest with { PalletCode = fresh.Code, ExpectedVersion = postedSource.Document.Version,
+                Supplement = new(Guid.NewGuid(), missingManifest.Pallet.Code, [replacementManifest.Cartons[0].Code], "Replacement carton") },
+            keeper, SystemRoles.WarehouseKeeper, default));
+        Assert.NotEqual(supplementalReceipt, receivedReplacement);
+        var latestReport = Assert.Single(await Call(s => s.ReceiptReportsAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default)),
+            row => row.PalletCode == missingManifest.Pallet.Code);
+        Assert.Single(latestReport.MissingCartonCodes!);
+        Assert.Equal(2, latestReport.Supplements!.Length);
+        postedSource = await Call(s => s.GetAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        await Call(s => s.ReceiveFactorySupplementAsync(inspectionReceipt,
+            supplementRequest with { PalletCode = fresh.Code, ExpectedVersion = postedSource.Document.Version,
+                Supplement = new(Guid.NewGuid(), missingManifest.Pallet.Code, [replacementManifest.Cartons[1].Code], "Replacement carton arrived later") },
+            keeper, SystemRoles.WarehouseKeeper, default));
+        Assert.Empty(Assert.Single(await Call(s => s.ReceiptReportsAsync(inspectionReceipt, keeper, SystemRoles.WarehouseKeeper, default)),
+            row => row.PalletCode == missingManifest.Pallet.Code).MissingCartonCodes!);
+        await SetPackagingAsync(1);
         var splitProduction = await Factory(s => s.SimulateAsync(productionData with { PalletCount = 2, CartonsPerPallet = 1 }, "split-dispatch-production", admin, default));
         var split = (await Factory(s => s.ListAsync(default))).Single(x => x.Batch.Id == splitProduction);
         await Factory(s => s.DispatchAsync(splitProduction, source, default, [split.Pallets[0].Id]));
@@ -498,6 +639,161 @@ public sealed class WarehouseDocumentsPostgresTests
         Assert.Equal(source, await FactoryDb(db => db.Set<FactoryPallet>().Where(p => p.Id == split.Pallets[0].Id).Select(p => p.DestinationWarehouseId).SingleAsync()));
         Assert.Equal(destination, await FactoryDb(db => db.Set<FactoryPallet>().Where(p => p.Id == split.Pallets[1].Id).Select(p => p.DestinationWarehouseId).SingleAsync()));
 
+        // A single PO and warehouse can now have an issued part and an independent backorder.
+        await SetPackagingAsync(6);
+        var backorderProduction = await Factory(s => s.SimulateAsync(productionData with
+            { PalletCount = 1, CartonsPerPallet = 6 }, "backorder-stock", admin, default));
+        await Factory(s => s.DispatchAsync(backorderProduction, source, default));
+        var backorderPallet = (await Factory(s => s.ListAsync(default))).Single(row => row.Batch.Id == backorderProduction).Pallets.Single();
+        var stockReceipt = await Call(s => s.CreateFactoryAsync(new(source), "backorder-stock-receipt", keeper, SystemRoles.WarehouseKeeper, default));
+        var stockScan = await Call(s => s.ScanReceiptPalletAsync(stockReceipt, new(backorderPallet.Code, 1, "Camera"),
+            keeper, SystemRoles.WarehouseKeeper, null, default));
+        var stockManifest = await Call(s => s.PreviewPalletAsync(stockReceipt, backorderPallet.Code, keeper, SystemRoles.WarehouseKeeper, default));
+        var acceptedStock = stockManifest.Cartons.Select(row => new ReceiptCartonInspection(row.Code, "Accepted", null, null)).ToArray();
+        await Call(s => s.ReceiveInspectedPalletAsync(stockReceipt,
+            new(backorderPallet.Code, stockScan.DocumentVersion, acceptedStock, stockScan.Id), keeper, SystemRoles.WarehouseKeeper, default));
+        var stock = await Call(s => s.GetAsync(stockReceipt, keeper, SystemRoles.WarehouseKeeper, default));
+        await Call(s => s.PostAsync(stockReceipt, stock.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+        var stockBatch = Assert.Single(stock.Lines).BatchId;
+        await Db(async db =>
+        {
+            var otherBalances = await db.InventoryBalanceRecords.Where(balance => balance.BatchId != stockBatch &&
+                db.BatchRecords.Any(batch => batch.Id == balance.BatchId && batch.ProductId == product)).ToArrayAsync();
+            foreach (var balance in otherBalances)
+            {
+                balance.PhysicalQuantity = balance.ReservedQuantity;
+                balance.AvailableQuantity = 0;
+                balance.Version++;
+            }
+            return await db.SaveChangesAsync();
+        });
+
+        foreach (var scenario in new[] { "deliver", "credit", "refund" })
+        {
+            await using var scope = provider.CreateAsyncScope();
+            var servicesForOrder = scope.ServiceProvider;
+            var salesDb = servicesForOrder.GetRequiredService<AppDbContext>();
+            var salesId = await salesDb.UserAccountRecords.Where(row => row.Email == "sales@fscm.local").Select(row => row.Id).SingleAsync();
+            var retailerId = await salesDb.RetailerRecords.Where(row => row.Code == "10004127").Select(row => row.Id).SingleAsync();
+            var order = await servicesForOrder.GetRequiredService<OrderService>().CreateAsync(new(Guid.NewGuid(), retailerId,
+                OrderPaymentMethods.Credit, null, null, $"Backorder test {scenario}", [new(product, 2)]), salesId, default);
+            var quotes = servicesForOrder.GetRequiredService<QuoteService>();
+            var quote = Assert.Single(await quotes.ListForOrderAsync(order.Id, retailerOwner, SystemRoles.Retailer, default));
+            await quotes.AcceptAsync(quote.Id, quote.Version, OrderPaymentMethods.Credit, retailerOwner, SystemRoles.Retailer, default);
+            if (scenario == "refund")
+                await Db(async db =>
+                {
+                    var payment = await db.PaymentRecords.SingleAsync(row => row.SalesOrderId == order.Id);
+                    payment.ConfirmedAmount = payment.Amount;
+                    payment.Status = PaymentStatuses.Paid;
+                    payment.Version++;
+                    return await db.SaveChangesAsync();
+                });
+            var requestId = await Call(s => s.CreateRequestAsync(new(source, null, "Order", [order.Id], [], null),
+                $"backorder-request-{scenario}", admin, SystemRoles.Admin, default));
+            var pickId = await Call(s => s.CreateChildAsync(requestId, $"backorder-issue-{scenario}", keeper, SystemRoles.WarehouseKeeper, default));
+            Task<WarehouseWorkResult> Work(Guid id) => Call(s => s.GetAsync(id, keeper, SystemRoles.WarehouseKeeper, default));
+            var work = await Work(pickId);
+            var line = Assert.Single(work.Lines);
+            var available = await Db(db => db.BatchQrLabelRecords.Where(row => row.BatchId == line.BatchId && row.Status == QrLabelStatuses.Available)
+                .OrderBy(row => row.QrCode).Take(2).Select(row => row.QrCode).ToArrayAsync());
+            await Call(s => s.ScanAsync(pickId, available[0], work.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+            work = await Work(pickId);
+            await Assert.ThrowsAsync<PickingOperationException>(() => Call(s =>
+                s.SplitPickingBackorderAsync(pickId, new(work.Document.Version), admin, SystemRoles.Admin, default)));
+            await Call(s => s.ReportPickingShortageAsync(pickId, new(line.Id, 1, "Thiếu khi soạn", work.Document.Version),
+                keeper, SystemRoles.WarehouseKeeper, default));
+            work = await Work(pickId);
+            var version = work.Document.Version;
+            var backorderId = Assert.Single(await Call(s => s.SplitPickingBackorderAsync(pickId, new(version), admin, SystemRoles.Admin, default)));
+            Assert.Equal(backorderId, Assert.Single(await Call(s => s.SplitPickingBackorderAsync(pickId, new(version), admin, SystemRoles.Admin, default))));
+            var remaining = await Work(backorderId);
+            work = await Work(pickId);
+            Assert.Equal("Prepared", work.Document.Status);
+            Assert.Equal("Open", remaining.Document.Status);
+            Assert.Equal(source, remaining.Document.WarehouseId);
+            Assert.Equal(1, Assert.Single(work.Lines).Quantity);
+            Assert.Equal(1, Assert.Single(remaining.Lines).Quantity);
+            await Call(s => s.PostAsync(pickId, work.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+            var first = await Db(db => db.ShipmentRecords.SingleAsync(row => row.SalesOrderId == order.Id && row.BackorderPart == 0));
+            Assert.Equal(ShipmentStatuses.Issued, first.Status);
+            Assert.Equal(1, first.TotalQuantity);
+            var deferred = await Db(db => db.ShipmentRecords.SingleAsync(row => row.SalesOrderId == order.Id && row.BackorderPart > 0));
+            Assert.Equal(source, deferred.WarehouseId);
+            Assert.Equal(ShipmentStatuses.WaitingToPick, deferred.Status);
+            Assert.Equal(1, deferred.TotalQuantity);
+            var driverId = await Db(db => db.DriverRecords.Where(row => row.WarehouseId == source && row.IsActive)
+                .Select(row => row.Id).FirstAsync());
+            var vehicleId = await Db(db => db.VehicleRecords.Where(row => row.WarehouseId == source && row.IsActive)
+                .Select(row => row.Id).FirstAsync());
+            async Task Receive(Shipment shipment, string cartonCode)
+            {
+                await using var deliveryScope = provider.CreateAsyncScope();
+                var delivery = deliveryScope.ServiceProvider.GetRequiredService<ShipmentService>();
+                var assigned = await delivery.AssignAsync(shipment.Id, new(driverId, vehicleId, shipment.Version), SystemRoles.Admin, default);
+                var dispatched = await delivery.DispatchAsync(shipment.Id, new(assigned.Version), admin, SystemRoles.Admin, default);
+                var items = dispatched.Lines.Select(row => new ConfirmShipmentReceiptLineData(row.OrderLineId, row.BatchId, row.Quantity, 0)).ToArray();
+                await delivery.ConfirmReceiptAsync(shipment.Id, new([cartonCode], items, dispatched.Version, null),
+                    Guid.NewGuid().ToString("N"), retailerOwner, SystemRoles.Retailer, default);
+            }
+            await Receive(first, available[0]);
+            Assert.NotEqual(OrderStatuses.Delivered, await Db(db => db.SalesOrderRecords.Where(row => row.Id == order.Id).Select(row => row.Status).SingleAsync()));
+            Assert.Null(await Db(db => db.PaymentRecords.Where(row => row.SalesOrderId == order.Id).Select(row => row.DeliveredDate).SingleAsync()));
+
+            var amountBefore = await Db(db => db.PaymentRecords.Where(row => row.SalesOrderId == order.Id).Select(row => row.AdjustedAmount).SingleAsync());
+            var offerToStop = await Call(s => s.ProposeBackorderStopAsync(backorderId,
+                new(remaining.Document.Version, "Xác nhận với retailer"), admin, SystemRoles.Admin, default));
+            Assert.Equal(amountBefore, await Db(db => db.PaymentRecords.Where(row => row.SalesOrderId == order.Id).Select(row => row.AdjustedAmount).SingleAsync()));
+            var listed = Assert.Single(await Call(s => s.ListBackorderStopsAsync(order.Id, retailerOwner, SystemRoles.Retailer, default)));
+            Assert.Equal(offerToStop.Id, listed.Id);
+            Assert.Equal(1, Assert.Single(listed.Lines).Quantity);
+            var queued = Assert.Single(await Call(s => s.ListOpenPickingShortagesAsync(SystemRoles.Operator, default)),
+                row => row.DocumentId == backorderId);
+            Assert.True(queued.WaitingForRetailer);
+            async Task<BackorderStopDecision> Decide(bool accept, Guid actor, string role)
+            {
+                await using var actionScope = provider.CreateAsyncScope();
+                var svcs = actionScope.ServiceProvider;
+                return await svcs.GetRequiredService<WarehouseWorkService>().DecideBackorderStopAsync(order.Id, offerToStop.Id,
+                    new(accept), actor, role, svcs.GetRequiredService<PaymentService>(), svcs.GetRequiredService<IPaymentPlanService>(),
+                    svcs.GetRequiredService<RefundService>(), default);
+            }
+            await Assert.ThrowsAsync<PickingOperationException>(() => Decide(true, admin, SystemRoles.Admin));
+            await Assert.ThrowsAsync<PickingOperationException>(() => Decide(true, Guid.NewGuid(), SystemRoles.Retailer));
+            if (scenario == "deliver")
+            {
+                Assert.False((await Decide(false, retailerOwner, SystemRoles.Retailer)).Accepted);
+                await Assert.ThrowsAsync<PickingOperationException>(() => Decide(true, retailerOwner, SystemRoles.Retailer));
+                remaining = await Work(backorderId);
+                offerToStop = await Call(s => s.ProposeBackorderStopAsync(backorderId,
+                    new(remaining.Document.Version, "Đề nghị gửi lại"), admin, SystemRoles.Admin, default));
+                remaining = await Work(backorderId);
+                await Call(s => s.ScanAsync(backorderId, available[1], remaining.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+                await Assert.ThrowsAsync<PickingOperationException>(() => Decide(true, retailerOwner, SystemRoles.Retailer));
+                remaining = await Work(backorderId);
+                await Call(s => s.PostAsync(backorderId, remaining.Document.Version, keeper, SystemRoles.WarehouseKeeper, default));
+                var resupplied = await Db(db => db.ShipmentRecords.SingleAsync(row => row.Id == deferred.Id));
+                Assert.Equal(ShipmentStatuses.Issued, resupplied.Status);
+                await Receive(resupplied, available[1]);
+                Assert.NotNull(await Db(db => db.PaymentRecords.Where(row => row.SalesOrderId == order.Id).Select(row => row.DeliveredDate).SingleAsync()));
+                Assert.Equal(amountBefore, await Db(db => db.PaymentRecords.Where(row => row.SalesOrderId == order.Id).Select(row => row.AdjustedAmount).SingleAsync()));
+                continue;
+            }
+            var beforeStop = await Db(db => db.InventoryBalanceRecords.SingleAsync(row => row.BatchId == stockBatch));
+            var decision = await Decide(true, retailerOwner, SystemRoles.Retailer);
+            Assert.Equal(decision, await Decide(true, retailerOwner, SystemRoles.Retailer));
+            var credited = Assert.Single(listed.Lines).LockedAmount;
+            Assert.Equal(credited, decision.DebtOffset + decision.Refund);
+            Assert.Equal(scenario == "refund" ? credited : 0, decision.Refund);
+            Assert.Equal(scenario == "refund", decision.RefundId.HasValue);
+            Assert.Equal(amountBefore - credited, await Db(db => db.PaymentRecords.Where(row => row.SalesOrderId == order.Id).Select(row => row.AdjustedAmount).SingleAsync()));
+            var afterStop = await Db(db => db.InventoryBalanceRecords.SingleAsync(row => row.BatchId == stockBatch));
+            Assert.Equal(beforeStop.PhysicalQuantity, afterStop.PhysicalQuantity);
+            Assert.Equal(beforeStop.ReservedQuantity - 1, afterStop.ReservedQuantity);
+            Assert.Equal("Cancelled", (await Work(backorderId)).Document.Status);
+            Assert.Equal(ShipmentStatuses.ClosedUndelivered, await Db(db => db.ShipmentRecords.Where(row => row.Id == deferred.Id).Select(row => row.Status).SingleAsync()));
+            Assert.NotNull(await Db(db => db.PaymentRecords.Where(row => row.SalesOrderId == order.Id).Select(row => row.DeliveredDate).SingleAsync()));
+        }
 
     }
 }

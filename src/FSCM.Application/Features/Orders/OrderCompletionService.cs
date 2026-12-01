@@ -53,35 +53,10 @@ public sealed class OrderCompletionService(
                 "Đơn đã hoàn tất từ trước.");
         }
 
-        if (view.Status != OrderStatuses.Delivered)
-        {
-            return await HoldAsync(salesOrderId, actorUserId, OrderCompletionBlock.NotDelivered,
-                "Đơn chưa nhận đủ mọi phần giao.", cancellationToken);
-        }
-
-        if (!view.PaymentSettled)
-        {
-            return await HoldAsync(salesOrderId, actorUserId, OrderCompletionBlock.NotFullyPaid,
-                "Đơn chưa thanh toán đủ.", cancellationToken);
-        }
-
-        if (view.HasOpenComplaint)
-        {
-            return await HoldAsync(salesOrderId, actorUserId, OrderCompletionBlock.ComplaintOpen,
-                "Đơn còn khiếu nại đang xử lý.", cancellationToken);
-        }
-
-        // Collecting a credit payment closes the order to new complaints.
-        if (!view.HasCollectedCreditPayment && view.CompletionGraceDays > 0 && view.DeliveredAt is { } deliveredAt)
-        {
-            var eligibleAt = deliveredAt.AddDays(view.CompletionGraceDays);
-            if (timeProvider.GetUtcNow() < eligibleAt)
-            {
-                return await HoldAsync(salesOrderId, actorUserId, OrderCompletionBlock.ComplaintGracePending,
-                    $"Đang chờ hết {view.CompletionGraceDays} ngày không phát sinh khiếu nại trước khi hoàn tất đơn.",
-                    cancellationToken);
-            }
-        }
+        var assessment = Assess(view, timeProvider.GetUtcNow());
+        if (assessment.Block != OrderCompletionBlock.None)
+            return await HoldAsync(salesOrderId, actorUserId, assessment.Block,
+                assessment.Explanation, cancellationToken);
 
         await store.CompleteAsync(
             salesOrderId, actorUserId, timeProvider.GetUtcNow(), cancellationToken);
@@ -91,6 +66,24 @@ public sealed class OrderCompletionService(
         await accrual.EvaluateAsync(salesOrderId, actorUserId, cancellationToken);
 
         return new(salesOrderId, true, OrderCompletionBlock.None, "Đơn đã hoàn tất.");
+    }
+
+    /// <summary>Read-only assessment shared by completion commands and loyalty-card explanations.</summary>
+    public static (OrderCompletionBlock Block, string Explanation) Assess(OrderCompletionView view, DateTimeOffset now)
+    {
+        if (view.Status == OrderStatuses.Completed)
+            return (OrderCompletionBlock.AlreadyCompleted, "Đơn đã hoàn tất.");
+        if (view.Status != OrderStatuses.Delivered)
+            return (OrderCompletionBlock.NotDelivered, "Chờ nhận đủ mọi phần giao.");
+        if (!view.PaymentSettled)
+            return (OrderCompletionBlock.NotFullyPaid, "Chờ thanh toán đủ giá trị đơn.");
+        if (view.HasOpenComplaint)
+            return (OrderCompletionBlock.ComplaintOpen, "Chờ xử lý yêu cầu hoặc khiếu nại chưa đóng.");
+        if (!view.HasCollectedCreditPayment && view.CompletionGraceDays > 0 && view.DeliveredAt is { } deliveredAt &&
+            now < deliveredAt.AddDays(view.CompletionGraceDays))
+            return (OrderCompletionBlock.ComplaintGracePending,
+                $"Đang chờ hết thời gian tiếp nhận khiếu nại {view.CompletionGraceDays} ngày tính từ lúc nhận đủ hàng.");
+        return (OrderCompletionBlock.None, "Đã đủ điều kiện hoàn tất, đang chờ hệ thống xử lý.");
     }
 
     /// <summary>

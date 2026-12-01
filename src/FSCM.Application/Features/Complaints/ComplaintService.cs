@@ -28,6 +28,24 @@ public sealed class ComplaintService(
         store.ListAsync(actor, role, ct);
     public Task<IReadOnlyCollection<ComplaintTarget>> ListTargetsAsync(Guid actor, Guid orderId, CancellationToken ct) =>
         store.ListTargetsAsync(actor, orderId, timeProvider.GetUtcNow(), ct);
+    public Task<PendingComplaintHandling[]> ListPendingHandlingAsync(CancellationToken ct) => store.ListPendingHandlingAsync(ct);
+
+    public async Task ProcessPendingHandlingAsync(PendingComplaintHandling pending, CancellationToken ct)
+    {
+        if (pending.WarehouseReceiptId.HasValue)
+        {
+            await CompleteHandlingAsync(pending.Id, pending.ActorId,
+                new(pending.Version, pending.ActualQuantity!.Value, pending.PostedAt!.Value,
+                    "Kho đã đối chiếu và ghi sổ hàng về.", pending.WarehouseReceiptCode!), ct);
+            return;
+        }
+        await store.ExecuteInTransactionAsync(async token =>
+        {
+            var current = await GetAsync(pending.Id, pending.ActorId, SystemRoles.Admin, token);
+            await SettleIfReadyAsync(current, pending.ActorId, token);
+            await completion.EvaluateAsync(current.SalesOrderId, pending.ActorId, token);
+        }, ct);
+    }
     public async Task<ComplaintResult> ResolveAsync(Guid id, Guid actor, ResolveComplaintData data, CancellationToken ct)
     {
         ComplaintResult? result = null;
@@ -38,7 +56,7 @@ public sealed class ComplaintService(
     private async Task<ComplaintResult> ResolveCoreAsync(
         Guid id, Guid actor, ResolveComplaintData data, CancellationToken ct)
     {
-        if (data.Approved && data.SettlementMethod is "DebtOffset" or "CashRefund" && payments is not null)
+        if (data.Approved && data.ResolutionType != "Replacement" && data.SettlementMethod is "DebtOffset" or "CashRefund" && payments is not null)
         {
             var current = await GetAsync(id, actor, SystemRoles.Admin, ct);
             if (current.Status == "Open")
@@ -63,7 +81,9 @@ public sealed class ComplaintService(
                 data.Approved ? "ComplaintApproved" : "ComplaintRejected",
                 data.Approved ? "Yêu cầu đã được chấp nhận" : "Yêu cầu đã bị từ chối",
                 data.Approved
-                    ? resolved.Status == "Resolved"
+                    ? resolved.ResolutionType == "Replacement"
+                        ? $"Yêu cầu {resolved.Code} đã được duyệt giao bù hoặc đổi hàng. Xem hồ sơ để theo dõi."
+                        : resolved.Status == "Resolved"
                         ? $"Yêu cầu {resolved.Code} đã được chốt; xem phần cấn trừ công nợ và phiếu hoàn tiền (nếu có)."
                         : resolved.PhysicalHandlingCompleted
                             ? $"Yêu cầu {resolved.Code} đã xử lý hàng, đang chờ đơn giao đủ để chốt tài chính."
@@ -87,7 +107,7 @@ public sealed class ComplaintService(
 
     private async Task<ComplaintResult> SettleIfReadyAsync(ComplaintResult claim, Guid actor, CancellationToken ct)
     {
-        if (claim.Status != "Approved" || !claim.PhysicalHandlingCompleted || claim.FinancialAdjustmentApplied)
+        if (claim.Status != "Approved" || claim.ResolutionType == "Replacement" || !claim.PhysicalHandlingCompleted || claim.FinancialAdjustmentApplied)
             return claim;
         decimal offset = 0, refundAmount = 0;
         Guid? refundId = null;

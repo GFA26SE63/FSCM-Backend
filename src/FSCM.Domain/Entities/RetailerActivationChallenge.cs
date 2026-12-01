@@ -4,6 +4,7 @@ public sealed class RetailerActivationChallenge
 {
     public Guid Id { get; set; }
     public Guid UserAccountId { get; set; }
+    public string PolicySnapshot { get; set; } = "{}";
     public string OtpHash { get; set; } = string.Empty;
     public string? SetupTokenHash { get; set; }
     public string? RequestedIpAddress { get; set; }

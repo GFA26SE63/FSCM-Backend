@@ -79,6 +79,7 @@ public sealed class FactoryQrInventoryService(AppDbContext db)
         }
         query = syncStatus switch {
             "Pending" => query.Where(x => x.HasAcknowledgement && x.SyncedAt == null),
+            "Attention" => query.Where(x => x.HasAcknowledgement && x.SyncedAt == null && x.SyncAttempts >= 5 && x.SyncError != null),
             "Synced" => query.Where(x => x.SyncedAt != null),
             "Legacy" => query.Where(x => !x.HasAcknowledgement),
             null or "" => query,

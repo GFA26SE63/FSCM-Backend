@@ -233,7 +233,7 @@ public sealed class CurrentPickingService(IPickingStore store, TimeProvider time
                 if (view.Items.Any(item => item.Item.PickedQuantity != item.Item.RequestedQuantity))
                     throw PickingOperationException.Conflict("Every picking item must be completed.");
                 view.List.Status = PickingListStatuses.Completed;
-                if (!await store.ShipmentExistsAsync(view.Order.Id, view.List.WarehouseId, token))
+                if (view.List.BackorderPart == 0 && !await store.ShipmentExistsAsync(view.Order.Id, view.List.WarehouseId, token))
                 {
                     store.AddShipment(new Shipment
                     {

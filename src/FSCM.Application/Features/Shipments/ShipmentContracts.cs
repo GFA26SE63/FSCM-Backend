@@ -14,6 +14,7 @@ public static class ShipmentStatuses
     public const string Delivering = "Delivering";
     public const string Received = "Received";
     public const string Exception = "Exception";
+    public const string ClosedUndelivered = "ClosedUndelivered";
 }
 
 public sealed record ShipmentLineResult(
@@ -54,7 +55,10 @@ public sealed record ShipmentReadinessPartResult(
     Guid WarehouseId,
     string WarehouseCode,
     string Status,
-    string? ExceptionReason);
+    string? ExceptionReason,
+    bool RequiresDeliveryFollowup = false,
+    Guid? PickingListId = null,
+    int BackorderPart = 0);
 
 public sealed record OrderShipmentReadinessResult(
     Guid SalesOrderId,
@@ -68,7 +72,7 @@ public sealed record OrderShipmentReadinessResult(
     /// <summary>One dispatch per order; every expected warehouse remains represented in Parts.</summary>
     public string DispatchStatus => Parts.Count == 0 ? "WaitingToPick"
         : Parts.Any(part => part.Status == ShipmentStatuses.Exception) ? "Exception"
-        : Parts.All(part => part.Status == ShipmentStatuses.Received) ? "Delivered"
+        : Parts.All(part => part.Status is ShipmentStatuses.Received or ShipmentStatuses.ClosedUndelivered) ? "Delivered"
         : Parts.Any(part => part.Status is ShipmentStatuses.Delivering or ShipmentStatuses.Received) ? "Delivering"
         : Parts.All(part => part.Status == ShipmentStatuses.Issued) ? "AwaitingAssignment"
         : Parts.Any(part => part.Status == ShipmentStatuses.WaitingToPick) ? "WaitingToPick"
@@ -77,8 +81,8 @@ public sealed record OrderShipmentReadinessResult(
     // Receipt discrepancies belong to their own workflow; they do not keep
     // transport dispatch open. A picking exception without a trip is not done.
     public bool IsHistory => Parts.Count > 0 && Parts.All(part =>
-        part.Status == ShipmentStatuses.Received ||
-        (part.ShipmentId.HasValue && part.Status == ShipmentStatuses.Exception));
+        part.Status is ShipmentStatuses.Received or ShipmentStatuses.ClosedUndelivered ||
+        (part.ShipmentId.HasValue && part.Status == ShipmentStatuses.Exception && !part.RequiresDeliveryFollowup));
 }
 
 public sealed record ConfirmShipmentReceiptLineData(
@@ -142,11 +146,41 @@ public sealed record ShipmentResult(
     IReadOnlyCollection<ShipmentLineResult> Lines,
     ShipmentReceiptResult? Receipt,
     // Only filled on the retailer delivery view while the admin demo fast-scan switch is on.
-    IReadOnlyCollection<string>? DemoQrCodes = null);
+    IReadOnlyCollection<string>? DemoQrCodes = null)
+{
+    public DeliveryOutcomeSummary? DeliveryOutcome { get; init; }
+    public int BackorderPart { get; init; }
+    public decimal? RetryQuantity { get; init; }
+    public DeliveryWarehouseReturnSummary? WarehouseReturn { get; init; }
+    public DeliveryWarehouseReturnSummary? LossDocument { get; init; }
+    public Guid? ReplacementCaseId { get; init; }
+    public DeliveryLossReport? LossReport { get; init; }
+    public Guid? RetryOfShipmentId { get; init; }
+    public decimal? RedeliveryRemainingQuantity { get; init; }
+    public bool RedeliveryActive { get; init; }
+}
+public sealed record DeliveryLossReport(string? Reason, string? Evidence, string[] QrCodes);
+
+public sealed record DeliveryWarehouseReturnSummary(Guid Id, Guid ShipmentId, string Code, string Status, decimal ReceivedQuantity,
+    int Version, DateTimeOffset? PostedAt, DateTimeOffset? SettlementAt, decimal DebtOffsetAmount, decimal RefundAmount, Guid? RefundId,
+    string SourceKind = "Delivery", decimal ExpectedQuantity = 0);
+
+public sealed record RecordDeliveryOutcomeData(
+    Guid AttemptId, int ExpectedVersion, string Reason, string? Evidence,
+    IReadOnlyCollection<string>? AcceptedQrCodes,
+    IReadOnlyCollection<string>? OnVehicleQrCodes,
+    IReadOnlyCollection<string>? MissingQrCodes,
+    bool RemainingOnVehicle);
+
+public sealed record DeliveryOutcomeSummary(
+    Guid AttemptId, DateTimeOffset RecordedAt, string Reason, decimal OnVehicleQuantity, decimal MissingQuantity,
+    DateTimeOffset? ScheduledRetryAt = null);
+
+public sealed record ScheduleDeliveryRetryData(int ExpectedVersion, DateTimeOffset ScheduledAt);
 
 public sealed record FlagShipmentExceptionData(string Reason, int ExpectedVersion);
 
-public sealed record AssignShipmentData(Guid DriverId, Guid VehicleId, int ExpectedVersion);
+public sealed record AssignShipmentData(Guid? DriverId, Guid? VehicleId, int ExpectedVersion, string? Reason = null);
 
 public sealed record BusyTransportResult(IReadOnlyCollection<Guid> DriverIds, IReadOnlyCollection<Guid> VehicleIds);
 

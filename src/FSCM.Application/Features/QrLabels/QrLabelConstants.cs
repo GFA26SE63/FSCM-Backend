@@ -7,6 +7,7 @@ public static class QrLabelStatuses
     public const string InTransit = "InTransit";
     public const string Delivered = "Delivered";
     public const string Missing = "Missing";
+    public const string Quarantined = "Quarantined";
     public const string Invalidated = "Invalidated";
     public const string Split = "Split";
 }

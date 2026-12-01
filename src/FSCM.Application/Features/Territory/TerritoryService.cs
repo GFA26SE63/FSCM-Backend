@@ -264,9 +264,9 @@ public sealed partial class TerritoryService(ITerritoryStore store, TimeProvider
     {
         if (actorIsAdmin) return;
         if (!salesGroupId.HasValue ||
-            !await store.IsActiveMemberAsync(actorUserId, salesGroupId.Value, cancellationToken))
+            !await store.CanReadSalesGroupAsync(actorUserId, salesGroupId.Value, cancellationToken))
             throw TerritoryOperationException.Forbidden(
-                "Sales Manager must select and belong to the Sales group whose assignments are requested.");
+                "Select an active Sales group within your assigned scope.");
     }
 
     private async Task<Region> RequireRegionAsync(Guid id, CancellationToken cancellationToken) =>

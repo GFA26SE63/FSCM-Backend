@@ -10,7 +10,7 @@ public static class SystemRoleGrants
             SystemRoles.Admin => SystemScreenKeys.All,
             SystemRoles.Sales => SystemScreenKeys.MobileSalesScreens,
             SystemRoles.Retailer => SystemScreenKeys.MobileRetailerScreens,
-            SystemRoles.Operator => new[] { "dashboard", "reports", "warehouse-report", "orders", "allocation", "debts", "refunds", "complaints", "batches", "readiness", "retailers", "loyalty", "redeem", "kpi", "fleet" },
+            SystemRoles.Operator => new[] { "dashboard", "reports", "warehouse-report", "orders", "allocation", "debts", "refunds", "complaints", "batches", "readiness", "retailers", "loyalty", "redeem", "kpi", "fleet", "warehouse-trace" },
             SystemRoles.WarehouseKeeper => new[] { "dashboard", "reports", "warehouse-inbound", "warehouse-factory-requests", "warehouse-outbound", "warehouse-transfers", "batches", "warehouse-trace", "disposal", "stocktakes" }.Concat(SystemScreenKeys.MobileWarehouseScreens),
             SystemRoles.SalesManager => new[] { "dashboard", "reports", "regions", "kpi" },
             _ => []

@@ -14,11 +14,9 @@ public sealed class RetailerActivationService(
     IIdentityTokenProvider tokenProvider,
     IPasswordHasher passwordHasher,
     IdentityService identityService,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    RetailerOtpSettings? otpSettings = null)
 {
-    private static readonly TimeSpan OtpLifetime = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan ResendCooldown = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan SetupTokenLifetime = TimeSpan.FromMinutes(10);
 
     public Task<OtpRequestResult> RequestOtpAsync(string phone, string? ipAddress, CancellationToken cancellationToken) =>
         RequestOtpAsync(phone, null, ipAddress, cancellationToken);
@@ -26,6 +24,7 @@ public sealed class RetailerActivationService(
     public async Task<OtpRequestResult> RequestOtpAsync(
         string phone, string? channel, string? ipAddress, CancellationToken cancellationToken)
     {
+        var policy = otpSettings is null ? new RetailerOtpPolicy() : await otpSettings.ReadAsync(cancellationToken);
         var requestedChannel = OtpChannels.Normalize(channel)
             ?? OtpChannels.Normalize(options.DefaultOtpChannel)
             ?? OtpChannels.Email;
@@ -46,27 +45,28 @@ public sealed class RetailerActivationService(
             throw IdentityOperationException.Validation("Retailer chưa có email hợp lệ và được liên kết đáng tin cậy.");
         var now = timeProvider.GetUtcNow();
         var latest = await store.FindLatestAsync(user.Id, cancellationToken);
-        if (latest is not null && latest.ConsumedAt is null && latest.CreatedAt.Add(ResendCooldown) > now)
-            throw IdentityOperationException.RateLimited("Vui lòng chờ 60 giây trước khi gửi lại OTP.");
-        if (await store.CountRequestsForAccountAsync(user.Id, now.AddHours(-1), cancellationToken) >= 5)
+        if (latest is not null && latest.ConsumedAt is null && latest.CreatedAt.AddSeconds(RetailerOtpPolicy.FromSnapshot(latest.PolicySnapshot).ResendCooldownSeconds) > now)
+            throw IdentityOperationException.RateLimited($"Vui lòng chờ {RetailerOtpPolicy.FromSnapshot(latest!.PolicySnapshot).ResendCooldownSeconds} giây trước khi gửi lại OTP.");
+        if (await store.CountRequestsForAccountAsync(user.Id, now.AddHours(-1), cancellationToken) >= policy.AccountRequestsPerHour)
             throw IdentityOperationException.RateLimited("Đã vượt giới hạn gửi OTP theo tài khoản. Vui lòng thử lại sau.");
         var limitedIp = LimitIp(ipAddress);
-        if (limitedIp is not null && await store.CountRequestsForIpAsync(limitedIp, now.AddHours(-1), cancellationToken) >= 20)
+        if (limitedIp is not null && await store.CountRequestsForIpAsync(limitedIp, now.AddHours(-1), cancellationToken) >= policy.IpRequestsPerHour)
             throw IdentityOperationException.RateLimited("Đã vượt giới hạn gửi OTP từ địa chỉ mạng này.");
 
-        var otp = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
+        var otp = RandomNumberGenerator.GetInt32(0, (int)Math.Pow(10, policy.CodeLength)).ToString($"D{policy.CodeLength}", CultureInfo.InvariantCulture);
         var challenge = new RetailerActivationChallenge
         {
             Id = Guid.NewGuid(), UserAccountId = user.Id,
             OtpHash = HashOtp(user.Id, otp), RequestedIpAddress = limitedIp,
-            FailedAttemptCount = 0, CreatedAt = now, ExpiresAt = now.Add(OtpLifetime)
+            FailedAttemptCount = 0, CreatedAt = now, ExpiresAt = now.AddMinutes(policy.LifetimeMinutes),
+            PolicySnapshot = policy.Snapshot()
         };
         store.AddChallenge(challenge);
         await store.SaveChangesAsync(cancellationToken);
         string deliveredChannel;
         try
         {
-            deliveredChannel = await DeliverOtpAsync(requestedChannel, user, phone, email, otp, cancellationToken);
+            deliveredChannel = await DeliverOtpAsync(requestedChannel, user, phone, email, otp, policy, cancellationToken);
         }
         catch (IdentityOperationException)
         {
@@ -76,19 +76,19 @@ public sealed class RetailerActivationService(
             throw;
         }
         return deliveredChannel == OtpChannels.Sms
-            ? new OtpRequestResult(OtpChannels.Sms, MaskPhone(phone), null, challenge.ExpiresAt, now.Add(ResendCooldown))
-            : new OtpRequestResult(OtpChannels.Email, MaskEmail(email!), MaskEmail(email!), challenge.ExpiresAt, now.Add(ResendCooldown));
+            ? new OtpRequestResult(OtpChannels.Sms, MaskPhone(phone), null, challenge.ExpiresAt, now.AddSeconds(policy.ResendCooldownSeconds)) { CodeLength = policy.CodeLength, MaxFailedAttempts = policy.MaxFailedAttempts, LifetimeMinutes = policy.LifetimeMinutes }
+            : new OtpRequestResult(OtpChannels.Email, MaskEmail(email!), MaskEmail(email!), challenge.ExpiresAt, now.AddSeconds(policy.ResendCooldownSeconds)) { CodeLength = policy.CodeLength, MaxFailedAttempts = policy.MaxFailedAttempts, LifetimeMinutes = policy.LifetimeMinutes };
     }
 
     private async Task<string> DeliverOtpAsync(
-        string channel, UserAccount user, string phone, string? email, string otp,
+        string channel, UserAccount user, string phone, string? email, string otp, RetailerOtpPolicy policy,
         CancellationToken cancellationToken)
     {
         if (channel == OtpChannels.Sms)
         {
             try
             {
-                await smsSender.SendRetailerActivationOtpAsync(phone, otp, cancellationToken);
+                await smsSender.SendRetailerActivationOtpAsync(phone, otp, policy, cancellationToken);
                 return OtpChannels.Sms;
             }
             catch (Exception) when (!cancellationToken.IsCancellationRequested)
@@ -100,7 +100,7 @@ public sealed class RetailerActivationService(
 
         try
         {
-            await emailSender.SendRetailerActivationOtpAsync(email!, user.FullName, otp, cancellationToken);
+            await emailSender.SendRetailerActivationOtpAsync(email!, user.FullName, otp, policy, cancellationToken);
             return OtpChannels.Email;
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
@@ -114,12 +114,13 @@ public sealed class RetailerActivationService(
     public async Task<OtpVerificationResult> VerifyOtpAsync(string phone, string code, CancellationToken cancellationToken)
     {
         var identifier = phone;
-        if (code.Length != 6 || code.Any(character => !char.IsAsciiDigit(character)))
-            throw IdentityOperationException.InvalidOtp();
         var user = await FindUserAsync(identifier, cancellationToken)
             ?? throw IdentityOperationException.InvalidOtp();
         var challenge = await store.FindLatestAsync(user.Id, cancellationToken)
             ?? throw IdentityOperationException.InvalidOtp();
+        var policy = RetailerOtpPolicy.FromSnapshot(challenge.PolicySnapshot);
+        if (code.Length != policy.CodeLength || code.Any(character => !char.IsAsciiDigit(character)))
+            throw IdentityOperationException.InvalidOtp();
         var now = timeProvider.GetUtcNow();
         if (challenge.ConsumedAt is not null || challenge.VerifiedAt is not null || challenge.ExpiresAt <= now)
             throw IdentityOperationException.OtpExpired();
@@ -127,16 +128,16 @@ public sealed class RetailerActivationService(
                 Convert.FromHexString(challenge.OtpHash), Convert.FromHexString(HashOtp(user.Id, code))))
         {
             challenge.FailedAttemptCount++;
-            if (challenge.FailedAttemptCount >= 5) challenge.ConsumedAt = now;
+            if (challenge.FailedAttemptCount >= policy.MaxFailedAttempts) challenge.ConsumedAt = now;
             await store.SaveChangesAsync(cancellationToken);
-            throw challenge.FailedAttemptCount >= 5
+            throw challenge.FailedAttemptCount >= policy.MaxFailedAttempts
                 ? IdentityOperationException.OtpAttemptsExceeded()
-                : IdentityOperationException.InvalidOtp(5 - challenge.FailedAttemptCount);
+                : IdentityOperationException.InvalidOtp(policy.MaxFailedAttempts - challenge.FailedAttemptCount);
         }
         var setupToken = tokenProvider.GenerateOpaqueToken();
         challenge.VerifiedAt = now;
         challenge.SetupTokenHash = tokenProvider.HashOpaqueToken(setupToken);
-        challenge.SetupTokenExpiresAt = now.Add(SetupTokenLifetime);
+        challenge.SetupTokenExpiresAt = now.AddMinutes(policy.SetupTokenLifetimeMinutes);
         await store.SaveChangesAsync(cancellationToken);
         return new OtpVerificationResult(setupToken, challenge.SetupTokenExpiresAt.Value);
     }

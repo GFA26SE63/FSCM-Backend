@@ -1,10 +1,12 @@
+using FSCM.Application.Features.Shipments;
+
 namespace FSCM.API.Contracts.Shipments;
 
-public sealed record FlagShipmentExceptionRequest(string Reason, int ExpectedVersion);
+public sealed record FlagShipmentExceptionRequest(string Reason, int ExpectedVersion, RecordDeliveryOutcomeData? Outcome = null);
 
-public sealed record AssignShipmentRequest(Guid DriverId, Guid VehicleId, int ExpectedVersion);
+public sealed record AssignShipmentRequest(Guid? DriverId, Guid? VehicleId, int ExpectedVersion, string? Reason = null);
 
-public sealed record DispatchShipmentRequest(int ExpectedVersion);
+public sealed record DispatchShipmentRequest(int ExpectedVersion, DateTimeOffset? ScheduledRetryAt = null, bool StartRetry = false);
 
 public sealed record ConfirmShipmentReceiptLineRequest(
     Guid OrderLineId,
@@ -13,10 +15,11 @@ public sealed record ConfirmShipmentReceiptLineRequest(
     decimal DamagedQuantity);
 
 public sealed record ConfirmShipmentReceiptRequest(
-    IReadOnlyCollection<string> QrCodes,
-    IReadOnlyCollection<ConfirmShipmentReceiptLineRequest> Lines,
+    IReadOnlyCollection<string>? QrCodes,
+    IReadOnlyCollection<ConfirmShipmentReceiptLineRequest>? Lines,
     int ExpectedVersion,
-    string? Note);
+    string? Note,
+    RecordDeliveryOutcomeData? Outcome = null);
 
 /// <summary>F96: the warehouse confirms this delivery part physically left.</summary>
 public sealed record ConfirmShipmentIssueRequest(int ExpectedVersion);

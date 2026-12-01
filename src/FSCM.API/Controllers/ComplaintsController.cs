@@ -28,7 +28,8 @@ public sealed class ComplaintsController(ComplaintService service) : ControllerB
         var created = await service.CreateAsync(ActorId(), new(request.OrderCode, request.Sku, request.LabelCode,
             request.ActualQty, request.Note, request.EvidenceUrl, request.ShipmentId,
             request.AllocationPlanPriceId, request.AllocationId, request.IssueType, request.RequestType,
-            request.SettlementMethod, request.AffectedQuantity, request.RequiresCollection, request.RequestId), ct);
+            request.SettlementMethod, request.AffectedQuantity, request.RequiresCollection, request.RequestId,
+            request.CartonCodes), ct);
         var result = (await service.ListAsync(ActorId(), SystemRoles.Retailer, ct)).Single(x => x.Id == created.Id);
         return CreatedAtAction(nameof(List), new { id = result.Id }, result);
     }
@@ -37,7 +38,7 @@ public sealed class ComplaintsController(ComplaintService service) : ControllerB
     [HttpPost("{id:guid}/resolve")]
     public Task<ComplaintResult> Resolve(Guid id, ResolveComplaintRequest request, CancellationToken ct) =>
         service.ResolveAsync(id, ActorId(), new(request.Result, request.Approved, request.ApprovedQuantity,
-            request.SettlementMethod, request.ExpectedVersion, request.WaivePhysicalHandling, request.WaiverReason), ct);
+            request.SettlementMethod, request.ExpectedVersion, request.WaivePhysicalHandling, request.WaiverReason, request.ResolutionType), ct);
 
     [HttpGet("{id:guid}")]
     public Task<ComplaintResult> Get(Guid id, CancellationToken ct) => service.GetAsync(id, ActorId(), Role(), ct);
@@ -60,7 +61,7 @@ public sealed class ComplaintsController(ComplaintService service) : ControllerB
     public Task<ComplaintResult> Approve(Guid id, ApproveComplaintRequest request, CancellationToken ct) =>
         service.ResolveAsync(id, ActorId(),
             new(string.IsNullOrWhiteSpace(request.Note) ? "Approved" : request.Note, true, request.ApprovedQuantity,
-                request.SettlementMethod, request.ExpectedVersion, request.WaivePhysicalHandling, request.WaiverReason), ct);
+                request.SettlementMethod, request.ExpectedVersion, request.WaivePhysicalHandling, request.WaiverReason, request.ResolutionType), ct);
 
     [Authorize]
     [HttpPost("{id:guid}/complete-handling")]
