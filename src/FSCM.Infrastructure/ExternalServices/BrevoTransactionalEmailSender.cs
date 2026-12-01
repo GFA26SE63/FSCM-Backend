@@ -35,6 +35,19 @@ public sealed class BrevoTransactionalEmailSender(
             rendered.Subject, rendered.HtmlContent, cancellationToken);
     }
 
+    public async Task SendPasswordResetAsync(
+        string recipientEmail, string recipientName, string resetLink, int lifetimeMinutes,
+        CancellationToken cancellationToken)
+    {
+        var rendered = await EmailTemplates.RenderAsync(store, EmailTemplates.PasswordResetKey,
+            new Dictionary<string, string>
+            {
+                ["recipientName"] = recipientName, ["resetLink"] = resetLink,
+                ["resetLifetimeMinutes"] = lifetimeMinutes.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            }, cancellationToken);
+        await SendAsync(recipientEmail, recipientName, rendered.Subject, rendered.HtmlContent, cancellationToken);
+    }
+
     private async Task SendAsync(
         string recipientEmail, string recipientName, string subject, string htmlContent,
         CancellationToken cancellationToken)

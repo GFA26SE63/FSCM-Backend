@@ -63,3 +63,20 @@ public sealed class FactoryReceiptSync
     public string? LastError { get; set; }
     public string? ReceiptInspectionJson { get; set; }
 }
+
+public sealed class FactoryReceiptSupplementSync
+{
+    public Guid ReceiptDocumentId { get; set; }
+    public string ReceiptCode { get; set; } = "";
+    public Guid OriginalReceiptDocumentId { get; set; }
+    public Guid OriginalPalletId { get; set; }
+    public Guid ReceivedPalletId { get; set; }
+    public Guid WarehouseId { get; set; }
+    public string[] CoveredCartonCodes { get; set; } = [];
+    public string[] ReceivedCartonCodes { get; set; } = [];
+    public DateTimeOffset ReceivedAt { get; set; }
+    public DateTimeOffset? SyncedAt { get; set; }
+    public DateTimeOffset? NextAttemptAt { get; set; }
+    public int Attempts { get; set; }
+    public string? LastError { get; set; }
+}

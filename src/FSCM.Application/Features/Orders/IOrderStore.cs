@@ -10,7 +10,8 @@ public sealed record OrderInventoryCandidate(
     Warehouse Warehouse,
     decimal? WarehouseLatitude,
     decimal? WarehouseLongitude,
-    decimal ActiveLockedQuantity = 0m);
+    decimal ActiveLockedQuantity = 0m,
+    bool ProductionRecallHeld = false);
 
 public sealed record OrderMlorSnapshot(
     string SourceScope,

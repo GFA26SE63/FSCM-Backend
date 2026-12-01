@@ -112,6 +112,8 @@ public static class BusinessConfigurationKeys
             [FSCM.Application.Features.Identity.RetailerOtpPolicy.Key] = new("object", "Quy tắc xác thực OTP nhà bán lẻ"),
             [EmailTemplates.AccountCreatedKey] = new("object", "Email thông báo tạo tài khoản nhà bán lẻ"),
             [EmailTemplates.OtpKey] = new("object", "Email mã OTP kích hoạt tài khoản"),
+            [EmailTemplates.PasswordResetKey] = new("object", "Email đặt lại mật khẩu"),
+            [FSCM.Application.Features.Identity.PasswordResetPolicy.Key] = new("object", "Quy tắc gửi email đặt lại mật khẩu"),
             [BackgroundJobSettings.AllocationRecoveryKey] = new("object", "Tự động phục hồi phân bổ bị gián đoạn"),
             [BackgroundJobSettings.DateTrackerKey] = new("object", "Lịch kiểm tra hạn sử dụng lô hàng"),
             [BackgroundJobSettings.InventoryOutboxKey] = new("object", "Xử lý thông báo lô hết hạn"),

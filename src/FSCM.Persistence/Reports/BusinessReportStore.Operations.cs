@@ -421,9 +421,9 @@ public sealed partial class BusinessReportStore
             join prod in db.ProductRecords.AsNoTracking() on batch.ProductId equals prod.Id
             where bal.PhysicalQuantity > 0
                 && (!q.RegionId.HasValue || wh.RegionId == q.RegionId.Value)
-            let locked = db.InventoryLockRecords
-                .Where(l => l.BatchId == batch.Id && l.Status == InventoryLockStatuses.Active)
-                .Sum(l => (decimal?)l.LockedQuantity) ?? 0m
+            let locked = db.RecallHeldBatches.Any(held => held.Id == batch.Id) ? bal.PhysicalQuantity :
+                db.InventoryLockRecords.Where(l => l.BatchId == batch.Id && l.Status == InventoryLockStatuses.Active)
+                    .Sum(l => (decimal?)l.LockedQuantity) ?? 0m
             let unitPrice = db.ProductPriceRecords
                 .Where(pr => pr.ProductId == prod.Id && pr.IsActive)
                 .OrderByDescending(pr => pr.EffectiveFrom).Select(pr => (decimal?)pr.UnitPrice).FirstOrDefault() ?? 0m

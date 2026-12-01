@@ -38,6 +38,8 @@ public static class DependencyInjection
         });
         services.AddSingleton(configuration.GetSection(RetailerActivationOptions.SectionName)
             .Get<RetailerActivationOptions>() ?? new RetailerActivationOptions());
+        services.AddSingleton(configuration.GetSection(PasswordResetOptions.SectionName)
+            .Get<PasswordResetOptions>() ?? new PasswordResetOptions());
         services.AddHttpClient("VietMap", client => client.Timeout = TimeSpan.FromSeconds(10));
         services.AddSingleton<VietMapProvider>();
         services.AddSingleton<IMapProvider>(provider => provider.GetRequiredService<VietMapProvider>());

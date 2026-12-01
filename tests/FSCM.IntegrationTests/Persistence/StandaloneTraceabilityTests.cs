@@ -7,6 +7,7 @@ using Fscm.Traceability.Services;
 using FSCM.Application.Features.Picking;
 using FSCM.Persistence.WarehouseWork;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace FSCM.IntegrationTests.Persistence;
 
@@ -135,6 +136,26 @@ public sealed class StandaloneTraceabilityTests
         Assert.Equal("not_found", error.Code);
     }
 
+    [Fact]
+    public async Task Factory_checks_production_holds_using_the_service_key()
+    {
+        var productionId = Guid.NewGuid();
+        var key = new string('h', 64);
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Integration:ApiKey"] = key }).Build();
+        using var http = new HttpClient(new RecordingHandler(async request =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("https://wms.test/api/v1/factory-traceability/production-holds", request.RequestUri!.ToString());
+            Assert.Equal(key, request.Headers.GetValues("X-Traceability-Key").Single());
+            Assert.Null(request.Headers.Authorization);
+            Assert.Equal([productionId], (await request.Content!.ReadFromJsonAsync<Guid[]>())!);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new[] { productionId }) };
+        })) { BaseAddress = new Uri("https://wms.test/") };
+
+        Assert.Equal([productionId], await new FscmGateway(http, config).HeldProductionIdsAsync([productionId], default));
+    }
+
     private sealed class RecordingHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => send(request);
@@ -147,6 +168,7 @@ public sealed class StandaloneTraceabilityTests
         public Task<FscmSession> RefreshAsync(string token, CancellationToken ct) => LoginAsync(new("test", "test"), ct);
         public Task<FscmProduct[]> ProductsAsync(string token, CancellationToken ct) => Task.FromResult(Array.Empty<FscmProduct>());
         public Task<FscmWarehouse[]> WarehousesAsync(string token, CancellationToken ct) => Task.FromResult(Array.Empty<FscmWarehouse>());
+        public Task<Guid[]> HeldProductionIdsAsync(Guid[] batchIds, CancellationToken ct) => Task.FromResult(Array.Empty<Guid>());
         public Task<FscmProduct> ProductAsync(Guid id, string token, CancellationToken ct) => Task.FromResult(new FscmProduct(id, "SKU001", "Test product", "Published"));
         public Task<FscmWarehouse> WarehouseAsync(Guid id, string token, CancellationToken ct) => Task.FromResult(new FscmWarehouse(id, "WH01", "Test warehouse", true));
     }
