@@ -78,6 +78,14 @@ public sealed class OrdersController(
         return CreatedAtAction(nameof(Get), new { id = result.Id }, result);
     }
 
+    [HttpPost("{id:guid}/revise-shortage")]
+    public Task<OrderDetailResult> ReviseShortage(Guid id, ReviseShortageRequest request, CancellationToken ct) =>
+        service.ReviseShortageAsync(id, request.ExpectedVersion, new(
+            request.ClientOrderKey, request.RetailerId, request.PaymentMethod, request.RequestedDeliveryDate,
+            request.DeliveryAddress, request.Note,
+            request.Lines.Select(x => new CreateOrderLineData(x.ProductId, x.Quantity)).ToArray()),
+            GetActorUserId(), GetActorRole(), ct);
+
     [Authorize]
     [HttpPost("offline")]
     [HttpPost("sync")]
