@@ -51,7 +51,10 @@ public static class ScreenOperationDependencies
         "WarehouseLogisticsReports" => ["warehouse-report"],
         "Orders" when action is "Create" or "Availability" => role == SystemRoles.Retailer
             ? ["mobile-rt-order-create"] : role == SystemRoles.Sales ? ["mobile-sales-order-create"] : ["orders"],
-        "Orders" when action == "SubmitOffline" => ["mobile-sales-sync"],
+        "Orders" when action == "SubmitOffline" => role == SystemRoles.Retailer
+            ? ["mobile-rt-order-create"] : ["mobile-sales-sync"],
+        "Orders" when action == "ReviseShortage" => role == SystemRoles.Retailer
+            ? ["mobile-rt-order-create"] : ["mobile-sales-order-create"],
         "Orders" or "Quotes" => Orders(role),
         "Allocation" => ["allocation", "orders", "warehouse-outbound", "mobile-wk-picking"],
         "Payments" when action is "ListPayOsReconciliations" or "ResolvePayOsReconciliation" => ["debts"],
