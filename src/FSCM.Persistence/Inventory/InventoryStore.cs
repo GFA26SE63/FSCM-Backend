@@ -287,9 +287,10 @@ public sealed class InventoryStore(AppDbContext dbContext) : IInventoryStore, II
         join product in dbContext.ProductRecords.AsNoTracking() on batch.ProductId equals product.Id
         select new BatchInventoryView(batch, balance, warehouse.Code, warehouse.Name,
             product.Sku, product.Name, product.NearDateThresholdHours,
-            dbContext.InventoryLockRecords.AsNoTracking()
-                .Where(item => item.BatchId == batch.Id && item.Status == "Active")
-                .Sum(item => (decimal?)item.LockedQuantity) ?? 0m,
-            dbContext.InventoryLockRecords.AsNoTracking()
+             dbContext.RecallHeldBatches.Any(held => held.Id == batch.Id) ? balance.PhysicalQuantity :
+                 dbContext.InventoryLockRecords.AsNoTracking()
+                    .Where(item => item.BatchId == batch.Id && item.Status == "Active")
+                    .Sum(item => (decimal?)item.LockedQuantity) ?? 0m,
+             dbContext.RecallHeldBatches.Any(held => held.Id == batch.Id) || dbContext.InventoryLockRecords.AsNoTracking()
                 .Any(item => item.BatchId == batch.Id && item.Status == "Active" && item.RequiresResolution));
 }

@@ -84,8 +84,10 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
                 warehouse,
                 location == null ? null : location.Latitude,
                 location == null ? null : location.Longitude,
-                dbContext.InventoryLockRecords.Where(item => item.BatchId == batch.Id && item.Status == "Active")
-                    .Sum(item => (decimal?)item.LockedQuantity) ?? 0m))
+                dbContext.RecallHeldBatches.Any(held => held.Id == batch.Id) ? balance.PhysicalQuantity :
+                    dbContext.InventoryLockRecords.Where(item => item.BatchId == batch.Id && item.Status == "Active")
+                        .Sum(item => (decimal?)item.LockedQuantity) ?? 0m,
+                dbContext.RecallHeldBatches.Any(held => held.Id == batch.Id)))
             .ToArrayAsync(cancellationToken);
 
     public Task<MapLocation?> FindRetailerLocationAsync(Guid retailerId, CancellationToken cancellationToken) =>

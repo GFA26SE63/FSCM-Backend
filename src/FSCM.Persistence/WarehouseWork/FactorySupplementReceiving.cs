@@ -7,7 +7,7 @@ namespace FSCM.Persistence.WarehouseWork;
 
 public sealed record FactorySupplementRequest(Guid RequestId, string OriginalPalletCode, string[] CartonCodes, string Reason);
 public sealed record FactorySupplementHistory(Guid ReceiptId, string ReceiptCode, string OriginalPalletCode,
-    string PalletCode, string[] CoveredCodes, string[] ReceivedCodes);
+    string PalletCode, string[] CoveredCodes, string[] ReceivedCodes, string? TraceabilitySyncStatus = null);
 
 public sealed partial class WarehouseWorkService
 {
@@ -91,6 +91,12 @@ public sealed partial class WarehouseWorkService
         original.Version++;
         var history = new FactorySupplementHistory(supplement.Id, supplement.Code, source.Code, manifest.Pallet.Code,
             late ? matchingCodes.Order().ToArray() : outstanding.Order().Take(matchingCodes.Count).ToArray(), matchingCodes.Order().ToArray());
+        db.Add(new FactoryReceiptSupplementSync
+        {
+            ReceiptDocumentId = supplement.Id, ReceiptCode = supplement.Code, OriginalReceiptDocumentId = original.Id,
+            OriginalPalletId = source.Id, ReceivedPalletId = manifest.Pallet.Id, WarehouseId = original.WarehouseId,
+            CoveredCartonCodes = history.CoveredCodes, ReceivedCartonCodes = history.ReceivedCodes, ReceivedAt = supplement.PostedAt.Value
+        });
         db.AuditLogRecords.Add(new AuditLog { Id = Guid.NewGuid(), EntityName = nameof(WarehouseDocument), EntityId = original.Id,
             Action = FactorySupplementAction, UserAccountId = actor, Reason = reason,
             CreatedAt = clock.GetUtcNow(), NewValues = JsonSerializer.Serialize(history) });

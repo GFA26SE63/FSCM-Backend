@@ -87,6 +87,9 @@ internal sealed class TestFactoryFscmGateway(Func<IServiceProvider> warehouse) :
         .Select(p => new FscmProduct(p.Id, p.Sku, p.Name, p.Status)).ToArrayAsync(ct));
     public Task<FscmWarehouse[]> WarehousesAsync(string token, CancellationToken ct) => Read(db => db.WarehouseRecords
         .Select(w => new FscmWarehouse(w.Id, w.Code, w.Name, w.IsActive)).ToArrayAsync(ct));
+    public Task<Guid[]> HeldProductionIdsAsync(Guid[] batchIds, CancellationToken ct) =>
+        Read(db => db.Set<FSCM.Domain.Entities.ProductionRecall>().Where(recall => batchIds.Contains(recall.ProductionBatchId))
+            .Select(recall => recall.ProductionBatchId).Distinct().ToArrayAsync(ct));
 }
 
 internal sealed class FactoryTestClient(HttpClient http, IServiceProvider warehouse)

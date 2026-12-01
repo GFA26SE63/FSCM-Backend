@@ -16,9 +16,9 @@ public sealed class ProductionRecallTarget
 {
     public Guid Id { get; set; }
     public Guid CaseId { get; set; }
-    public Guid LabelId { get; set; }
-    public Guid BatchId { get; set; }
-    public Guid WarehouseId { get; set; }
+    public Guid? LabelId { get; set; }
+    public Guid? BatchId { get; set; }
+    public Guid? WarehouseId { get; set; }
     public Guid? SalesOrderId { get; set; }
     public string RootQrCode { get; set; } = string.Empty;
     public string QrCode { get; set; } = string.Empty;

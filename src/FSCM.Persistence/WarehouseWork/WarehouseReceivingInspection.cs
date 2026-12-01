@@ -50,10 +50,18 @@ public sealed partial class WarehouseWorkService
         await Access(d.WarehouseId, actor, role, ct);
         var pallets = await db.Set<FactoryPallet>().AsNoTracking().Where(x => x.ReceiptDocumentId == id && x.ReceiptInspectionJson != null).ToArrayAsync(ct);
         var supplements = await FactorySupplementHistoryAsync(id, ct);
+        var syncStates = await db.Set<FactoryReceiptSupplementSync>().AsNoTracking()
+            .Where(row => row.OriginalReceiptDocumentId == id)
+            .Select(row => new { row.ReceiptDocumentId, row.SyncedAt, row.Attempts })
+            .ToDictionaryAsync(row => row.ReceiptDocumentId, ct);
         return pallets.Select(pallet =>
         {
             var cartons = ReceiptInspection.Read(pallet.ReceiptInspectionJson!);
-            var received = supplements.Where(row => row.OriginalPalletCode == pallet.Code).ToArray();
+            var received = supplements.Where(row => row.OriginalPalletCode == pallet.Code).Select(row =>
+            {
+                var sync = syncStates.GetValueOrDefault(row.ReceiptId);
+                return row with { TraceabilitySyncStatus = sync?.SyncedAt != null ? "Synced" : sync?.Attempts > 0 ? "Retrying" : "Pending" };
+            }).ToArray();
             var missing = cartons.Where(row => row.Disposition == "Missing").Select(row => row.CartonCode)
                 .Except(received.SelectMany(row => row.CoveredCodes)).ToArray();
             return new PalletReceiptReport(pallet.Code, cartons, missing, received);

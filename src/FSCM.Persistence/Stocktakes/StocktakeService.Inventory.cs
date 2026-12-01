@@ -33,8 +33,14 @@ public sealed partial class StocktakeService
             join shipment in db.ShipmentRecords on list.Id equals shipment.PickingListId
             where picked.EventType == QrLabelEventTypes.Picked && shipment.IssuedAt != null && picked.WarehouseId == shipment.WarehouseId
             select picked.BatchQrLabelId;
+        var heldPickingLabels = from inspection in db.QrLabelEventRecords
+            join hold in db.InventoryLockRecords on inspection.Id equals hold.Id
+            where hold.BatchId == batchId && hold.Reason == InventoryLockReasons.PickingQuarantine &&
+                hold.Status == InventoryLockStatuses.Active
+            select inspection.BatchQrLabelId;
         var current = await labels.Where(l => l.BatchId == batchId && l.CurrentWarehouseId == warehouseId
-            && (l.Status == QrLabelStatuses.Available || l.Status == QrLabelStatuses.Picked && !issuedLabels.Contains(l.Id) || recoverableIds.Contains(l.Id)))
+            && (l.Status == QrLabelStatuses.Available || l.Status == QrLabelStatuses.Picked && !issuedLabels.Contains(l.Id) ||
+                l.Status == QrLabelStatuses.Quarantined && heldPickingLabels.Contains(l.Id) || recoverableIds.Contains(l.Id)))
             .ToArrayAsync(ct);
         var locks = await db.InventoryLockRecords.AsNoTracking().Where(l => l.BatchId == batchId
             && l.Status == InventoryLockStatuses.Active).ToArrayAsync(ct);
@@ -114,6 +120,8 @@ public sealed partial class StocktakeService
                 var label = stock.Labels.Single(l => l.Id == saved.LabelId);
                 if (label.Status == QrLabelStatuses.Picked && !saved.Counted)
                     throw InventoryOperationException.Conflict("Có thùng thiếu đang được soạn cho đơn. Xử lý phiếu soạn và kiểm đếm lại trước khi duyệt.");
+                if (label.Status == QrLabelStatuses.Quarantined && !saved.Counted)
+                    throw InventoryOperationException.Conflict("Có thùng cách ly chưa được kiểm đếm. Xử lý trên chứng từ cách ly trước khi duyệt.");
                 var missing = !saved.Counted && label.Status == QrLabelStatuses.Available;
                 var found = saved.Counted && saved.Recoverable;
                 if (!missing && !found) continue;

@@ -4,6 +4,8 @@ set -euo pipefail
 # Use the existing mirror credential only for authenticated, read-only build queries.
 [[ "${SOURCE_SHA:-}" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'SOURCE_SHA must be a full commit SHA.'; exit 1; }
 [[ -n "${AZURE_DEVOPS_PAT:-}" ]] || { echo 'AZURE_DEVOPS_PAT is missing.'; exit 1; }
+branch="${AZURE_BRANCH:-main}"
+[[ "$branch" == main || "$branch" == develop ]] || { echo 'Expected main or develop.'; exit 1; }
 base='https://dev.azure.com/workinghaidoan2901/FSCM/_apis/build'
 response_file="$(mktemp)"
 trap 'rm -f "$response_file"' EXIT
@@ -21,7 +23,7 @@ query() {
 
 build_id=''
 for attempt in {1..90}; do
-  query "$base/builds?branchName=refs%2Fheads%2Fmain&queryOrder=queueTimeDescending&%24top=50&api-version=7.1"
+  query "$base/builds?branchName=refs%2Fheads%2F$branch&queryOrder=queueTimeDescending&%24top=50&api-version=7.1"
   build="$(jq -c --arg sha "$SOURCE_SHA" --arg repo "$AZURE_REPOSITORY" '[.value[] | select(.sourceVersion == $sha and .repository.name == $repo)] | first // empty' "$response_file")"
   if [[ -n "$build" ]]; then
     build_id="$(jq -r '.id' <<<"$build")"
@@ -31,7 +33,11 @@ for attempt in {1..90}; do
     echo "Azure build $build_id: $status / $result ($url)"
     if [[ "$status" == completed ]]; then
       printf 'Azure build: [%s](%s) — %s\n' "$build_id" "$url" "$result" >>"$GITHUB_STEP_SUMMARY"
-      [[ "$result" == succeeded ]] || exit 1
+      if [[ "$result" != succeeded ]]; then
+        query "$base/builds/$build_id/timeline?api-version=7.1"
+        jq -r '.records[] | select(.result == "failed") | .name, (.issues[]?.message // empty)' "$response_file"
+        exit 1
+      fi
       exit 0
     fi
   else
@@ -39,7 +45,7 @@ for attempt in {1..90}; do
   fi
   sleep 20
 done
-echo 'Timed out waiting for the matching Azure deployment. Check pipeline and backend-production environment approvals.'
+echo "Timed out waiting for the matching Azure deployment for $branch. Check its Azure pipeline and environment approvals."
 if [[ -n "$build_id" ]]; then
   query "$base/builds/$build_id/timeline?api-version=7.1"
   jq -r '.records[] | select(.type == "Stage" or .type == "Job") | [.name, .state, (.result // "pending")] | @tsv' "$response_file"
