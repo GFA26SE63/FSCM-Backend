@@ -11,9 +11,14 @@ public sealed class BrevoTransactionalEmailSender(
 {
     public async Task SendRetailerActivationOtpAsync(
         string recipientEmail, string recipientName, string otp, CancellationToken cancellationToken)
+        => await SendRetailerActivationOtpAsync(recipientEmail, recipientName, otp,
+            await new RetailerOtpSettings(store).ReadAsync(cancellationToken), cancellationToken);
+
+    public async Task SendRetailerActivationOtpAsync(
+        string recipientEmail, string recipientName, string otp, RetailerOtpPolicy policy, CancellationToken cancellationToken)
     {
         var email = await EmailTemplates.RenderAsync(store, EmailTemplates.OtpKey,
-            new Dictionary<string, string> { ["recipientName"] = recipientName, ["otp"] = otp }, cancellationToken);
+            new Dictionary<string, string> { ["recipientName"] = recipientName, ["otp"] = otp }, cancellationToken, policy);
         await SendAsync(recipientEmail, recipientName, email.Subject, email.HtmlContent, cancellationToken);
     }
 

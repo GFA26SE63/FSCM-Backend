@@ -109,6 +109,7 @@ public static class BusinessConfigurationKeys
     public static readonly IReadOnlyDictionary<string, BusinessConfigurationDefinition> Supported =
         new Dictionary<string, BusinessConfigurationDefinition>(StringComparer.Ordinal)
         {
+            [FSCM.Application.Features.Identity.RetailerOtpPolicy.Key] = new("object", "Quy tắc xác thực OTP nhà bán lẻ"),
             [EmailTemplates.AccountCreatedKey] = new("object", "Email thông báo tạo tài khoản nhà bán lẻ"),
             [EmailTemplates.OtpKey] = new("object", "Email mã OTP kích hoạt tài khoản"),
             [BackgroundJobSettings.AllocationRecoveryKey] = new("object", "Tự động phục hồi phân bổ bị gián đoạn"),

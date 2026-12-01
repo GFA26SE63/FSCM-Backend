@@ -3789,7 +3789,7 @@ namespace FSCM.Persistence.Migrations
                     b.Property<Guid?>("BatchQrLabelId")
                         .HasColumnType("uuid");
 
-                    b.Property<string[]>("CartonCodes")
+                    b.PrimitiveCollection<string[]>("CartonCodes")
                         .HasColumnType("text[]");
 
                     b.Property<string>("EvidenceBlobUrl")
@@ -4148,6 +4148,12 @@ namespace FSCM.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
+
+                    b.Property<string>("PolicySnapshot")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValue("{}");
 
                     b.Property<string>("RequestedIpAddress")
                         .HasMaxLength(64)

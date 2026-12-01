@@ -1,4 +1,6 @@
 using System.Net;
+using System.Globalization;
+using FSCM.Application.Features.Identity;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -24,7 +26,7 @@ public static partial class EmailTemplates
 
             Vui lòng đăng nhập trên ứng dụng FSCM Mobile để xác minh tài khoản:
             1. Nhập số điện thoại {{phone}} và để trống mật khẩu.
-            2. Ứng dụng sẽ gửi mã OTP tới email này. Nhập mã trong vòng 5 phút.
+            2. Ứng dụng sẽ gửi mã OTP tới email này. Nhập mã trong vòng {{otpLifetimeMinutes}} phút.
             3. Đặt mật khẩu mới cho các lần đăng nhập sau.
 
             Nếu bạn không đăng ký tài khoản này, vui lòng bỏ qua email.
@@ -34,7 +36,7 @@ public static partial class EmailTemplates
 
             Xin chào {{recipientName}},
             Mã OTP của bạn là: {{otp}}
-            Mã có hiệu lực trong 5 phút và chỉ sử dụng được một lần.
+            Mã có hiệu lực trong {{otpLifetimeMinutes}} phút và chỉ sử dụng được một lần.
             Nếu bạn không yêu cầu mã này, vui lòng bỏ qua email.
             """)
     };
@@ -54,6 +56,7 @@ public static partial class EmailTemplates
         var allowed = key == OtpKey
             ? new[] { "recipientName", "otp" }
             : new[] { "recipientName", "retailerName", "retailerCode", "phone" };
+        allowed = allowed.Concat(new[] { "otpLifetimeMinutes", "otpCodeLength", "otpMaxFailedAttempts", "otpResendCooldownSeconds" }).ToArray();
         foreach (var text in new[] { template.Subject, template.Body })
         {
             if (Placeholder().Matches(text).Any(match => !allowed.Contains(match.Groups[1].Value)) ||
@@ -64,11 +67,17 @@ public static partial class EmailTemplates
         var required = key == OtpKey ? "{{otp}}" : "{{phone}}";
         if (!template.Body.Contains(required, StringComparison.Ordinal))
             throw WarehouseConfigurationOperationException.Validation($"Nội dung email phải giữ biến {required}.");
-        return template;
+        return UpgradeLegacy(key, template);
+    }
+
+    private static EmailTemplate UpgradeLegacy(string key, EmailTemplate template)
+    {
+        var legacyBody = Defaults[key].Body.Replace("{{otpLifetimeMinutes}}", "5");
+        return template.Body == legacyBody ? template with { Body = Defaults[key].Body } : template;
     }
 
     public static async Task<RenderedEmail> RenderAsync(IWarehouseConfigurationStore store, string key,
-        IReadOnlyDictionary<string, string> values, CancellationToken ct)
+        IReadOnlyDictionary<string, string> values, CancellationToken ct, RetailerOtpPolicy? policy = null)
     {
         var configuration = await store.FindCurrentConfigurationAsync(key, ct);
         var template = Defaults[key];
@@ -77,11 +86,21 @@ public static partial class EmailTemplates
             using var document = JsonDocument.Parse(configuration.ConfigValue);
             template = ParseAndValidate(key, document.RootElement);
         }
+        policy ??= await new RetailerOtpSettings(store).ReadAsync(ct);
+        var replacements = new Dictionary<string, string>(values)
+        {
+            ["otpLifetimeMinutes"] = policy.LifetimeMinutes.ToString(CultureInfo.InvariantCulture),
+            ["otpCodeLength"] = policy.CodeLength.ToString(CultureInfo.InvariantCulture),
+            ["otpMaxFailedAttempts"] = policy.MaxFailedAttempts.ToString(CultureInfo.InvariantCulture),
+            ["otpResendCooldownSeconds"] = policy.ResendCooldownSeconds.ToString(CultureInfo.InvariantCulture)
+        };
         // One pass: user data resembling a placeholder must never be evaluated again.
-        string Replace(string text) => Placeholder().Replace(text, match => values[match.Groups[1].Value]);
+        string Replace(string text) => Placeholder().Replace(text, match => replacements[match.Groups[1].Value]);
         var subject = Replace(template.Subject);
         subject = string.Concat(subject.Select(c => char.IsControl(c) ? ' ' : c));
-        var body = WebUtility.HtmlEncode(Replace(template.Body)).Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "<br />");
+        var textBody = Replace(template.Body) +
+            $"\n\nQuy tắc OTP: {policy.CodeLength} chữ số; hiệu lực {policy.LifetimeMinutes} phút; tối đa {policy.MaxFailedAttempts} lần nhập sai; gửi lại sau {policy.ResendCooldownSeconds} giây. Mã chỉ dùng một lần; cần đặt mật khẩu để hoàn tất kích hoạt.";
+        var body = WebUtility.HtmlEncode(textBody).Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "<br />");
         return new(subject, $"<div style=\"font-family:Arial,sans-serif;max-width:560px;margin:auto\">{body}</div>");
     }
 

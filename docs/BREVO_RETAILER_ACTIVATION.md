@@ -165,5 +165,40 @@ concurrent version conflicts return 409.
 Built-in templates are returned as version 0 with an empty ID until the first save. These
 are projections only: no schema migration or database seeding is needed. Each send reads
 the active configuration immediately, with the built-in template used only when no active
-version exists. The OTP lifetime, rate limits, activation workflow and SMS content are
-unchanged.
+version exists. OTP limits now come from the shared policy below; single-use verification and password setup remain mandatory.
+
+## 9. Shared OTP verification policy
+
+Admin edits **Cấu hình hệ thống → Email & Xác thực → Quy tắc xác thực OTP**.
+GraphQL `businessConfigurations { key value }` includes `auth.retailer_otp`; the existing
+configuration PUT commands publish a version with actor and timestamp. No policy seed is required:
+when no saved policy exists, backend returns the original policy as a version-0 projection.
+
+| JSON field | Default | Allowed integer range |
+| --- | --- | --- |
+| codeLength | 6 | 6–8 digits |
+| lifetimeMinutes | 5 | 1–15 minutes |
+| maxFailedAttempts | 5 | 1–10 attempts |
+| resendCooldownSeconds | 60 | 30–300 seconds |
+| accountRequestsPerHour | 5 | 1–20 requests |
+| ipRequestsPerHour | 20 | 1–100 requests |
+| setupTokenLifetimeMinutes | 10 | 5–30 minutes |
+
+All seven fields are required when saving a policy. Account/IP request limits use the current
+policy over a rolling hour. Each newly issued challenge persists its policy in
+`RETAILER_ACTIVATION_CHALLENGE.PolicySnapshot`; verification, resend cooldown, email/SMS delivery
+and password-setup expiry use that snapshot. Changes do not alter challenges already issued.
+The additive migration backfills existing challenges with `{}`, meaning the original policy;
+it does not seed business data or alter existing OTP hashes/deadlines.
+
+`POST /api/v1/auth/otp/request` retains its existing request and deadline/destination fields,
+and adds `codeLength`, `lifetimeMinutes` and `maxFailedAttempts`. Mobile uses those fields and
+`resendAvailableAt` for its input and countdown instead of fixed values. Older clients can
+ignore additive fields but must be updated before selecting a non-six-digit policy.
+
+Both email templates also allow `{{otpLifetimeMinutes}}`, `{{otpCodeLength}}`,
+`{{otpMaxFailedAttempts}}` and `{{otpResendCooldownSeconds}}`. Built-in templates use the
+lifetime variable. Exact prior built-in bodies are upgraded at render time; custom text is
+preserved. Backend appends the authoritative policy summary to each activation email.
+Do not type fixed policy numbers in custom text; use these variables. SMS lifetime also uses
+the same challenge snapshot. API credentials and channel/fallback settings remain server configuration.
