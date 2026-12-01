@@ -399,8 +399,14 @@ public sealed class WarehouseDocumentsPostgresTests
         await Db(async db =>
         {
             var alternateId = Guid.NewGuid();
+            // A different code alone is not a different lot: the database also
+            // requires a unique warehouse/product/production/expiration tuple.
+            var alternateExpiration = original.ExpirationDate.AddDays(1);
+            while (await db.BatchRecords.AnyAsync(row => row.WarehouseId == source && row.ProductId == product &&
+                row.ProductionDate == original.ProductionDate && row.ExpirationDate == alternateExpiration))
+                alternateExpiration = alternateExpiration.AddDays(1);
             db.BatchRecords.Add(new Batch { Id = alternateId, BatchCode = alternateCode, WarehouseId = source,
-                ProductId = product, Quantity = 1, ProductionDate = original.ProductionDate, ExpirationDate = original.ExpirationDate,
+                ProductId = product, Quantity = 1, ProductionDate = original.ProductionDate, ExpirationDate = alternateExpiration,
                 StockStatus = original.StockStatus, ExpiryStatus = original.ExpiryStatus, CreatedAt = DateTimeOffset.UtcNow,
                 UpdatedAt = DateTimeOffset.UtcNow });
             db.InventoryBalanceRecords.Add(new InventoryBalance { Id = Guid.NewGuid(), BatchId = alternateId, PhysicalQuantity = 1,
