@@ -178,6 +178,7 @@ public sealed class CurrentPickingService(IPickingStore store, TimeProvider time
                 label.Version++;
                 label.UpdatedAt = now;
             }
+            pickedLabel.CurrentPalletId = null;
             view.List.AssignedToUserId ??= actorId;
             view.List.StartedAt ??= now;
             view.List.Status = PickingListStatuses.InProgress;

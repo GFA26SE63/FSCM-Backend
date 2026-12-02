@@ -16,6 +16,71 @@ public sealed class OrderServiceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Shortage_revision_keeps_order_identity_original_key_and_loyalty_and_replays(bool retailer)
+    {
+        var f = new Fixture();
+        var actor = f.SalesUserId;
+        if (retailer) f.Store.Retailer.UserAccountId = actor;
+        var created = await f.CreateAsync(10);
+        var order = Assert.Single(f.Store.Orders);
+        order.Status = OrderStatuses.OutOfStock;
+        var originalKey = order.ClientOrderKey;
+        var captured = Assert.Single(f.Store.Audits).NewValues;
+        var data = f.Request(6) with { ClientOrderKey = Guid.NewGuid() };
+        var role = retailer ? SystemRoles.Retailer : SystemRoles.Sales;
+        var changed = await f.Service.ReviseShortageAsync(created.Id, created.Version, data, actor, role, default);
+        Assert.Equal(created.Id, changed.Id);
+        Assert.Equal(created.OrderCode, changed.OrderCode);
+        Assert.Equal(originalKey, order.ClientOrderKey);
+        Assert.Equal(f.Request(10).RequestedDeliveryDate, order.RequestedDeliveryDate);
+        Assert.Equal(f.Request(10).Note, order.Note);
+        Assert.Equal(6, Assert.Single(f.Store.Lines).OrderedQuantity);
+        Assert.Equal(captured, f.Store.Audits.Single(x => x.Action == "OrderCaptured").NewValues);
+        await f.Service.ReviseShortageAsync(created.Id, created.Version, data, actor, role, default);
+        Assert.Single(f.Store.Audits, x => x.Action == "OrderShortageRevised");
+        Assert.Single(f.Store.Orders);
+        Assert.Equal("conflict", (await Assert.ThrowsAsync<OrderOperationException>(() =>
+            f.Service.ReviseShortageAsync(created.Id, created.Version + 1, data, actor, role, default))).Code);
+        var error = await Assert.ThrowsAsync<OrderOperationException>(() =>
+            f.Service.ReviseShortageAsync(created.Id, created.Version, data with { Lines = [new(f.Store.Product.Id, 5)] }, actor, role, default));
+        Assert.Equal("conflict", error.Code);
+    }
+
+    [Fact]
+    public async Task Shortage_revision_rejects_wrong_owner_stale_version_and_quoted_order()
+    {
+        var f = new Fixture();
+        var created = await f.CreateAsync(10);
+        var order = Assert.Single(f.Store.Orders);
+        order.Status = OrderStatuses.OutOfStock;
+        var data = f.Request(6) with { ClientOrderKey = Guid.NewGuid() };
+        Assert.Equal("forbidden", (await Assert.ThrowsAsync<OrderOperationException>(() =>
+            f.Service.ReviseShortageAsync(created.Id, created.Version, data, Guid.NewGuid(), SystemRoles.Sales, default))).Code);
+        Assert.Equal("conflict", (await Assert.ThrowsAsync<OrderOperationException>(() =>
+            f.Service.ReviseShortageAsync(created.Id, created.Version + 1, data, f.SalesUserId, SystemRoles.Sales, default))).Code);
+        order.Status = OrderStatuses.Quoted;
+        Assert.Equal("conflict", (await Assert.ThrowsAsync<OrderOperationException>(() =>
+            f.Service.ReviseShortageAsync(created.Id, created.Version, data, f.SalesUserId, SystemRoles.Sales, default))).Code);
+        Assert.Equal(10, Assert.Single(f.Store.Lines).OrderedQuantity);
+    }
+
+    [Fact]
+    public async Task Retailer_offline_submission_uses_linked_store_and_preserves_retailer_scope()
+    {
+        var f = new Fixture();
+        var actor = Guid.NewGuid();
+        f.Store.Retailer.UserAccountId = actor;
+        var request = f.OfflineRequest(10, 900m);
+        var created = await f.Service.SubmitOfflineAsync(request, actor, default, SystemRoles.Retailer);
+        var replay = await f.Service.SubmitOfflineAsync(request, actor, default, SystemRoles.Retailer);
+        Assert.Equal(created.Id, replay.Id);
+        Assert.Single(f.Store.Orders);
+        Assert.Equal("forbidden", (await Assert.ThrowsAsync<OrderOperationException>(() =>
+            f.Service.SubmitOfflineAsync(request with { ClientOrderKey = Guid.NewGuid(), RetailerId = Guid.NewGuid() }, actor, default, SystemRoles.Retailer))).Code);
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Replaying_a_captured_order_resumes_allocation_without_duplicate_SO(bool offline)
     {
         var allocator = new InterruptOnceAllocator();
@@ -812,6 +877,15 @@ public sealed class OrderServiceTests
         public void AddPromotion(OrderPromotion promotion) => Promotions.Add(promotion);
         public void AddHistory(OrderStatusHistory history) => History.Add(history);
         public void AddAuditLog(AuditLog auditLog) => Audits.Add(auditLog);
+        public Task<AuditLog?> FindShortageRevisionAsync(Guid id, Guid key, CancellationToken ct) =>
+            Task.FromResult(Audits.SingleOrDefault(x => x.EntityId == id && x.Action == "OrderShortageRevised" && x.Reason == "shortage:" + key.ToString("N")));
+        public Task ReplaceUnallocatedLinesAsync(Guid id, CancellationToken ct)
+        {
+            var ids = Lines.Where(x => x.SalesOrderId == id).Select(x => x.Id).ToHashSet();
+            Promotions.RemoveAll(x => ids.Contains(x.SalesOrderLineId));
+            Lines.RemoveAll(x => x.SalesOrderId == id);
+            return Task.CompletedTask;
+        }
         public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ExecuteInTransactionAsync(
             Func<CancellationToken, Task> operation,

@@ -26,6 +26,7 @@ public sealed class BatchQrLabelConfiguration : IEntityTypeConfiguration<BatchQr
         builder.Property(entity => entity.InvalidatedAt).HasColumnType("timestamp with time zone").IsRequired(false);
         builder.HasIndex(entity => entity.QrCode).IsUnique();
         builder.HasIndex(entity => entity.GoodsReceiptId);
+        builder.HasOne<WarehousePallet>().WithMany().HasForeignKey(entity => entity.CurrentPalletId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<Batch>()
             .WithMany()
             .HasForeignKey(entity => entity.BatchId)

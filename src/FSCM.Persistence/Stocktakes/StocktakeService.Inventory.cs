@@ -127,6 +127,7 @@ public sealed partial class StocktakeService
                 if (!missing && !found) continue;
                 var from = label.Status;
                 label.Status = missing ? QrLabelStatuses.Missing : QrLabelStatuses.Available;
+                label.CurrentPalletId = null;
                 label.Version++; label.UpdatedAt = now;
                 db.QrLabelEventRecords.Add(new QrLabelEvent {
                     Id = Guid.NewGuid(), BatchQrLabelId = label.Id, WarehouseId = document.WarehouseId,

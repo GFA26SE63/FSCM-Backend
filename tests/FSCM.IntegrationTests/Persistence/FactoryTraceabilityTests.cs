@@ -100,7 +100,7 @@ public sealed partial class FactoryTraceabilityTests
         var service = new FactoryQrInventoryService(db);
         var sql = service.CurrentPalletIds(Guid.NewGuid()).ToQueryString();
         Assert.Contains("DISTINCT", sql);
-        Assert.Contains("FACTORY_CARTON", sql);
+        Assert.Contains("CurrentPalletId", sql);
         Assert.Contains("Available", sql);
         Assert.DoesNotContain("FACTORY_PALLET\"", sql); // pallet status (always Received) is not used
         Assert.Contains("CurrentWarehouseId", sql);

@@ -399,8 +399,14 @@ public sealed class WarehouseDocumentsPostgresTests
         await Db(async db =>
         {
             var alternateId = Guid.NewGuid();
+            // A different code alone is not a different lot: the database also
+            // requires a unique warehouse/product/production/expiration tuple.
+            var alternateExpiration = original.ExpirationDate.AddDays(1);
+            while (await db.BatchRecords.AnyAsync(row => row.WarehouseId == source && row.ProductId == product &&
+                row.ProductionDate == original.ProductionDate && row.ExpirationDate == alternateExpiration))
+                alternateExpiration = alternateExpiration.AddDays(1);
             db.BatchRecords.Add(new Batch { Id = alternateId, BatchCode = alternateCode, WarehouseId = source,
-                ProductId = product, Quantity = 1, ProductionDate = original.ProductionDate, ExpirationDate = original.ExpirationDate,
+                ProductId = product, Quantity = 1, ProductionDate = original.ProductionDate, ExpirationDate = alternateExpiration,
                 StockStatus = original.StockStatus, ExpiryStatus = original.ExpiryStatus, CreatedAt = DateTimeOffset.UtcNow,
                 UpdatedAt = DateTimeOffset.UtcNow });
             db.InventoryBalanceRecords.Add(new InventoryBalance { Id = Guid.NewGuid(), BatchId = alternateId, PhysicalQuantity = 1,
@@ -434,6 +440,44 @@ public sealed class WarehouseDocumentsPostgresTests
         Assert.Equal(groupedIssueId, openAfterInvalidScan.Document.Id);
         Assert.Equal("Open", openAfterInvalidScan.Document.Status);
         Assert.Empty(openAfterInvalidScan.Cartons);
+        Assert.Equal(physicalBeforeInvalidScan, await Db(db => db.InventoryBalanceRecords.Where(b => b.BatchId == batchId)
+            .Select(b => b.PhysicalQuantity).SingleAsync()));
+        // Regroup exact factory cartons, then exercise both pallet modes through real sales allocations.
+        var orderPallet = await Call(s => s.CreateWarehousePalletAsync(new(Guid.NewGuid(), source), keeper, SystemRoles.WarehouseKeeper, default));
+        var orderCartonCodes = receipt.Cartons.Skip(2).Take(2).Select(c => c.CartonId).ToArray();
+        async Task MoveOrderCarton(string code)
+        {
+            var sourceCode = await Db(db => (from label in db.BatchQrLabelRecords
+                join pallet in db.Set<WarehousePallet>() on label.CurrentPalletId equals (Guid?)pallet.Id
+                where label.QrCode == code select pallet.Code).SingleAsync());
+            var sourcePallet = await Call(s => s.WarehousePalletDetailAsync(source, sourceCode, keeper, SystemRoles.WarehouseKeeper, default));
+            orderPallet = await Call(s => s.WarehousePalletDetailAsync(source, orderPallet.Code, keeper, SystemRoles.WarehouseKeeper, default));
+            orderPallet = await Call(s => s.MoveWarehousePalletAsync(new(Guid.NewGuid(), source, sourceCode, orderPallet.Code,
+                sourcePallet.ContentToken, orderPallet.ContentToken, [code], false), keeper, SystemRoles.WarehouseKeeper, default));
+        }
+        foreach (var code in orderCartonCodes) await MoveOrderCarton(code);
+        var fullOrderPick = new PickWarehousePalletRequest(Guid.NewGuid(), orderPallet.Code, orderPallet.ContentToken,
+            "Full", 2, [], openAfterInvalidScan.Document.Version);
+        await Call(s => s.PickWarehousePalletAsync(groupedIssueId, fullOrderPick, keeper, SystemRoles.WarehouseKeeper, default));
+        foreach (var code in orderCartonCodes)
+        {
+            var current = await Call(s => s.GetAsync(groupedIssueId, keeper, SystemRoles.WarehouseKeeper, default));
+            await Call(s => s.RemoveCartonAsync(groupedIssueId, code, null, "Kiểm thử soạn lại pallet", current.Document.Version,
+                keeper, SystemRoles.WarehouseKeeper, default));
+        }
+        var retainedOrderCode = receipt.Cartons.Skip(4).First().CartonId;
+        await MoveOrderCarton(retainedOrderCode);
+        var beforeNegativeOrder = await Call(s => s.GetAsync(groupedIssueId, keeper, SystemRoles.WarehouseKeeper, default));
+        orderPallet = await Call(s => s.PickingPalletAsync(groupedIssueId, orderPallet.Code, keeper, SystemRoles.WarehouseKeeper, default));
+        var negativeOrderPick = new PickWarehousePalletRequest(Guid.NewGuid(), orderPallet.Code, orderPallet.ContentToken,
+            "Negative", 2, [retainedOrderCode], beforeNegativeOrder.Document.Version);
+        await Call(s => s.PickWarehousePalletAsync(groupedIssueId, negativeOrderPick, keeper, SystemRoles.WarehouseKeeper, default));
+        await Call(s => s.PickWarehousePalletAsync(groupedIssueId, negativeOrderPick, keeper, SystemRoles.WarehouseKeeper, default));
+        var afterNegativeOrder = await Call(s => s.GetAsync(groupedIssueId, keeper, SystemRoles.WarehouseKeeper, default));
+        Assert.Equal(orderCartonCodes.Order(), afterNegativeOrder.Cartons.Select(c => c.CartonId).Order());
+        Assert.All(afterNegativeOrder.Cartons, c => Assert.Equal("NegativePallet", c.ScanMethod));
+        Assert.Equal(retainedOrderCode, Assert.Single((await Call(s => s.WarehousePalletDetailAsync(source, orderPallet.Code,
+            keeper, SystemRoles.WarehouseKeeper, default))).Cartons).Code);
         Assert.Equal(physicalBeforeInvalidScan, await Db(db => db.InventoryBalanceRecords.Where(b => b.BatchId == batchId)
             .Select(b => b.PhysicalQuantity).SingleAsync()));
         foreach (var carton in receipt.Cartons.Skip(2).Take(2))
