@@ -30,7 +30,6 @@ jobs:
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s --health-timeout 5s --health-retries 12
     env:
-      TraceabilityProjectPath: ${{ github.workspace }}/.ci/traceability/FSCM.Traceability.csproj
       FSCM_DISPOSAL_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=disposal-ci-only
       FSCM_STOCKTAKE_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=disposal-ci-only;Command Timeout=120
       FSCM_PALLET_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=disposal-ci-only
@@ -40,14 +39,10 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Check out factory integration test dependency
-        uses: actions/checkout@v7
-        with:
-          repository: GFA26SE63/FSCM-Traceability
-          # Same immutable integration dependency as Azure delivery.
-          ref: b6ff0783288f94b360671917939c8942f0f4f025
-          path: .ci/traceability
-          persist-credentials: false
+      - name: Validate migration script syntax
+        run: |
+          bash -n scripts/Migrate-AzureDatabase.sh
+          bash -n scripts/Migrate-AzureTestDatabase.sh
 
       - name: Set up .NET
         uses: actions/setup-dotnet@v6

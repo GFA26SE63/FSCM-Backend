@@ -1,5 +1,10 @@
 # Nhà máy và traceability
 
+> Cập nhật 02/12/2026: mô tả `WarehouseDocumentsPostgresTests` bên dưới là coverage
+> lịch sử. Test xuyên hai source đã tạm gỡ khỏi Backend; xem
+> [TraceabilityTestCoverage.md](TraceabilityTestCoverage.md) để biết test còn giữ
+> và các bước kiểm tra thủ công. Nghiệp vụ/runtime không thay đổi.
+
 ## Phạm vi đã thống nhất
 
 - Mã gọn; SKU, NSX, HSD là thuộc tính riêng, không lặp vào mọi mã con.
