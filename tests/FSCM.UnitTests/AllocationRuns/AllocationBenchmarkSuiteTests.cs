@@ -97,6 +97,46 @@ public sealed class AllocationBenchmarkSuiteTests
     }
 
     [Fact]
+    public void Transfer_received_after_new_stock_keeps_its_earlier_expiry_and_can_be_rescued()
+    {
+        var report = AllocationComparison.Run(new(1, 42, 10, null, null, "transfer"), new());
+        var stock = report.Stock.Where(batch => batch.Sku == "SKU-3").ToArray();
+        var newStock = Assert.Single(stock, batch => batch.TransferredFrom is null);
+        var movedStock = Assert.Single(stock, batch => batch.TransferredFrom is not null);
+        Assert.Equal(newStock.WarehouseCode, movedStock.WarehouseCode);
+        Assert.Equal("WH-4", movedStock.TransferredFrom);
+        Assert.True(newStock.ReceivedAt < movedStock.ReceivedAt);
+        Assert.Equal(30, newStock.ExpiresAt.Day);
+        Assert.Equal(15, movedStock.ExpiresAt.Day);
+
+        var current = report.Profiles[0];
+        var fifo = report.Profiles[1];
+        Assert.Equal(movedStock.BatchCode, Assert.Single(Assert.Single(current.Orders).Draws).BatchCode);
+        Assert.Equal(newStock.BatchCode, Assert.Single(Assert.Single(fifo.Orders).Draws).BatchCode);
+        Assert.Equal(24, current.Metrics.TransferredAllocatedQuantity);
+        Assert.Equal(0, fifo.Metrics.TransferredAllocatedQuantity);
+        Assert.Equal(24, fifo.Metrics.AtRiskRemainingQuantity - current.Metrics.AtRiskRemainingQuantity);
+        Assert.Equal(current.Metrics.FulfilledOrders, fifo.Metrics.FulfilledOrders);
+    }
+
+    [Fact]
+    public void Stock_scenarios_vary_supply_without_changing_orders_with_the_same_seed()
+    {
+        var request = new AllocationComparisonRequest(40, 42, 7, null, null);
+        var mixed = AllocationComparison.Run(request, new());
+        var routine = AllocationComparison.Run(request with { Scenario = "routine" }, new());
+        var shortage = AllocationComparison.Run(request with { Scenario = "shortage" }, new());
+        Assert.Equal(mixed.OrderLines, routine.OrderLines);
+        Assert.Equal(mixed.OrderLines, shortage.OrderLines);
+        Assert.Equal(mixed.Stock.Select(batch => batch.StartingQuantity), routine.Stock.Select(batch => batch.StartingQuantity));
+        Assert.True(shortage.Stock.Sum(batch => batch.StartingQuantity) < mixed.Stock.Sum(batch => batch.StartingQuantity));
+        Assert.All(routine.Stock.GroupBy(batch => batch.Sku), sku => Assert.Equal(
+            sku.OrderBy(batch => batch.ReceivedAt).Select(batch => batch.BatchCode),
+            sku.OrderBy(batch => batch.ExpiresAt).Select(batch => batch.BatchCode)));
+        Assert.Throws<ArgumentException>(() => AllocationComparison.Run(request with { Scenario = "invalid" }, new()));
+    }
+
+    [Fact]
     public void Imported_order_priority_follows_first_row_and_invalid_inputs_are_rejected()
     {
         var request = new AllocationComparisonRequest(null, 42, 7, null,
