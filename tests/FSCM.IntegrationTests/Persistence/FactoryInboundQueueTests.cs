@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using FSCM.Application.Features.Picking;
 using FSCM.Persistence.WarehouseWork;
 using FSCM.API.Errors;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -11,6 +12,19 @@ namespace FSCM.IntegrationTests.Persistence;
 
 public sealed class FactoryInboundQueueTests
 {
+    [Fact]
+    public async Task Sku_master_rejects_missing_or_invalid_service_keys()
+    {
+        using var factory = new FSCM.IntegrationTests.Api.IdentityAuthorizationTests.IdentityApiFactory();
+        using var client = factory.WithWebHostBuilder(builder => builder.UseSetting("Traceability:ApiKey", new string('s', 32)))
+            .CreateClient();
+        const string path = "/api/v1/factory-traceability/sku-master";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(path)).StatusCode);
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Add("X-Traceability-Key", new string('x', 32));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(request)).StatusCode);
+    }
+
     [Fact]
     public async Task Replacement_dispatch_lookup_is_scoped_to_the_original_receipt()
     {
