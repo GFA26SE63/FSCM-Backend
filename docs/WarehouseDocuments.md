@@ -1,5 +1,9 @@
 # Chứng từ nhập, xuất và luân chuyển kho
 
+> Cập nhật 02/12/2026: test xuyên source `WarehouseDocumentsPostgresTests` đã tạm
+> gỡ khỏi Backend CI. Các kết quả/mô tả kiểm thử cũ bên dưới là lịch sử; xem
+> [TraceabilityTestCoverage.md](TraceabilityTestCoverage.md) trước khi xác nhận coverage.
+
 Màn hình vận hành: `/warehouse-inbound` (nhập), `/warehouse-outbound` (xuất), `/warehouse-transfers` (luân chuyển), `/warehouse-trace` (tra cứu). API: `/api/v1/warehouse-documents`.
 
 ## Quy trình

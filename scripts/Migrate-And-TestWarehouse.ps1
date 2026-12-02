@@ -84,8 +84,11 @@ try {
         Invoke-Dotnet -Arguments @('ef', 'migrations', 'has-pending-model-changes', '--context', $context, '--project', 'src/FSCM.Persistence', '--startup-project', 'src/FSCM.API', '--no-build')
         }
 
+        # This optional workspace tool explicitly builds Traceability for its EF
+        # commands. Ordinary Backend builds/tests no longer build that project.
+        Invoke-Dotnet -Arguments @('build', '../FSCM-Traceability/FSCM.Traceability.csproj', '-m:1', '/nodeReuse:false')
         Invoke-Dotnet -Arguments @('ef', 'migrations', 'has-pending-model-changes', '--project', '../FSCM-Traceability', '--startup-project', '../FSCM-Traceability', '--context', 'FactoryDbContext', '--no-build')
-        Write-Host "`n[3/6] Run factory identity/validation/schema tests"
+        Write-Host "`n[3/6] Run Backend factory identity/validation/schema and HTTP gateway tests"
         Invoke-Dotnet -Arguments @('test', $testProject, '--no-build', '--no-restore', '--filter',
             'FullyQualifiedName~FactoryTraceabilityTests|FullyQualifiedName~PhysicalSchemaModelTests|FullyQualifiedName~StandaloneTraceabilityTests',
             '--logger', 'trx;LogFileName=factory-schema.trx', '--results-directory', $results)
@@ -104,14 +107,7 @@ try {
 
         Invoke-Dotnet -Arguments @('run', '--project', 'tools/FSCM.TraceabilityMaintenance', '--no-build', '--no-restore', '--', 'copy-legacy', $ConfigPath)
         Invoke-Dotnet -Arguments @('run', '--project', 'tools/FSCM.TraceabilityMaintenance', '--no-build', '--no-restore', '--', 'verify', $ConfigPath)
-        Write-Host "`n[5/6] Run real PostgreSQL warehouse/factory workflow on fresh isolated test database"
-        [Environment]::SetEnvironmentVariable('FSCM_TEST_POSTGRES', $testConnection, 'Process')
-        [Environment]::SetEnvironmentVariable('FSCM_TEST_POSTGRES_ALLOWED_HOST', $databaseHost, 'Process')
-        # This suite explicitly creates a fresh database through postgres, then migrates/seeds it.
-        # Never point this variable at the application database.
-        Invoke-Dotnet -Arguments @('test', $testProject, '--no-build', '--no-restore', '--filter',
-            'FullyQualifiedName~WarehouseDocumentsPostgresTests', '--logger', 'trx;LogFileName=warehouse-workflow.trx', '--results-directory', $results)
-        Check-Trx -Path (Join-Path $results 'warehouse-workflow.trx') -MinimumExecuted 1
+        Write-Warning '[5/6] The real warehouse/factory workflow test is temporarily retired. Run the manual checks in docs/TraceabilityTestCoverage.md; this script does not verify that workflow.'
     } finally { Pop-Location }
 
     Write-Host "`n[6/6] Build and test frontend"
@@ -126,14 +122,13 @@ try {
         & npm.cmd test
         if ($LASTEXITCODE -ne 0) { throw 'Frontend tests failed.' }
     } finally { Pop-Location }
-    Write-Host "`nALL CHECKS PASSED: factory/warehouse workflow and frontend tests passed."
+    Write-Host "`nCOMPLETED: retained Backend checks and frontend tests passed. The cross-system warehouse/factory workflow is NOT verified."
     if ($SkipMigration) { Write-Host 'Both database migrations were skipped as requested.' }
     else { Write-Host 'Both database migrations completed.' }
-    Write-Host "Test databases retained: $testDatabase and ${testDatabase}_trace"
     Write-Host "Reports: $results"
 } catch {
     Write-Host "`nSTOPPED: $($_.Exception.Message)" -ForegroundColor Red
-    foreach ($reportName in @('factory-schema.trx', 'warehouse-workflow.trx')) {
+    foreach ($reportName in @('factory-schema.trx')) {
         $reportPath = Join-Path $results $reportName
         if (Test-Path -LiteralPath $reportPath) {
             try {

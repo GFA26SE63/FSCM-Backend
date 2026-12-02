@@ -1,5 +1,9 @@
 # Traceability → FSCM → xuất đơn hàng
 
+> Cập nhật 02/12/2026: runner `Test-FactoryIntegration.ps1` hiện chỉ xác minh test
+> Backend độc lập, không còn chạy workflow thật xuyên hai ứng dụng. Xem
+> [TraceabilityTestCoverage.md](TraceabilityTestCoverage.md) để kiểm tra thủ công.
+
 ## Trách nhiệm dữ liệu
 
 Traceability sở hữu BID/PID/CID/UID và quan hệ đóng gói gốc. FSCM sở hữu tồn, reservation, lịch sử QR, phiếu kho và vị trí carton hiện tại. Hai ứng dụng dùng database riêng, trao đổi bằng HTTP có khóa tích hợp. Không sinh lại mã nguồn khi nhập kho.
