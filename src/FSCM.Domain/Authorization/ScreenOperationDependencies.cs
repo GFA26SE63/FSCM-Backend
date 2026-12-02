@@ -37,6 +37,7 @@ public static class ScreenOperationDependencies
         "BusinessConfigurations" when action == "List" && role == SystemRoles.Retailer => ["config", "mobile-rt-order-create"],
         "BusinessConfigurations" when action == "List" && role == SystemRoles.Sales => ["config", "mobile-sales-order-create"],
         "BusinessConfigurations" => ["config"],
+        "AllocationComparisons" => [SystemScreenKeys.AllocationComparison],
         "Categories" or "FmcgCategoryCatalog" => Catalog(role, "cats"),
         "Products" => Catalog(role, "skus"),
         "MlorConfigurations" => ["catmlor"],

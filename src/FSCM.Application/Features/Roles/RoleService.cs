@@ -54,6 +54,7 @@ public sealed class RoleService(
         new ScreenFeatureDto(SystemScreenKeys.Users, "Người dùng & Tài khoản", "Tạo tài khoản người dùng, phân quyền vai trò và khóa tài khoản", "system", "Hệ thống"),
         new ScreenFeatureDto(SystemScreenKeys.Roles, "Vai trò & Phân quyền", "Định nghĩa các vai trò trong hệ thống và phân quyền truy cập màn hình chức năng", "system", "Hệ thống"),
         new ScreenFeatureDto(SystemScreenKeys.Config, "Cấu hình hệ thống", "Tham số vận hành cốt lõi, ngưỡng cảnh báo và tích hợp", "system", "Hệ thống"),
+        new ScreenFeatureDto(SystemScreenKeys.AllocationComparison, "So sánh thuật toán phân bổ", "Chạy mô phỏng FSCM và FIFO, thử trọng số và xuất báo cáo", "system", "Hệ thống"),
 
         // 7. Bán hàng di động (Mobile App - Sales)
         new ScreenFeatureDto(SystemScreenKeys.MobileSalesHome, "Trang chủ & Tin tức", "Màn hình tổng quan kết quả bán hàng và bảng tin thị trường", "mobile-sales", "Bán hàng di động (Mobile Sales)"),
