@@ -45,6 +45,12 @@ public sealed class DynamicScreenAuthorizationTests
         Assert.Null(report.Profiles[1].Weights);
         Assert.Equal(40, report.OrderCount);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, input with { HorizonDays = 0 })).StatusCode);
+        var transfer = await client.PostAsJsonAsync(path, input with { OrderCount = 1, HorizonDays = 10, Scenario = "transfer" });
+        transfer.EnsureSuccessStatusCode();
+        var transferReport = await transfer.Content.ReadFromJsonAsync<AllocationComparisonReport>();
+        Assert.Equal("transfer", transferReport!.Scenario);
+        Assert.Equal(24m, transferReport.Profiles[0].Metrics.TransferredAllocatedQuantity);
+        Assert.Equal(0m, transferReport.Profiles[1].Metrics.TransferredAllocatedQuantity);
     }
 
     public sealed class ComparisonPolicy() : AllocationPolicyService(null!, null!)
