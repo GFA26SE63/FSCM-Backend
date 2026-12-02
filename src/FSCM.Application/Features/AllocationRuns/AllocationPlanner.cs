@@ -98,7 +98,7 @@ public sealed class AllocationPlanner(AllocationEngine engine)
         IReadOnlyList<PlannerOrder> orders,
         IReadOnlyCollection<PlannerBatch> pool,
         Func<Guid, Guid, PlannerRoute?> route,
-        bool fifo = false)
+        AllocationBatchOrder batchOrder = AllocationBatchOrder.Weighted)
     {
         ArgumentNullException.ThrowIfNull(orders);
         ArgumentNullException.ThrowIfNull(pool);
@@ -108,7 +108,7 @@ public sealed class AllocationPlanner(AllocationEngine engine)
         var remaining = pool.ToDictionary(item => item.BatchId, item => item.RemainingQuantity);
         var byProduct = pool.GroupBy(item => item.ProductId)
             .ToDictionary(group => group.Key, group => group.ToArray());
-        var receivedAt = fifo ? pool.ToDictionary(item => item.BatchId, item => item.ReceivedAt ??
+        var receivedAt = batchOrder == AllocationBatchOrder.Fifo ? pool.ToDictionary(item => item.BatchId, item => item.ReceivedAt ??
             throw new ArgumentException("FIFO requires a receipt timestamp for every batch.", nameof(pool))) : null;
         var planned = new List<PlannedOrder>();
 
@@ -127,8 +127,7 @@ public sealed class AllocationPlanner(AllocationEngine engine)
                     line.EffectiveMlorRatio, order.DeliveryDeadline, line.MinimumLifeHours);
                 var batches = byProduct.TryGetValue(line.ProductId, out var found) ? found : [];
                 var candidates = Candidates(batches, remaining, order.RetailerId, route);
-                var result = receivedAt is null ? engine.Allocate(request, candidates) :
-                    engine.AllocateFifo(request, candidates, receivedAt);
+                var result = engine.Allocate(request, candidates, batchOrder, receivedAt);
                 lineResults.Add(new PlannedLineResult(line.RunLineId, line.LineNumber, result));
 
                 if (!result.IsFullyAllocated)
