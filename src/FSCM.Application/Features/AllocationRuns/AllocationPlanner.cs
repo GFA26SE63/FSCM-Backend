@@ -13,7 +13,10 @@ public sealed record PlannerBatch(
     string WarehouseCode,
     Guid ProductId,
     DateTimeOffset ExpiresAt,
-    decimal RemainingQuantity);
+    decimal RemainingQuantity)
+{
+    public DateTimeOffset? ReceivedAt { get; init; }
+}
 
 /// <summary>
 /// The leg from one warehouse to one retailer. A null route means the pair cannot be served, and
@@ -94,7 +97,8 @@ public sealed class AllocationPlanner(AllocationEngine engine)
     public AllocationPlan Plan(
         IReadOnlyList<PlannerOrder> orders,
         IReadOnlyCollection<PlannerBatch> pool,
-        Func<Guid, Guid, PlannerRoute?> route)
+        Func<Guid, Guid, PlannerRoute?> route,
+        bool fifo = false)
     {
         ArgumentNullException.ThrowIfNull(orders);
         ArgumentNullException.ThrowIfNull(pool);
@@ -104,6 +108,8 @@ public sealed class AllocationPlanner(AllocationEngine engine)
         var remaining = pool.ToDictionary(item => item.BatchId, item => item.RemainingQuantity);
         var byProduct = pool.GroupBy(item => item.ProductId)
             .ToDictionary(group => group.Key, group => group.ToArray());
+        var receivedAt = fifo ? pool.ToDictionary(item => item.BatchId, item => item.ReceivedAt ??
+            throw new ArgumentException("FIFO requires a receipt timestamp for every batch.", nameof(pool))) : null;
         var planned = new List<PlannedOrder>();
 
         foreach (var order in orders.OrderBy(item => item.PriorityRank))
@@ -120,7 +126,9 @@ public sealed class AllocationPlanner(AllocationEngine engine)
                     line.Sku, line.OrderedQuantity, line.TotalShelfLifeHours,
                     line.EffectiveMlorRatio, order.DeliveryDeadline, line.MinimumLifeHours);
                 var batches = byProduct.TryGetValue(line.ProductId, out var found) ? found : [];
-                var result = engine.Allocate(request, Candidates(batches, remaining, order.RetailerId, route));
+                var candidates = Candidates(batches, remaining, order.RetailerId, route);
+                var result = receivedAt is null ? engine.Allocate(request, candidates) :
+                    engine.AllocateFifo(request, candidates, receivedAt);
                 lineResults.Add(new PlannedLineResult(line.RunLineId, line.LineNumber, result));
 
                 if (!result.IsFullyAllocated)

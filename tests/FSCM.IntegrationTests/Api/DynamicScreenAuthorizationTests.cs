@@ -4,6 +4,8 @@ using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Claims;
 using System.Text.Json;
+using FSCM.Application.Features.AllocationRuns;
+using FSCM.Domain.Allocation;
 using FSCM.API.GraphQL;
 using FSCM.API.Security;
 using FSCM.Domain.Authorization;
@@ -11,12 +13,46 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace FSCM.IntegrationTests.Api;
 
 public sealed class DynamicScreenAuthorizationTests
 {
+    [Fact]
+    public async Task Allocation_comparison_is_available_to_admin_and_returns_a_report_and_validation()
+    {
+        using var fixture = new IdentityAuthorizationTests.IdentityApiFactory();
+        using var factory = fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddScoped<AllocationPolicyService, ComparisonPolicy>()));
+        using var client = factory.CreateClient();
+        const string path = "/api/v1/allocation-comparisons";
+        var input = new AllocationComparisonRequest(40, 42, 7, new(0, 1, 0), null);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(path, input)).StatusCode);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", fixture.CreateToken(fixture.Sales));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path, input)).StatusCode);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", fixture.CreateToken(fixture.Admin));
+
+        var weights = await client.GetFromJsonAsync<AllocationWeights>(path + "/weights");
+        Assert.Equal(new AllocationWeights(.45m, .35m, .2m, 15_000), weights);
+        var response = await client.PostAsJsonAsync(path, input);
+        response.EnsureSuccessStatusCode();
+        var report = await response.Content.ReadFromJsonAsync<AllocationComparisonReport>();
+        Assert.NotNull(report);
+        Assert.Equal(["current", "fifo", "trial"], report.Profiles.Select(profile => profile.Key));
+        Assert.Equal(weights, report.Profiles[0].Weights);
+        Assert.Null(report.Profiles[1].Weights);
+        Assert.Equal(40, report.OrderCount);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, input with { HorizonDays = 0 })).StatusCode);
+    }
+
+    public sealed class ComparisonPolicy() : AllocationPolicyService(null!, null!)
+    {
+        public override Task<AllocationWeights> WeightsAsync(CancellationToken ct) =>
+            Task.FromResult(new AllocationWeights(.45m, .35m, .2m, 15_000));
+    }
+
     [Fact]
     public async Task Admin_has_every_registered_operation_without_delegated_permissions_or_mappings()
     {

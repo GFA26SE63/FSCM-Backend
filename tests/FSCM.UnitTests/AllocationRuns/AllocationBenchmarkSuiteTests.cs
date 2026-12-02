@@ -49,6 +49,70 @@ public sealed class AllocationBenchmarkSuiteTests
     }
 
     [Fact]
+    public void Fifo_uses_receipt_date_and_keeps_the_same_eligibility_and_rollback()
+    {
+        var olderReceipt = Batch("RECEIVED-FIRST", Wa, 10, 400) with { ReceivedAt = At.AddDays(-2) };
+        var earlierExpiry = Batch("EXPIRES-FIRST", Wa, 10, 200) with { ReceivedAt = At.AddDays(-1) };
+        var ineligible = Batch("BELOW-MLOR", Wa, 10, 100) with { ReceivedAt = At.AddDays(-3) };
+        var pool = new[] { earlierExpiry, ineligible, olderReceipt };
+        var orders = new[] { Order(1, Line(10), Line(1, product: Guid.NewGuid())), Order(2, Line(10)) };
+        var planner = new AllocationPlanner(new AllocationEngine());
+        PlannerRoute Route(Guid warehouse, Guid retailer) => new(2000, At, new(2026, 11, 11));
+
+        var fifo = planner.Plan(orders, pool, Route, fifo: true);
+        var weighted = planner.Plan(orders, pool, Route);
+
+        Assert.Empty(fifo.Orders[0].Allocations);
+        Assert.Equal(olderReceipt.BatchId, Assert.Single(fifo.Orders[1].Allocations).BatchId);
+        Assert.Equal(earlierExpiry.BatchId, Assert.Single(weighted.Orders[1].Allocations).BatchId);
+        Assert.Equal(10, fifo.RemainingPool[ineligible.BatchId]);
+    }
+
+    [Fact]
+    public void Comparison_replays_identical_inputs_and_reconciles_risk_and_stock()
+    {
+        var weights = new AllocationWeights();
+        var request = new AllocationComparisonRequest(40, 42, 7, new(.5m, .3m, .2m), null);
+        var report = AllocationComparison.Run(request, weights);
+        var replay = AllocationComparison.Run(request, weights);
+
+        Assert.Equal(report.OrderLines, replay.OrderLines);
+        Assert.Equal(report.Stock, replay.Stock);
+        Assert.Equal(report.Profiles[0].Metrics, report.Profiles[2].Metrics);
+        Assert.Equal(report.Profiles.Select(p => p.Metrics), replay.Profiles.Select(p => p.Metrics));
+        foreach (var profile in report.Profiles)
+        {
+            Assert.Equal(report.AtRiskStartingQuantity,
+                profile.Metrics.AtRiskAllocatedQuantity + profile.Metrics.AtRiskRemainingQuantity);
+            Assert.Equal(report.RequestedQuantity, profile.Metrics.AllocatedQuantity + profile.Metrics.UnfulfilledQuantity);
+            Assert.Equal(report.Stock.Count,
+                profile.Metrics.UntouchedBatches + profile.Metrics.DepletedBatches + profile.Metrics.PartialBatches);
+            Assert.Equal(report.Stock.Sum(b => b.StartingQuantity),
+                profile.Metrics.AllocatedQuantity + profile.Batches.Sum(b => b.RemainingQuantity));
+        }
+        var trial = AllocationComparison.Run(request with { Weights = new(0, 1, 0) }, weights);
+        Assert.Equal(report.Profiles[1].Metrics, trial.Profiles[1].Metrics);
+        Assert.Equal(report.Profiles[0].Metrics, trial.Profiles[0].Metrics);
+        Assert.NotEqual(report.Profiles[0].Metrics, trial.Profiles[2].Metrics);
+    }
+
+    [Fact]
+    public void Imported_order_priority_follows_first_row_and_invalid_inputs_are_rejected()
+    {
+        var request = new AllocationComparisonRequest(null, 42, 7, null,
+            [new("Z", "rt-1", "sku-1", 8), new("A", "RT-2", "SKU-1", 8), new("z", "RT-1", "SKU-2", 8)]);
+        var report = AllocationComparison.Run(request, new());
+        Assert.Equal(["Z", "A"], report.Profiles[0].Orders.Select(order => order.OrderCode));
+        Assert.Equal(24, report.RequestedQuantity);
+        Assert.Throws<ArgumentException>(() => AllocationComparison.Run(request with { Weights = new(.5m, .4m, .2m) }, new()));
+        Assert.Throws<ArgumentException>(() => AllocationComparison.Run(request with { OrderCount = 5 }, new()));
+        Assert.Throws<ArgumentException>(() => AllocationComparison.Run(request with
+        {
+            OrderLines = [new("Z", "RT-1", "SKU-1", 8), new("z", "RT-1", "SKU-1", 12)]
+        }, new()));
+    }
+
+    [Fact]
     public void A_grid_changes_only_weights_and_rejects_an_invalid_step_or_radius_change()
     {
         var baseline=new AllocationWeights(MaximumDistanceMeters:30000);
