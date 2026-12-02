@@ -118,7 +118,8 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [Authorize]
     public Task<PalletManifest> PreviewPallet(Guid id, string code, CancellationToken ct) => service.PreviewPalletAsync(id, code, Actor, Role, ct);
     [HttpGet("{id:guid}/receipt-reports")]
-    public Task<PalletReceiptReport[]> ReceiptReports(Guid id, CancellationToken ct) => service.ReceiptReportsAsync(id, Actor, Role, ct);
+    public Task<PalletReceiptReport[]> ReceiptReports(Guid id, CancellationToken ct, bool includeReplacementDispatches = false) =>
+        service.ReceiptReportsAsync(id, Actor, Role, ct, includeReplacementDispatches);
     [HttpPost("{id:guid}/pallet-scans")]
     [Authorize]
     public Task<ReceiptPalletScan> ScanPallet(Guid id, ReceiptPalletScanRequest request, CancellationToken ct) =>

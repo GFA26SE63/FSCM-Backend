@@ -15,6 +15,7 @@ public interface IFactoryGateway
 {
     Task<FactoryInboundPallet[]> DispatchedAsync(Guid[] warehouseIds, CancellationToken ct);
     Task<PalletManifest> ManifestAsync(string code, CancellationToken ct);
+    Task<FactoryReplacementDispatch[]> ReplacementDispatchesAsync(Guid receiptId, CancellationToken ct);
     Task<FactorySourceTrace> TraceAsync(string code, CancellationToken ct);
     Task<Guid> AcknowledgeReceiptAsync(FactoryReceiptSync receipt, CancellationToken ct);
     Task AcknowledgeSupplementAsync(FactoryReceiptSupplementSync receipt, CancellationToken ct);
@@ -42,6 +43,8 @@ public sealed class FactoryHttpGateway(HttpClient http) : IFactoryGateway
         catch (JsonException) { throw PickingOperationException.BadGateway("Dữ liệu phản hồi từ nhà máy không hợp lệ."); }
     }
     public Task<PalletManifest> ManifestAsync(string code, CancellationToken ct) => Send<PalletManifest>(HttpMethod.Get, $"api/integration/pallets/{Uri.EscapeDataString(code)}/manifest", null, ct);
+    public Task<FactoryReplacementDispatch[]> ReplacementDispatchesAsync(Guid receiptId, CancellationToken ct) =>
+        Send<FactoryReplacementDispatch[]>(HttpMethod.Get, $"api/integration/receipts/{receiptId}/replacement-dispatches", null, ct);
     public Task<FactoryInboundPallet[]> DispatchedAsync(Guid[] warehouseIds, CancellationToken ct) =>
         warehouseIds.Length == 0 ? Task.FromResult(Array.Empty<FactoryInboundPallet>()) :
         Send<FactoryInboundPallet[]>(HttpMethod.Get, "api/integration/dispatches?" +
