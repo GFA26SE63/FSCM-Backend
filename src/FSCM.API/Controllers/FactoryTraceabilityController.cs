@@ -2,9 +2,11 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using FSCM.Domain.Authorization;
+using FSCM.Persistence.DbContexts;
 using FSCM.Persistence.WarehouseWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace FSCM.API.Controllers;
 
@@ -24,13 +26,31 @@ public sealed class FactoryTraceabilityController(FactoryTraceabilityService ser
     [HttpPost("production-holds")]
     public async Task<ActionResult<Guid[]>> ProductionHolds([FromBody] Guid[] batchIds, CancellationToken ct)
     {
-        var secret = configuration["Traceability:ApiKey"];
-        var supplied = Request.Headers["X-Traceability-Key"].ToString();
-        if (string.IsNullOrWhiteSpace(secret) || secret.Length < 32 || !CryptographicOperations.FixedTimeEquals(
-            SHA256.HashData(Encoding.UTF8.GetBytes(secret)), SHA256.HashData(Encoding.UTF8.GetBytes(supplied))))
+        if (!HasIntegrationKey())
             return Unauthorized();
         if (batchIds.Length is < 1 or > 100 || batchIds.Contains(Guid.Empty))
             return BadRequest();
         return await recalls.ListHeldProductionIdsAsync(batchIds, ct);
     }
+
+    [AllowAnonymous]
+    [HttpGet("sku-master")]
+    public async Task<ActionResult<FactorySkuMasterItem[]>> SkuMaster([FromServices] AppDbContext db, CancellationToken ct)
+    {
+        if (!HasIntegrationKey()) return Unauthorized();
+        return await db.ProductRecords.AsNoTracking().Where(product => product.Status == "Published")
+            .OrderBy(product => product.Id)
+            .Select(product => new FactorySkuMasterItem(product.Id, product.Sku, product.Name, product.Status,
+                product.ShelfLifeHours, product.UpdatedAt)).ToArrayAsync(ct);
+    }
+
+    private bool HasIntegrationKey()
+    {
+        var secret = configuration["Traceability:ApiKey"];
+        var supplied = Request.Headers["X-Traceability-Key"].ToString();
+        return !string.IsNullOrWhiteSpace(secret) && secret.Length >= 32 && CryptographicOperations.FixedTimeEquals(
+            SHA256.HashData(Encoding.UTF8.GetBytes(secret)), SHA256.HashData(Encoding.UTF8.GetBytes(supplied)));
+    }
+
+    public sealed record FactorySkuMasterItem(Guid Id, string Sku, string Name, string Status, int ShelfLifeHours, DateTimeOffset UpdatedAt);
 }
