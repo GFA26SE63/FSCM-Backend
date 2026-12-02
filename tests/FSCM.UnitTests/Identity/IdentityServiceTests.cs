@@ -1,12 +1,100 @@
 using FSCM.Application.Features.Identity;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
+using System.Text.Json;
+using FSCM.Application.Features.WarehouseConfiguration;
+using FSCM.UnitTests.WarehouseConfiguration;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace FSCM.UnitTests.Identity;
 
 public sealed class IdentityServiceTests
 {
     private static readonly DateTimeOffset Now = new(2026, 10, 12, 10, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task Configured_threshold_and_duration_apply_live_and_only_lock_email_is_sent_at_threshold()
+    {
+        var config = new WarehouseConfigurationServiceTests.InMemoryStore();
+        var row = new SystemConfiguration { ConfigKey = PasswordSecurityPolicy.Key, IsActive = true,
+            ConfigValue = JsonSerializer.Serialize(new PasswordSecurityPolicy { MaxFailedAttempts = 2, LockoutMinutes = 7 }, EmailTemplates.JsonOptions) };
+        config.Configurations.Add(row);
+        var sender = new SecurityEmailSender();
+        var security = new PasswordSecurityService(config, sender, NullLogger<PasswordSecurityService>.Instance);
+        var fixture = new IdentityFixture(security);
+        var user = fixture.AddActiveUser(SystemRoles.Retailer, "security@fscm.local", "Correct#Pass1");
+        for (var i = 0; i < 2; i++)
+            await Assert.ThrowsAsync<IdentityOperationException>(() => fixture.Service.LoginAsync(user.Email, "wrong", null, default));
+        Assert.Equal(Now.AddMinutes(7), fixture.Store.Credentials.Single().LockoutEndAt);
+        Assert.Null(sender.Emails[0].LockedUntil);
+        Assert.Equal(1, sender.Emails[0].FailedAttempts);
+        Assert.Equal(Now.AddMinutes(7), sender.Emails[1].LockedUntil);
+        Assert.Equal(2, sender.Emails[1].FailedAttempts);
+        await Assert.ThrowsAsync<IdentityOperationException>(() => fixture.Service.LoginAsync(user.Email, "wrong", null, default));
+        Assert.Equal(2, sender.Emails.Count);
+
+        // Existing active lockouts retain their expiry when Admin changes the policy.
+        row.ConfigValue = JsonSerializer.Serialize(new PasswordSecurityPolicy { MaxFailedAttempts = 1, LockoutMinutes = 3 }, EmailTemplates.JsonOptions);
+        await Assert.ThrowsAsync<IdentityOperationException>(() => fixture.Service.LoginAsync(user.Email, "Correct#Pass1", null, default));
+        Assert.Equal(Now.AddMinutes(7), fixture.Store.Credentials.Single().LockoutEndAt);
+        fixture.Store.Credentials.Single().LockoutEndAt = Now; // exact expiry is unlocked
+        await Assert.ThrowsAsync<IdentityOperationException>(() => fixture.Service.LoginAsync(user.Email, "wrong", null, default));
+        Assert.Equal(Now.AddMinutes(3), fixture.Store.Credentials.Single().LockoutEndAt);
+        Assert.Equal(3, sender.Emails.Count);
+    }
+
+    [Theory]
+    [InlineData(true, false, 1)]
+    [InlineData(false, true, 1)]
+    [InlineData(false, false, 0)]
+    [InlineData(true, true, 2)]
+    public async Task Email_toggles_are_independent_and_provider_failure_preserves_lockout(bool failed, bool locked, int count)
+    {
+        var config = new WarehouseConfigurationServiceTests.InMemoryStore();
+        config.Configurations.Add(new() { ConfigKey = PasswordSecurityPolicy.Key, IsActive = true,
+            ConfigValue = JsonSerializer.Serialize(new PasswordSecurityPolicy { MaxFailedAttempts = 2,
+                NotifyFailedPassword = failed, NotifyAccountLocked = locked }, EmailTemplates.JsonOptions) });
+        var sender = new SecurityEmailSender { Fail = true };
+        var fixture = new IdentityFixture(new PasswordSecurityService(config, sender, NullLogger<PasswordSecurityService>.Instance));
+        var user = fixture.AddActiveUser(SystemRoles.Retailer, "provider@fscm.local", "Correct#Pass1");
+        for (var i = 0; i < 2; i++)
+        {
+            var error = await Assert.ThrowsAsync<IdentityOperationException>(() => fixture.Service.LoginAsync(user.Email, "wrong", null, default));
+            Assert.Equal("invalid_credentials", error.Code);
+        }
+        Assert.Equal(count, sender.Emails.Count);
+        Assert.Equal(Now.AddMinutes(15), fixture.Store.Credentials.Single().LockoutEndAt);
+    }
+
+    [Fact]
+    public async Task Successful_login_clears_failures_and_unknown_accounts_never_send_security_email()
+    {
+        var sender = new SecurityEmailSender();
+        var fixture = new IdentityFixture(new PasswordSecurityService(new WarehouseConfigurationServiceTests.InMemoryStore(),
+            sender, NullLogger<PasswordSecurityService>.Instance));
+        var user = fixture.AddActiveUser(SystemRoles.Retailer, "reset-counter@fscm.local", "Correct#Pass1");
+        await Assert.ThrowsAsync<IdentityOperationException>(() => fixture.Service.LoginAsync("unknown@fscm.local", "wrong", null, default));
+        Assert.Empty(sender.Emails);
+        await Assert.ThrowsAsync<IdentityOperationException>(() => fixture.Service.LoginAsync(user.Email, "wrong", null, default));
+        await fixture.Service.LoginAsync(user.Email, "Correct#Pass1", null, default);
+        Assert.Equal(0, fixture.Store.Credentials.Single().FailedLoginCount);
+        Assert.Single(sender.Emails);
+    }
+
+    private sealed class SecurityEmailSender : ITransactionalEmailSender
+    {
+        public List<PasswordSecurityEmail> Emails { get; } = [];
+        public bool Fail { get; init; }
+        public Task SendPasswordSecurityAsync(PasswordSecurityEmail email, CancellationToken ct)
+        {
+            Emails.Add(email);
+            if (Fail) throw new HttpRequestException("Provider unavailable");
+            return Task.CompletedTask;
+        }
+        public Task SendRetailerActivationOtpAsync(string email, string name, string otp, CancellationToken ct) => throw new NotSupportedException();
+        public Task SendRetailerAccountCreatedAsync(RetailerAccountCreatedEmail email, CancellationToken ct) => throw new NotSupportedException();
+        public Task SendPasswordResetAsync(string email, string name, string link, int minutes, CancellationToken ct) => throw new NotSupportedException();
+    }
 
     [Theory]
     [InlineData(SystemRoles.WarehouseKeeper)]
@@ -421,7 +509,7 @@ public sealed class IdentityServiceTests
 
     private sealed class IdentityFixture
     {
-        public IdentityFixture()
+        public IdentityFixture(PasswordSecurityService? security = null)
         {
             Store = new InMemoryIdentityStore();
             PasswordHasher = new TestPasswordHasher();
@@ -429,7 +517,7 @@ public sealed class IdentityServiceTests
                 Store,
                 PasswordHasher,
                 new TestTokenProvider(),
-                new TestTimeProvider(Now));
+                new TestTimeProvider(Now), security);
         }
 
         public InMemoryIdentityStore Store { get; }

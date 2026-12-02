@@ -545,6 +545,11 @@ public sealed class IdentityAuthorizationTests : IClassFixture<IdentityAuthoriza
                 services.RemoveAll<FSCM.Application.Features.Roles.IRoleStore>();
                 services.AddScoped<FSCM.Application.Features.Roles.IRoleStore, ScreenMappingTestStore>();
                 services.AddSingleton<IIdentityStore>(store);
+                services.RemoveAll<FSCM.Application.Features.WarehouseConfiguration.IWarehouseConfigurationStore>();
+                services.AddSingleton<FSCM.Application.Features.WarehouseConfiguration.IWarehouseConfigurationStore>(
+                    new S1BMasterDataApiTests.TestWarehouseStore(Admin.Id, WarehouseKeeper));
+                services.RemoveAll<ITransactionalEmailSender>();
+                services.AddSingleton<ITransactionalEmailSender, TestEmailSender>();
                 services.RemoveAll<IIdentityTokenProvider>();
                 services.AddSingleton<IIdentityTokenProvider, TestIdentityTokenProvider>();
                 services.RemoveAll<IPasswordHasher>();
@@ -583,6 +588,14 @@ public sealed class IdentityAuthorizationTests : IClassFixture<IdentityAuthoriza
                         };
                     });
             });
+        }
+
+        private sealed class TestEmailSender : ITransactionalEmailSender
+        {
+            public Task SendPasswordSecurityAsync(PasswordSecurityEmail email, CancellationToken ct) => Task.CompletedTask;
+            public Task SendRetailerActivationOtpAsync(string email, string name, string otp, CancellationToken ct) => Task.CompletedTask;
+            public Task SendRetailerAccountCreatedAsync(RetailerAccountCreatedEmail email, CancellationToken ct) => Task.CompletedTask;
+            public Task SendPasswordResetAsync(string email, string name, string link, int minutes, CancellationToken ct) => Task.CompletedTask;
         }
 
         private UserAccount AddUser(string email, string role, bool isActive)

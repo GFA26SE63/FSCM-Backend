@@ -273,9 +273,9 @@ public sealed class S1BMasterDataApiTests
             .GetProperty("businessConfigurations").EnumerateArray()).GetProperty("key").GetString());
 
         client.DefaultRequestHeaders.Authorization = Bearer(identity.Admin, identity);
-        // Admin sees the stored rows plus built-in defaults: email templates, OTP policy and password-reset policy.
+        // Admin sees stored rows plus email templates and the three authentication policies.
         var expectedAdminRows = warehouseStore.Current.Count +
-            FSCM.Application.Features.WarehouseConfiguration.EmailTemplates.Defaults.Count + 2;
+            FSCM.Application.Features.WarehouseConfiguration.EmailTemplates.Defaults.Count + 3;
         Assert.Equal(expectedAdminRows, (await client.GetFromJsonAsync<JsonElement>("/api/v1/configurations")).GetArrayLength());
         var adminGraphResponse = await client.PostAsJsonAsync("/graphql", new
         {
@@ -285,6 +285,93 @@ public sealed class S1BMasterDataApiTests
         var adminGraph = JsonDocument.Parse(adminGraphBody).RootElement;
         Assert.False(adminGraph.TryGetProperty("errors", out _), adminGraphBody);
         Assert.Equal(expectedAdminRows, adminGraph.GetProperty("data").GetProperty("businessConfigurations").GetArrayLength());
+        var securityPolicy = Assert.Single(adminGraph.GetProperty("data").GetProperty("businessConfigurations").EnumerateArray(),
+            row => row.GetProperty("key").GetString() == FSCM.Application.Features.Identity.PasswordSecurityPolicy.Key);
+        Assert.Equal(5, securityPolicy.GetProperty("value").GetProperty("maxFailedAttempts").GetInt32());
+        client.DefaultRequestHeaders.Authorization = Bearer(retailer, identity);
+        var forbidden = await client.PutAsJsonAsync("/api/v1/configurations/auth.password_security", new
+        {
+            value = new { maxFailedAttempts = 2, lockoutMinutes = 7, notifyFailedPassword = false, notifyAccountLocked = true }
+        });
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, forbidden.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Brevo_security_email_uses_correct_template_escaped_values_and_Vietnam_time(bool locked)
+    {
+        using var identity = new IdentityAuthorizationTests.IdentityApiFactory();
+        var store = new TestWarehouseStore(identity.Admin.Id, identity.WarehouseKeeper);
+        var handler = new SecurityEmailHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://email.test/v3/") };
+        var sender = new FSCM.Infrastructure.ExternalServices.BrevoTransactionalEmailSender(http,
+            Microsoft.Extensions.Options.Options.Create(new FSCM.Infrastructure.ExternalServices.BrevoOptions
+                { ApiKey = "test-only", SenderEmail = "sender@test.invalid" }), store);
+        var now = new DateTimeOffset(2026, 12, 2, 3, 0, 0, TimeSpan.Zero);
+        await sender.SendPasswordSecurityAsync(new("recipient@test.invalid", "<An>", locked ? 3 : 1,
+            3, 7, now, locked ? now.AddMinutes(7) : null), default);
+        using var document = JsonDocument.Parse(handler.Body!);
+        var email = document.RootElement;
+        Assert.Equal("recipient@test.invalid", email.GetProperty("to")[0].GetProperty("email").GetString());
+        var subject = email.GetProperty("subject").GetString()!;
+        Assert.Contains(locked ? "bị khóa" : "nhập sai", subject);
+        var body = email.GetProperty("htmlContent").GetString()!;
+        Assert.Contains("&lt;An&gt;", body);
+        Assert.Contains("02/12/2026 10:00:00 UTC+07:00", body);
+        if (locked) Assert.Contains("02/12/2026 10:07:00 UTC+07:00", body);
+        else Assert.Contains("1/3", body);
+        Assert.DoesNotContain("{{", body);
+        Assert.DoesNotContain("Quy tắc OTP", body);
+    }
+
+    private sealed class SecurityEmailHandler : HttpMessageHandler
+    {
+        public string? Body { get; private set; }
+        public int Count { get; private set; }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.Equal("/v3/smtp/email", request.RequestUri!.AbsolutePath);
+            Body = await request.Content!.ReadAsStringAsync(ct);
+            Count++;
+            return new(System.Net.HttpStatusCode.Created);
+        }
+    }
+
+    [Fact]
+    public async Task Password_login_uses_saved_policy_and_sends_only_one_lock_notification()
+    {
+        using var identity = new IdentityAuthorizationTests.IdentityApiFactory();
+        identity.SetPassword(identity.WarehouseKeeper, IdentityAuthorizationTests.IdentityApiFactory.LocalPassword);
+        var store = new TestWarehouseStore(identity.Admin.Id, identity.WarehouseKeeper);
+        store.Current.Add(new SystemConfiguration { ConfigKey = FSCM.Application.Features.Identity.PasswordSecurityPolicy.Key,
+            ConfigValue = """{"maxFailedAttempts":2,"lockoutMinutes":7,"notifyFailedPassword":true,"notifyAccountLocked":true}""", IsActive = true });
+        var handler = new SecurityEmailHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://email.test/v3/") };
+        var sender = new FSCM.Infrastructure.ExternalServices.BrevoTransactionalEmailSender(http,
+            Microsoft.Extensions.Options.Options.Create(new FSCM.Infrastructure.ExternalServices.BrevoOptions
+                { ApiKey = "test-only", SenderEmail = "sender@test.invalid" }), store);
+        using var factory = identity.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IWarehouseConfigurationStore>();
+            services.AddSingleton<IWarehouseConfigurationStore>(store);
+            services.RemoveAll<FSCM.Application.Features.Identity.ITransactionalEmailSender>();
+            services.AddSingleton<FSCM.Application.Features.Identity.ITransactionalEmailSender>(sender);
+        }));
+        using var client = factory.CreateClient();
+        for (var i = 0; i < 2; i++)
+        {
+            using var failure = await client.PostAsJsonAsync("/api/v1/auth/login", new
+                { identifier = identity.WarehouseKeeper.Email, password = "Wrong#Pass123" });
+            Assert.Equal(System.Net.HttpStatusCode.Unauthorized, failure.StatusCode);
+        }
+        Assert.Equal(2, handler.Count);
+        using var lastEmail = JsonDocument.Parse(handler.Body!);
+        Assert.Contains("7 ph", lastEmail.RootElement.GetProperty("htmlContent").GetString());
+        using var locked = await client.PostAsJsonAsync("/api/v1/auth/login", new
+            { identifier = identity.WarehouseKeeper.Email, password = IdentityAuthorizationTests.IdentityApiFactory.LocalPassword });
+        Assert.Equal(System.Net.HttpStatusCode.Locked, locked.StatusCode);
+        Assert.Equal(2, handler.Count);
     }
 
     private static AuthenticationHeaderValue Bearer(
@@ -296,7 +383,7 @@ public sealed class S1BMasterDataApiTests
         public override DateTimeOffset GetUtcNow() => now;
     }
 
-    private sealed class TestWarehouseStore : IWarehouseConfigurationStore
+    internal sealed class TestWarehouseStore : IWarehouseConfigurationStore
     {
         public TestWarehouseStore(Guid adminId, UserAccount warehouseKeeper)
         {
@@ -390,7 +477,8 @@ public sealed class S1BMasterDataApiTests
         public List<SystemConfiguration> Current { get; } = [];
         public Task<IReadOnlyCollection<SystemConfiguration>> ListCurrentConfigurationsAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyCollection<SystemConfiguration>>(Current.ToArray());
         public Task<IReadOnlyCollection<SystemConfiguration>> ListConfigurationHistoryAsync(string key, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyCollection<SystemConfiguration>>([]);
-        public Task<SystemConfiguration?> FindCurrentConfigurationAsync(string key, CancellationToken cancellationToken) => Task.FromResult<SystemConfiguration?>(null);
+        public Task<SystemConfiguration?> FindCurrentConfigurationAsync(string key, CancellationToken cancellationToken) =>
+            Task.FromResult(Current.SingleOrDefault(row => row.ConfigKey == key && row.IsActive));
         public void AddConfiguration(SystemConfiguration configuration) { }
         public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
