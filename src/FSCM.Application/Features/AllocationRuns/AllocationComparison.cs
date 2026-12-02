@@ -5,7 +5,8 @@ namespace FSCM.Application.Features.AllocationRuns;
 public sealed record ComparisonOrderLine(string OrderCode, string RetailerCode, string Sku, int Quantity);
 public sealed record ComparisonWeights(decimal ShelfLife, decimal Distance, decimal Coverage);
 public sealed record AllocationComparisonRequest(int? OrderCount, int Seed, int HorizonDays,
-    ComparisonWeights? Weights, IReadOnlyList<ComparisonOrderLine>? OrderLines, string? Scenario = null);
+    ComparisonWeights? Weights, IReadOnlyList<ComparisonOrderLine>? OrderLines, string? Scenario = null,
+    bool IncludeFefo = false);
 
 public sealed record ComparisonMetrics(int FulfilledOrders, decimal FulfillmentPercent, decimal AllocatedQuantity,
     decimal UnfulfilledQuantity, int UntouchedBatches, int DepletedBatches, int PartialBatches, int SharedBatches,
@@ -84,14 +85,19 @@ public static class AllocationComparison
 
         var profiles = new List<ComparisonProfile>
         {
-            Replay("current", published, fifo: false),
-            Replay("fifo", published, fifo: true)
+            Replay("current", published),
+            Replay("fifo", published, AllocationBatchOrder.Fifo)
         };
+        if (request.IncludeFefo)
+        {
+            profiles.Add(Replay("fefo", published, AllocationBatchOrder.Fefo));
+            profiles.Add(Replay("nearestFefo", published, AllocationBatchOrder.NearestWarehouseFefo));
+        }
         if (request.Weights is { } weights)
             profiles.Add(Replay("trial", published with
             {
                 ShelfLife = weights.ShelfLife, Distance = weights.Distance, Coverage = weights.Coverage
-            }, fifo: false));
+            }));
 
         return new(request.Seed, imported, asOf, horizon, published.MaximumDistanceMeters, orders.Length, requested,
             stock.Where(batch => atRisk.Contains(batch.BatchId)).Sum(batch => batch.RemainingQuantity), rows,
@@ -99,11 +105,11 @@ public static class AllocationComparison
                 batch.WarehouseCode, batch.ReceivedAt!.Value, batch.ExpiresAt, batch.RemainingQuantity,
                 atRisk.Contains(batch.BatchId), transferredFrom.GetValueOrDefault(batch.BatchId))).ToArray(), profiles, scenario);
 
-        ComparisonProfile Replay(string key, AllocationWeights weights, bool fifo)
+        ComparisonProfile Replay(string key, AllocationWeights weights, AllocationBatchOrder batchOrder = AllocationBatchOrder.Weighted)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var plan = new AllocationPlanner(new AllocationEngine(weights)).Plan(orders, stock,
-                (warehouse, retailer) => routes[(warehouse, retailer)], fifo);
+                (warehouse, retailer) => routes[(warehouse, retailer)], batchOrder);
             var stockById = stock.ToDictionary(batch => batch.BatchId);
             var batchUses = new Dictionary<Guid, int>();
             var orderResults = new List<ComparisonOrder>();
@@ -144,7 +150,7 @@ public static class AllocationComparison
                 untouched, depleted, stock.Count - untouched - depleted, batchUses.Count(pair => pair.Value > 1),
                 multiWarehouse, warehouseLegs, routeMeters / 1000, quantity == 0 ? 0 : lifeHours / quantity,
                 atRiskAllocated, atRisk.Sum(id => plan.RemainingPool[id]), atRisk.Count - riskLeft, riskLeft, transferredAllocated);
-            return new(key, fifo ? null : weights, metrics, orderResults, stock.Select(batch =>
+            return new(key, batchOrder == AllocationBatchOrder.Weighted ? weights : null, metrics, orderResults, stock.Select(batch =>
                 new ComparisonBatch(batch.BatchCode, plan.RemainingPool[batch.BatchId],
                     batchUses.GetValueOrDefault(batch.BatchId))).ToArray());
         }

@@ -6,6 +6,14 @@ public sealed record AllocationWeights(
     decimal Coverage = 0.2m,
     decimal MaximumDistanceMeters = 20_000m);
 
+public enum AllocationBatchOrder
+{
+    Weighted,
+    Fifo,
+    Fefo,
+    NearestWarehouseFefo
+}
+
 /// <summary>
 /// One order line to serve. Shelf life and MLOR are compared in hours against the product's total
 /// shelf life, never in whole days: a run that starts at 12:00 and arrives the next morning differs
@@ -134,15 +142,9 @@ public sealed class AllocationEngine
     public bool IsOutsideServiceRadius(BatchCandidate candidate) =>
         candidate.EstimatedArrivalAt.HasValue && candidate.DistanceMeters > _weights.MaximumDistanceMeters;
 
-    public AllocationResult Allocate(AllocationRequest request, IReadOnlyCollection<BatchCandidate> candidates) =>
-        Allocate(request, candidates, null);
-
-    public AllocationResult AllocateFifo(AllocationRequest request, IReadOnlyCollection<BatchCandidate> candidates,
-        IReadOnlyDictionary<Guid, DateTimeOffset> receivedAt) =>
-        Allocate(request, candidates, receivedAt);
-
-    private AllocationResult Allocate(AllocationRequest request, IReadOnlyCollection<BatchCandidate> candidates,
-        IReadOnlyDictionary<Guid, DateTimeOffset>? receivedAt)
+    public AllocationResult Allocate(AllocationRequest request, IReadOnlyCollection<BatchCandidate> candidates,
+        AllocationBatchOrder batchOrder = AllocationBatchOrder.Weighted,
+        IReadOnlyDictionary<Guid, DateTimeOffset>? receivedAt = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(candidates);
@@ -214,10 +216,22 @@ public sealed class AllocationEngine
         var remainingDemand = request.RequiredQuantity;
         var iteration = 0;
 
-        if (receivedAt is not null)
+        var ordered = batchOrder switch
         {
-            foreach (var item in eligible.OrderBy(item => receivedAt[item.Candidate.BatchId])
-                         .ThenBy(item => item.Candidate.BatchCode, StringComparer.Ordinal))
+            AllocationBatchOrder.Weighted => null,
+            AllocationBatchOrder.Fifo when receivedAt is not null =>
+                eligible.OrderBy(item => receivedAt[item.Candidate.BatchId]),
+            AllocationBatchOrder.Fefo => eligible.OrderBy(item => item.Candidate.ExpiresAt),
+            AllocationBatchOrder.NearestWarehouseFefo => eligible
+                .OrderBy(item => item.Candidate.DistanceMeters)
+                .ThenBy(item => item.Candidate.WarehouseCode, StringComparer.Ordinal)
+                .ThenBy(item => item.Candidate.WarehouseId)
+                .ThenBy(item => item.Candidate.ExpiresAt),
+            _ => throw new ArgumentException("Unsupported batch order or missing FIFO receipt timestamps.", nameof(batchOrder))
+        };
+        if (ordered is not null)
+        {
+            foreach (var item in ordered.ThenBy(item => item.Candidate.BatchCode, StringComparer.Ordinal))
             {
                 var quantity = Math.Min(item.Candidate.AvailableQuantity, remainingDemand);
                 attempted.Add(ToDecision(item, quantity, ++iteration, 0m));
@@ -226,7 +240,7 @@ public sealed class AllocationEngine
             }
         }
 
-        while (receivedAt is null && remainingDemand > 0 && eligible.Count > 0)
+        while (ordered is null && remainingDemand > 0 && eligible.Count > 0)
         {
             iteration++;
             var ranked = eligible
