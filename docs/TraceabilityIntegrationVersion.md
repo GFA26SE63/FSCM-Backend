@@ -1,14 +1,12 @@
-# Traceability integration dependency
+# Traceability dependency - retired from Backend tests
 
-GitHub CI and Azure delivery use the same immutable FSCM-Traceability commit:
-`b6ff0783288f94b360671917939c8942f0f4f025`.
+Backend restore/build/test/publish no longer checks out or references the
+Traceability source project. There is no Traceability SHA to update in ordinary
+Backend CI. No dependency lock, update bot, or cross-repository CI workflow is used.
 
-This version contains the configuration-aware FscmGateway constructor and
-ReceiptReconciliation on PalletOverview and FactoryDispatchPalletItem required
-by the backend integration tests. Choosing the dependency by PR target branch
-previously selected an older incompatible main version.
+Runtime communication still uses the existing HTTP gateway and integration key.
+Keep Backend test paired with Traceability test, and production paired with
+production; do not share their databases or secrets. Pipelines remain independent.
 
-Update both pipeline references together and validate the backend against that
-exact version. The test checkout does not deploy Traceability; release compatible
-Traceability changes through its main pipeline before using the related new
-receipt reconciliation and recall flows in production.
+See [TraceabilityTestCoverage.md](TraceabilityTestCoverage.md) for removed coverage,
+preserved Backend tests, manual checks, and Git restoration instructions.
