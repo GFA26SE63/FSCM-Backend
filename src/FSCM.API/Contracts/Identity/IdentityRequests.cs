@@ -45,6 +45,8 @@ public sealed record UpdateUserProfileRequest(string Email, string FullName);
 
 public sealed record UpdateUserRoleRequest(string Role);
 
-/// <param name="Reason">Required when locking an account; stored in its audit history.</param>
+/// <param name="Reason">Required when disabling an account; stored in its audit history. Independent of password lockout.</param>
 public sealed record UpdateUserStatusRequest(bool IsActive, string? Reason = null);
+
+public sealed record UnlockUserLoginRequest(string? Reason, DateTimeOffset? ExpectedLockedUntil);
 

@@ -631,6 +631,8 @@ public sealed class IdentityServiceTests
                 users = users.Where(user => user.Role == query.Role);
             if (query.IsActive.HasValue)
                 users = users.Where(user => user.IsActive == query.IsActive.Value);
+            if (query.TemporarilyLocked is { } locked)
+                users = users.Where(user => Credentials.Any(c => c.UserAccountId == user.Id && c.LockoutEndAt > query.LockoutAsOf) == locked);
             var ordered = users.OrderBy(user => user.FullName).ThenBy(user => user.Email).ToArray();
             return Task.FromResult<(IReadOnlyCollection<UserAccount>, int)>(
                 (ordered.Skip((query.Page - 1) * query.PageSize).Take(query.PageSize).ToArray(), ordered.Length));

@@ -15,7 +15,7 @@ public sealed class UserCredentialConfiguration : IEntityTypeConfiguration<UserC
         builder.Property(entity => entity.UserAccountId).HasColumnType("uuid").IsRequired();
         builder.Property(entity => entity.PasswordHash).HasMaxLength(200).IsRequired().IsConcurrencyToken();
         builder.Property(entity => entity.FailedLoginCount).IsRequired().IsConcurrencyToken();
-        builder.Property(entity => entity.LockoutEndAt).HasColumnType("timestamp with time zone").IsRequired(false);
+        builder.Property(entity => entity.LockoutEndAt).HasColumnType("timestamp with time zone").IsRequired(false).IsConcurrencyToken();
         builder.Property(entity => entity.MustChangePassword).IsRequired();
         builder.Property(entity => entity.PasswordChangedAt).HasColumnType("timestamp with time zone").IsRequired(false);
         builder.Property(entity => entity.CreatedAt).HasColumnType("timestamp with time zone").IsRequired();

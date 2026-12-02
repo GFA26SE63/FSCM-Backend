@@ -20,6 +20,7 @@ public sealed class ConfiguredDatabasePasswordSecurityTests
     {
         await using var db = new AppDbContextFactory().CreateDbContext([]);
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+        var admin = await db.UserAccountRecords.AsNoTracking().FirstAsync(user => user.IsActive && user.Role == "Admin");
         using var identity = new IdentityAuthorizationTests.IdentityApiFactory();
         // The fixture already disables production background jobs. Only read the configured database.
         using var factory = identity.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
@@ -28,13 +29,18 @@ public sealed class ConfiguredDatabasePasswordSecurityTests
             services.AddScoped(_ => new AppDbContextFactory().CreateDbContext([]));
             services.RemoveAll<IWarehouseConfigurationStore>();
             services.AddScoped<IWarehouseConfigurationStore, FSCM.Persistence.WarehouseConfiguration.WarehouseConfigurationStore>();
+            services.RemoveAll<IIdentityStore>();
+            services.AddScoped<IIdentityStore, FSCM.Persistence.Identity.IdentityStore>();
         }));
         using var client = factory.CreateClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", identity.CreateToken(identity.Admin));
-        using var response = await client.PostAsJsonAsync("/graphql", new { query = "query { businessConfigurations { key value } }" });
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", identity.CreateToken(admin));
+        using var response = await client.PostAsJsonAsync("/graphql", new { query = "query { businessConfigurations { key value } entities { userReads(temporarilyLocked: true, page: 1, pageSize: 20) { totalCount items { id isActive lockedUntil } } } }" });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.False(document.RootElement.TryGetProperty("errors", out _));
+        var lockedPage = document.RootElement.GetProperty("data").GetProperty("entities").GetProperty("userReads");
+        Assert.True(lockedPage.GetProperty("totalCount").GetInt32() >= lockedPage.GetProperty("items").GetArrayLength());
+        Assert.All(lockedPage.GetProperty("items").EnumerateArray(), row => Assert.Equal(JsonValueKind.String, row.GetProperty("lockedUntil").ValueKind));
         var rows = document.RootElement.GetProperty("data").GetProperty("businessConfigurations").EnumerateArray().ToArray();
         var policy = Assert.Single(rows, row => row.GetProperty("key").GetString() == PasswordSecurityPolicy.Key);
         PasswordSecurityPolicy.Parse(policy.GetProperty("value"));

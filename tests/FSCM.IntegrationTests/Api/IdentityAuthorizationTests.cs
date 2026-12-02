@@ -242,7 +242,27 @@ public sealed class IdentityAuthorizationTests : IClassFixture<IdentityAuthoriza
         Assert.Equal(HttpStatusCode.NoContent, (await client.PatchAsJsonAsync(statusPath,
             new { isActive = false, reason = "Bàn giao tài khoản thủ kho" })).StatusCode);
         Assert.False(user.IsActive);
+        using var filtered = await client.PostAsJsonAsync("/graphql", new
+        {
+            query = "{ entities { userReads(temporarilyLocked: true, isActive: false, pageSize: 1) { totalCount items { id isActive lockedUntil } } } }"
+        });
+        using var filteredJson = JsonDocument.Parse(await filtered.Content.ReadAsStringAsync());
+        Assert.False(filteredJson.RootElement.TryGetProperty("errors", out _));
+        var filteredPage = filteredJson.RootElement.GetProperty("data").GetProperty("entities").GetProperty("userReads");
+        Assert.Equal(1, filteredPage.GetProperty("totalCount").GetInt32());
+        Assert.Equal(user.Id, Assert.Single(filteredPage.GetProperty("items").EnumerateArray()).GetProperty("id").GetGuid());
         Assert.Equal(HttpStatusCode.NoContent, (await client.PatchAsJsonAsync(statusPath, new { isActive = true })).StatusCode);
+        client.DefaultRequestHeaders.Authorization = Bearer(isolated.CreateToken(user));
+        Assert.Equal(HttpStatusCode.Locked, (await client.PostAsJsonAsync("/api/v1/auth/password/change/verify",
+            new { currentPassword = IdentityApiFactory.LocalPassword })).StatusCode);
+        var unlockPath = $"/api/v1/users/{user.Id}/login-lockout/unlock";
+        var unlock = new { reason = "Hỗ trợ đăng nhập", expectedLockedUntil = keeper.GetProperty("lockedUntil").GetString() };
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(unlockPath, unlock)).StatusCode);
+        client.DefaultRequestHeaders.Authorization = Bearer(isolated.CreateToken(isolated.Admin));
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(unlockPath,
+            new { reason = " ", unlock.expectedLockedUntil })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync(unlockPath, unlock)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync(unlockPath, unlock)).StatusCode);
         client.DefaultRequestHeaders.Authorization = Bearer(isolated.CreateToken(user));
         Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync("/api/v1/auth/password/change/verify",
             new { currentPassword = IdentityApiFactory.LocalPassword })).StatusCode);
@@ -693,6 +713,8 @@ public sealed class IdentityAuthorizationTests : IClassFixture<IdentityAuthoriza
             var users = Users.AsEnumerable();
             if (!string.IsNullOrWhiteSpace(query.Role)) users = users.Where(user => user.Role == query.Role);
             if (query.IsActive.HasValue) users = users.Where(user => user.IsActive == query.IsActive.Value);
+            if (query.TemporarilyLocked is { } locked)
+                users = users.Where(user => Credentials.Any(c => c.UserAccountId == user.Id && c.LockoutEndAt > query.LockoutAsOf) == locked);
             var items = users.OrderBy(user => user.FullName).ThenBy(user => user.Id).ToArray();
             return Task.FromResult<(IReadOnlyCollection<UserAccount>, int)>(
                 (items.Skip((query.Page - 1) * query.PageSize).Take(query.PageSize).ToArray(), items.Length));

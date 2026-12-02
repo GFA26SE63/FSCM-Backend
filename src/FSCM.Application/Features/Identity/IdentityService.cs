@@ -377,10 +377,11 @@ public sealed class IdentityService(
         var normalizedRole = string.IsNullOrWhiteSpace(query.Role) ? null : query.Role.Trim();
         if (normalizedRole is not null && !await store.RoleExistsAsync(normalizedRole, cancellationToken))
             throw IdentityOperationException.Validation("Role filter is invalid.");
-        var normalizedQuery = query with { Search = query.Search?.Trim(), Role = normalizedRole };
+        var now = timeProvider.GetUtcNow();
+        var normalizedQuery = query with { Search = query.Search?.Trim(), Role = normalizedRole, LockoutAsOf = now };
         var result = await store.ListUsersAsync(normalizedQuery, cancellationToken);
         var lockouts = await store.GetLoginLockoutsAsync(result.Items.Select(user => user.Id).ToArray(),
-            timeProvider.GetUtcNow(), cancellationToken);
+            now, cancellationToken);
         return new PagedUserResult(
             result.Items.Select(user => ToUserSummary(user) with
             {
@@ -525,16 +526,35 @@ public sealed class IdentityService(
         {
             await RevokeActiveRefreshTokensAsync(userId, now, cancellationToken);
         }
-        else if (!oldIsActive && await store.FindCredentialAsync(userId, cancellationToken) is { } credential)
-        {
-            credential.FailedLoginCount = 0;
-            credential.LockoutEndAt = null;
-            credential.UpdatedAt = now;
-        }
 
         AddAudit(user.Id, actorUserId, isActive ? "Activated" : "Deactivated",
             new { IsActive = oldIsActive }, new { user.IsActive }, normalizedReason);
         await store.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task UnlockLoginAsync(Guid userId, string? reason, DateTimeOffset? expectedLockedUntil,
+        Guid actorUserId, CancellationToken ct)
+    {
+        var normalizedReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+        if (normalizedReason is null || normalizedReason.Length > 2000)
+            throw IdentityOperationException.Validation("Lý do gỡ khóa đăng nhập phải có từ 1 đến 2000 ký tự.");
+        if (expectedLockedUntil is null)
+            throw IdentityOperationException.Validation("Cần cung cấp thời hạn khóa đã xem. Vui lòng tải lại tài khoản.");
+        _ = await store.FindUserByIdAsync(userId, ct)
+            ?? throw IdentityOperationException.NotFound("User account was not found.");
+        var credential = await store.FindCredentialAsync(userId, ct);
+        var now = timeProvider.GetUtcNow();
+        // Replays and already expired locks do not reset subsequent failed attempts.
+        if (credential?.LockoutEndAt is not { } lockedUntil || lockedUntil <= now) return;
+        if (lockedUntil != expectedLockedUntil)
+            throw IdentityOperationException.Conflict("Trạng thái khóa đăng nhập đã thay đổi. Vui lòng tải lại tài khoản.");
+        var before = new { credential.FailedLoginCount, credential.LockoutEndAt };
+        credential.FailedLoginCount = 0;
+        credential.LockoutEndAt = null;
+        credential.UpdatedAt = now;
+        AddAudit(userId, actorUserId, "LoginLockoutCleared", before,
+            new { credential.FailedLoginCount, credential.LockoutEndAt }, normalizedReason);
+        await store.SaveChangesAsync(ct);
     }
 
     public async Task AssignWarehouseAsync(
