@@ -53,3 +53,86 @@ jobs:
           git remote add azure "$AZURE_REPO_URL"
           git -c http.extraheader="Authorization: Basic $AZURE_AUTH" push azure "$SOURCE_SHA:refs/heads/$BRANCH_NAME"
           printf 'Mirrored `%s` to Azure branch `%s`. Deployment runs separately in Azure Pipelines.\n' "$SOURCE_SHA" "$BRANCH_NAME" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Supersede older Azure test builds
+        if: steps.policy.outputs.eligible == 'true' && github.ref == 'refs/heads/develop'
+        uses: actions/github-script@v8
+        env:
+          AZURE_TOKEN: ${{ secrets.AZURE_DEVOPS_PAT }}
+          AZURE_REPO_URL: https://dev.azure.com/workinghaidoan2901/FSCM/_git/FSCM-Backend
+          AZURE_PIPELINE_PATH: .azure/pipelines/application-delivery.yaml
+          AZURE_CANCEL_STAGES: Build,Test,Package
+        with:
+          script: |
+            const { execFileSync, spawnSync } = require('node:child_process');
+            const branch = 'refs/heads/develop';
+            const sha = context.sha;
+            const repoUrl = process.env.AZURE_REPO_URL;
+            const project = new URL(repoUrl).href.split('/_git/')[0] + '/';
+            const token = process.env.AZURE_TOKEN;
+            if (!token) throw new Error('Azure build token is missing.');
+            const authorization = 'Basic ' + Buffer.from(':' + token).toString('base64');
+            const headers = { Authorization: authorization, 'Content-Type': 'application/json' };
+            const current = () => execFileSync('git', [
+              '--config-env=http.extraheader=AZURE_GIT_AUTH',
+              'ls-remote', '--exit-code', 'azure', branch
+            ], {
+              encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'],
+              env: { ...process.env, AZURE_GIT_AUTH: 'Authorization: ' + authorization }
+            }).split(/\s+/)[0] === sha;
+
+            async function request(path, params = {}, body) {
+              const query = new URLSearchParams({ ...params, 'api-version': '7.1' });
+              const response = await fetch(project + '_apis/' + path + '?' + query, {
+                method: body ? 'PATCH' : 'GET', headers, redirect: 'error',
+                body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000)
+              });
+              if (body && [400, 404, 409].includes(response.status)) {
+                core.warning(`Azure could not cancel ${path} (HTTP ${response.status}).`);
+                return {};
+              }
+              if (!response.ok) throw new Error(`Azure Build API returned HTTP ${response.status} for ${path}.`);
+              if (body) return { cancelled: true };
+              return { data: await response.json(), next: response.headers.get('x-ms-continuationtoken') };
+            }
+
+            if (!current()) return;
+            const repoName = repoUrl.split('/').at(-1);
+            const { data: repo } = await request('git/repositories/' + encodeURIComponent(repoName));
+            const allowedStages = new Set(process.env.AZURE_CANCEL_STAGES.split(','));
+            const definitions = new Map();
+            let continuation;
+            do {
+              const { data: page, next } = await request('build/builds', {
+                repositoryId: repo.id, repositoryType: 'TfsGit', branchName: branch,
+                statusFilter: 'notStarted,inProgress', '$top': '100',
+                ...(continuation ? { continuationToken: continuation } : {})
+              });
+              for (const run of page.value) {
+                if (run.sourceBranch !== branch || run.repository?.id !== repo.id ||
+                    !['individualCI', 'batchedCI'].includes(run.reason) ||
+                    run.sourceVersion === sha || !/^[0-9a-f]{40}$/i.test(run.sourceVersion ?? '')) continue;
+                if (spawnSync('git', ['merge-base', '--is-ancestor', run.sourceVersion, sha]).status !== 0) continue;
+                const id = run.definition.id;
+                if (!definitions.has(id)) {
+                  const { data } = await request(`build/definitions/${id}`);
+                  definitions.set(id, data.process?.yamlFilename?.replace(/^\//, ''));
+                }
+                if (definitions.get(id) !== process.env.AZURE_PIPELINE_PATH) continue;
+                let stages = allowedStages;
+                if (run.status === 'inProgress') {
+                  const { data: timeline } = await request(`build/builds/${run.id}/timeline`);
+                  stages = new Set(timeline.records
+                    .filter(record => record.type === 'Stage' && record.state !== 'completed' &&
+                      allowedStages.has(record.identifier))
+                    .map(record => record.identifier));
+                }
+                // Address only preparation stages. A whole-run cancel could race with migration.
+                for (const stage of stages) {
+                  if (!current()) return;
+                  const result = await request(`build/builds/${run.id}/stages/${stage}`, {}, { state: 'cancel' });
+                  if (result.cancelled) core.info(`Requested cancellation of ${stage} for Azure run ${run.id}.`);
+                }
+              }
+              continuation = next;
+            } while (continuation);
