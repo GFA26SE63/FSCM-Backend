@@ -39,6 +39,11 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
+      - name: Validate migration script syntax
+        run: |
+          bash -n scripts/Migrate-AzureDatabase.sh
+          bash -n scripts/Migrate-AzureTestDatabase.sh
+
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
         with:
