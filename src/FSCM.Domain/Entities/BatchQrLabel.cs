@@ -7,6 +7,7 @@ public sealed class BatchQrLabel
     public Guid Id { get; set; }
     public Guid BatchId { get; set; }
     public Guid CurrentWarehouseId { get; set; }
+    public Guid? CurrentPalletId { get; set; }
 
     /// <summary>The goods receipt this label traces back to (F40). Null for labels whose batch has no linked receipt line.</summary>
     public Guid? GoodsReceiptId { get; set; }

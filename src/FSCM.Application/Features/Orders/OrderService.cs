@@ -131,7 +131,9 @@ public sealed class OrderService(
 
         var retailerContext = await (actorRole == SystemRoles.Admin
             ? store.FindAnyRetailerContextAsync(normalized.RetailerId, cancellationToken)
-            : store.FindRetailerContextAsync(salesUserId, normalized.RetailerId, cancellationToken))
+            : actorRole == SystemRoles.Retailer
+                ? store.FindLinkedRetailerContextAsync(salesUserId, normalized.RetailerId, cancellationToken)
+                : store.FindRetailerContextAsync(salesUserId, normalized.RetailerId, cancellationToken))
             ?? throw OrderOperationException.Forbidden(
                 "Sales can only create orders for an active retailer in the assigned territory.");
         if (retailerContext.Retailer.Status != "Active")
@@ -197,13 +199,89 @@ public sealed class OrderService(
             if (concurrent is null || concurrent.CreatedByUserId != salesUserId || concurrent.RequestHash != requestHash)
                 throw;
             await ResumeAllocationAsync(concurrent, salesUserId, cancellationToken);
-            return await GetAsync(concurrent.Id, salesUserId, SystemRoles.Sales, cancellationToken);
+            return await GetAsync(concurrent.Id, salesUserId, actorRole, cancellationToken);
         }
 
         store.ClearTracking();
         if (realTimeAllocationService is not null)
             await realTimeAllocationService.AllocateAsync(plan.Order.Id, salesUserId, cancellationToken);
-        return await GetAsync(plan.Order.Id, salesUserId, SystemRoles.Sales, cancellationToken);
+        return await GetAsync(plan.Order.Id, salesUserId, actorRole, cancellationToken);
+    }
+
+    public async Task<OrderDetailResult> ReviseShortageAsync(Guid id, int expectedVersion,
+        CreateAssistedOrderData data, Guid actor, string role, CancellationToken ct)
+    {
+        var normalized = Normalize(data);
+        var hash = ComputeRequestHash(normalized, actor);
+        await store.ExecuteInTransactionAsync(async token =>
+        {
+            await store.LockOrderAsync(id, token);
+            var view = await store.FindAsync(id, true, token)
+                ?? throw OrderOperationException.NotFound("Không tìm thấy đơn hàng.");
+            if (role is not (SystemRoles.Sales or SystemRoles.Retailer) ||
+                view.Order.CreatedByUserId != actor ||
+                !await store.CanViewAsync(view, actor, role, token))
+                throw OrderOperationException.Forbidden("Chỉ người đặt được điều chỉnh đơn thiếu hàng của mình.");
+            var previous = await store.FindShortageRevisionAsync(id, normalized.ClientOrderKey, token);
+            if (previous is not null)
+            {
+                using var saved = JsonDocument.Parse(previous.NewValues!);
+                if (saved.RootElement.GetProperty("requestHash").GetString() != hash ||
+                    saved.RootElement.GetProperty("expectedVersion").GetInt32() != expectedVersion)
+                    throw OrderOperationException.Conflict("Mã lần gửi đã được dùng với nội dung khác.");
+                return;
+            }
+            EnsureOrderVersion(view.Order, expectedVersion);
+            if (view.Order.Status != OrderStatuses.OutOfStock || view.Payment is not null || view.Shipments.Count != 0 ||
+                view.Lines.Any(x => x.Allocations.Count != 0) || normalized.RetailerId != view.Order.RetailerId)
+                throw OrderOperationException.Conflict("Chỉ được điều chỉnh đơn thiếu hàng chưa có giữ tồn, báo giá hoặc thanh toán.");
+            var context = role == SystemRoles.Retailer
+                ? await store.FindLinkedRetailerContextAsync(actor, normalized.RetailerId, token)
+                : await store.FindRetailerContextAsync(actor, normalized.RetailerId, token);
+            if (context is null || context.Retailer.Status != "Active")
+                throw OrderOperationException.Forbidden("Điểm bán không còn thuộc phạm vi được đặt hàng.");
+            ValidatePayment(view.Order.PaymentMethod, context.Retailer.CreditTermDays);
+            var now = timeProvider.GetUtcNow();
+            if (view.Order.RequestedDeliveryDate < GetVietnamDate(now))
+                throw OrderOperationException.Validation("Ngày giao dự kiến không được trong quá khứ.");
+            await EnsureServiceRadiusAsync(normalized.RetailerId, normalized.Lines, token);
+            var revision = normalized with { PaymentMethod = view.Order.PaymentMethod,
+                RequestedDeliveryDate = view.Order.RequestedDeliveryDate,
+                DeliveryAddress = view.Order.DeliveryAddress, Note = view.Order.Note };
+            var plan = await BuildCaptureAsync(revision, context, actor, view.Order.OrderCode, hash, now, token);
+            var before = JsonSerializer.Serialize(view.Lines.Select(x => new {
+                x.Line.ProductId, x.Line.SkuSnapshot, x.Line.OrderedQuantity, x.Line.NetAmount
+            }), TraceJsonOptions);
+            await store.ReplaceUnallocatedLinesAsync(id, token);
+            foreach (var line in plan.Lines) { line.SalesOrderId = id; store.AddLine(line); }
+            foreach (var promotion in plan.Promotions) store.AddPromotion(promotion);
+            view.Order.SubtotalAmount = plan.Order.SubtotalAmount;
+            view.Order.DiscountAmount = plan.Order.DiscountAmount;
+            view.Order.FinalAmount = plan.Order.FinalAmount;
+            view.Order.SalesGroupId = context.SalesGroupId;
+            view.Order.DeliveryAddress = plan.Order.DeliveryAddress;
+            view.Order.RequestedDeliveryDate = revision.RequestedDeliveryDate;
+            view.Order.PaymentMethod = plan.Order.PaymentMethod;
+            view.Order.CreditTermDays = plan.Order.CreditTermDays;
+            view.Order.Note = plan.Order.Note;
+            view.Order.FinalPricePendingAllocation = true;
+            view.Order.RejectionReason = null;
+            // Keep the original capture key/hash and loyalty eligibility snapshot intact.
+            ApplyTransition(view.Order, OrderStatuses.Allocating, actor, null, now);
+            store.AddHistory(NewHistory(id, OrderStatuses.OutOfStock, OrderStatuses.Allocating,
+                actor, "Người đặt điều chỉnh giỏ hàng sau khi thiếu hàng.", now));
+            store.AddAuditLog(new AuditLog { Id = Guid.NewGuid(), UserAccountId = actor,
+                EntityName = nameof(SalesOrder), EntityId = id, Action = "OrderShortageRevised",
+                Reason = "shortage:" + normalized.ClientOrderKey.ToString("N"), OldValues = before,
+                NewValues = JsonSerializer.Serialize(new { RequestHash = hash, normalized.Lines, expectedVersion }, TraceJsonOptions),
+                CreatedAt = now });
+            await store.SaveChangesAsync(token);
+        }, ct);
+        store.ClearTracking();
+        var updated = await store.FindAsync(id, false, ct)
+            ?? throw OrderOperationException.NotFound("Không tìm thấy đơn hàng.");
+        await ResumeAllocationAsync(updated.Order, actor, ct);
+        return await GetAsync(id, actor, role, ct);
     }
 
     private async Task ResumeAllocationAsync(SalesOrder order, Guid actor, CancellationToken ct)

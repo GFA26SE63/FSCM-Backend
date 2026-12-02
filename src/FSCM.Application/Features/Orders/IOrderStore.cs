@@ -139,5 +139,10 @@ public interface IOrderStore
         Func<CancellationToken, Task> operation,
         CancellationToken cancellationToken);
     void ClearTracking();
+    Task LockOrderAsync(Guid orderId, CancellationToken ct) => Task.CompletedTask;
+    Task<AuditLog?> FindShortageRevisionAsync(Guid orderId, Guid revisionKey, CancellationToken ct) =>
+        Task.FromResult<AuditLog?>(null);
+    Task ReplaceUnallocatedLinesAsync(Guid orderId, CancellationToken ct) =>
+        throw new NotSupportedException("Shortage revision is not supported by this store.");
 }
 

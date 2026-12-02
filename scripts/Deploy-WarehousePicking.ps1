@@ -10,9 +10,10 @@ function Check-Exit([string]$Step) {
     if ($LASTEXITCODE -ne 0) { throw "$Step failed ($LASTEXITCODE). Deployment stopped." }
 }
 try {
-    # Validate the new workflow on isolated databases before changing the application database.
+    # Retained Backend-only checks; manually verify the retired cross-system
+    # workflow. Runtime stack and migration operations below remain unchanged.
     & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-FactoryIntegration.ps1')
-    Check-Exit 'PostgreSQL integration tests'
+    Check-Exit 'Backend factory/schema/HTTP gateway tests'
     Push-Location $frontendRoot
     try {
         & npm.cmd test

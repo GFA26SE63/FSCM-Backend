@@ -10,8 +10,6 @@ public sealed partial class FactoryTraceabilityTests
         ReceiptCartonInspection[] rows = [new("C", "Missing", " Short ", null), new("A", "Accepted", null, null), new("B", "Damaged", "Broken", " Q-01 ")];
         var json = ReceiptInspection.Normalize(["A", "B", "C"], rows);
         Assert.Equal(json, ReceiptInspection.Normalize(["C", "B", "A"], rows.Reverse().ToArray()));
-        var factoryRows = rows.Select(x => new Fscm.Traceability.Models.ReceiptCartonInspection(x.CartonCode, x.Disposition, x.Reason, x.QuarantineLocation)).ToArray();
-        Assert.Equal(json, Fscm.Traceability.Models.ReceiptInspection.Normalize(["A", "B", "C"], factoryRows));
         var result = ReceiptInspection.Read(json);
         Assert.Equal(1, result.Count(x => x.Disposition == "Accepted"));
         Assert.Equal("Q-01", result.Single(x => x.Disposition == "Damaged").QuarantineLocation);

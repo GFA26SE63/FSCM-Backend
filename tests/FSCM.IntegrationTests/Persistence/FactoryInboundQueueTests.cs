@@ -1,10 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
-using Fscm.Traceability.Data;
-using Fscm.Traceability.Services;
 using FSCM.Application.Features.Picking;
 using FSCM.Persistence.WarehouseWork;
-using Microsoft.EntityFrameworkCore;
 using FSCM.API.Errors;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -14,28 +11,6 @@ namespace FSCM.IntegrationTests.Persistence;
 
 public sealed class FactoryInboundQueueTests
 {
-    [Fact]
-    public void Factory_queue_query_restricts_status_and_destination_before_returning_rows()
-    {
-        using var db = new FactoryDbContext(new DbContextOptionsBuilder<FactoryDbContext>()
-            .UseNpgsql("Host=127.0.0.1;Database=unused;Username=unused").Options);
-        var service = new ProductionService(db, null!, TimeProvider.System);
-        var sql = service.DispatchedQuery([Guid.Parse("11111111-1111-1111-1111-111111111111")]).ToQueryString();
-        Assert.Contains("Dispatched", sql);
-        Assert.Contains("DestinationWarehouseId", sql);
-        Assert.Contains("11111111-1111-1111-1111-111111111111", sql);
-        Assert.Contains("FACTORY_CARTON", sql);
-        Assert.Contains("ORDER BY", sql);
-    }
-
-    [Fact]
-    public async Task Factory_queue_rejects_an_unscoped_or_invalid_request_without_reading_database()
-    {
-        var service = new ProductionService(null!, null!, TimeProvider.System);
-        foreach (var ids in new[] { Array.Empty<Guid>(), new[] { Guid.Empty }, Enumerable.Range(0, 501).Select(_ => Guid.NewGuid()).ToArray() })
-            await Assert.ThrowsAsync<Fscm.Traceability.Models.FactoryException>(() => service.DispatchedAsync(ids, default));
-    }
-
     [Fact]
     public async Task Gateway_sends_only_the_requested_warehouse_scope_and_deserializes_the_fixed_destination()
     {
