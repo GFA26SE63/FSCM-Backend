@@ -134,7 +134,15 @@ public sealed class AllocationEngine
     public bool IsOutsideServiceRadius(BatchCandidate candidate) =>
         candidate.EstimatedArrivalAt.HasValue && candidate.DistanceMeters > _weights.MaximumDistanceMeters;
 
-    public AllocationResult Allocate(AllocationRequest request, IReadOnlyCollection<BatchCandidate> candidates)
+    public AllocationResult Allocate(AllocationRequest request, IReadOnlyCollection<BatchCandidate> candidates) =>
+        Allocate(request, candidates, null);
+
+    public AllocationResult AllocateFifo(AllocationRequest request, IReadOnlyCollection<BatchCandidate> candidates,
+        IReadOnlyDictionary<Guid, DateTimeOffset> receivedAt) =>
+        Allocate(request, candidates, receivedAt);
+
+    private AllocationResult Allocate(AllocationRequest request, IReadOnlyCollection<BatchCandidate> candidates,
+        IReadOnlyDictionary<Guid, DateTimeOffset>? receivedAt)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(candidates);
@@ -206,7 +214,19 @@ public sealed class AllocationEngine
         var remainingDemand = request.RequiredQuantity;
         var iteration = 0;
 
-        while (remainingDemand > 0 && eligible.Count > 0)
+        if (receivedAt is not null)
+        {
+            foreach (var item in eligible.OrderBy(item => receivedAt[item.Candidate.BatchId])
+                         .ThenBy(item => item.Candidate.BatchCode, StringComparer.Ordinal))
+            {
+                var quantity = Math.Min(item.Candidate.AvailableQuantity, remainingDemand);
+                attempted.Add(ToDecision(item, quantity, ++iteration, 0m));
+                remainingDemand -= quantity;
+                if (remainingDemand == 0) break;
+            }
+        }
+
+        while (receivedAt is null && remainingDemand > 0 && eligible.Count > 0)
         {
             iteration++;
             var ranked = eligible
@@ -238,17 +258,7 @@ public sealed class AllocationEngine
                     isSelected ? selectedQuantity : 0m));
             }
 
-            attempted.Add(new AllocationDecision(
-                selected.Candidate.Candidate.BatchId,
-                selected.Candidate.Candidate.BatchCode,
-                selected.Candidate.Candidate.WarehouseId,
-                selected.Candidate.Candidate.WarehouseCode,
-                selectedQuantity,
-                iteration,
-                selected.Candidate.Candidate.DistanceMeters,
-                selected.Candidate.EstimatedArrivalAt,
-                selected.Candidate.RemainingShelfLifeHours,
-                Round(selected.WeightedScore)));
+            attempted.Add(ToDecision(selected.Candidate, selectedQuantity, iteration, Round(selected.WeightedScore)));
 
             remainingDemand -= selectedQuantity;
             eligible.Remove(selected.Candidate);
@@ -266,6 +276,10 @@ public sealed class AllocationEngine
             filterTrace,
             scoreTrace);
     }
+
+    private static AllocationDecision ToDecision(EligibleCandidate item, decimal quantity, int sequence, decimal score) =>
+        new(item.Candidate.BatchId, item.Candidate.BatchCode, item.Candidate.WarehouseId, item.Candidate.WarehouseCode,
+            quantity, sequence, item.Candidate.DistanceMeters, item.EstimatedArrivalAt, item.RemainingShelfLifeHours, score);
 
     /// <summary>
     /// fE rewards the shortest life that still clears MLOR at arrival, which is what makes this
