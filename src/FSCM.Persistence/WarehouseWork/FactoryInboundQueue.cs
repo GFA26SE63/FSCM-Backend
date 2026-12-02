@@ -39,6 +39,8 @@ public sealed partial class WarehouseWorkService
         {
             if (string.IsNullOrWhiteSpace(request.PalletCode)) throw PickingOperationException.Validation("Chọn pallet cần nhận.");
             var manifest = await factory.ManifestAsync(request.PalletCode.Trim(), ct);
+            if (manifest.Replacement is not null)
+                throw PickingOperationException.Conflict("Pallet xuất bù phải được nhận bổ sung trên phiếu nhập gốc.");
             var pallet = manifest.Pallet;
             if (pallet.DestinationWarehouseId is not Guid warehouseId)
                 throw PickingOperationException.Conflict("Pallet chưa được nhà máy chỉ định kho nhận.");
