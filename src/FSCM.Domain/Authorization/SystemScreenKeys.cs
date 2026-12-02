@@ -46,6 +46,7 @@ public static class SystemScreenKeys
     public const string Users = "users";
     public const string Roles = "roles";
     public const string Config = "config";
+    public const string AllocationComparison = "allocation-comparison";
 
     public static readonly IReadOnlyList<string> WebScreens = new[]
     {
@@ -54,7 +55,7 @@ public static class SystemScreenKeys
         WarehouseInbound, WarehouseFactoryRequests, WarehouseOutbound, WarehouseTransfers, Batches, WarehouseTrace, Readiness, BatchPromo, Disposal, Stocktakes, Fleet,
         Retailers, Promos, Loyalty, Redeem, Gifts,
         Regions, Cats, CatMlor, Skus, Whs,
-        Users, Roles, Config
+        Users, Roles, Config, AllocationComparison
     };
 
     // Mobile App - Sales
