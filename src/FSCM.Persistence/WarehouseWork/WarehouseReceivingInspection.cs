@@ -7,7 +7,8 @@ namespace FSCM.Persistence.WarehouseWork;
 
 public sealed record InspectedPalletRequest(string PalletCode, int ExpectedVersion, ReceiptCartonInspection[] Cartons, Guid? ScanId = null, FactorySupplementRequest? Supplement = null);
 public sealed record PalletReceiptReport(string PalletCode, ReceiptCartonInspection[] Cartons,
-    string[]? MissingCartonCodes = null, FactorySupplementHistory[]? Supplements = null);
+    string[]? MissingCartonCodes = null, FactorySupplementHistory[]? Supplements = null,
+    string? ReceiptCode = null, string? ReceiptStatus = null, FactoryReplacementDispatch[]? ReplacementDispatches = null);
 
 public sealed partial class WarehouseWorkService
 {
@@ -18,6 +19,8 @@ public sealed partial class WarehouseWorkService
         if (d.Kind != "Receipt" || d.Reason != "Factory" || d.GoodsReceiptId != null || d.Status != "Open")
             throw PickingOperationException.Conflict("Chỉ kiểm đếm trên phiếu nhập nhà máy đang mở.");
         var manifest = await factory.ManifestAsync(code.Trim(), ct);
+        if (manifest.Replacement is not null)
+            throw PickingOperationException.Conflict("Pallet xuất bù phải được nhận bổ sung trên phiếu nhập gốc.");
         await RequireBoundPalletAsync(d, manifest.Pallet.Id, ct);
         if (manifest.Pallet.DestinationWarehouseId != d.WarehouseId || manifest.Pallet.Status != "Dispatched")
             throw PickingOperationException.Conflict("Pallet chưa xuất hoặc không thuộc kho nhận.");
@@ -44,12 +47,16 @@ public sealed partial class WarehouseWorkService
         return result;
     }, ct);
 
-    public async Task<PalletReceiptReport[]> ReceiptReportsAsync(Guid id, Guid actor, string role, CancellationToken ct)
+    public async Task<PalletReceiptReport[]> ReceiptReportsAsync(Guid id, Guid actor, string role, CancellationToken ct,
+        bool includeReplacementDispatches = false)
     {
         var d = await Find(id, ct);
         await Access(d.WarehouseId, actor, role, ct);
         var pallets = await db.Set<FactoryPallet>().AsNoTracking().Where(x => x.ReceiptDocumentId == id && x.ReceiptInspectionJson != null).ToArrayAsync(ct);
         var supplements = await FactorySupplementHistoryAsync(id, ct);
+        var dispatches = includeReplacementDispatches && pallets.Any(pallet =>
+            ReceiptInspection.Read(pallet.ReceiptInspectionJson!).Any(row => row.Disposition == "Missing"))
+            ? await factory.ReplacementDispatchesAsync(id, ct) : [];
         var syncStates = await db.Set<FactoryReceiptSupplementSync>().AsNoTracking()
             .Where(row => row.OriginalReceiptDocumentId == id)
             .Select(row => new { row.ReceiptDocumentId, row.SyncedAt, row.Attempts })
@@ -64,7 +71,8 @@ public sealed partial class WarehouseWorkService
             }).ToArray();
             var missing = cartons.Where(row => row.Disposition == "Missing").Select(row => row.CartonCode)
                 .Except(received.SelectMany(row => row.CoveredCodes)).ToArray();
-            return new PalletReceiptReport(pallet.Code, cartons, missing, received);
+            return new PalletReceiptReport(pallet.Code, cartons, missing, received, d.Code, d.Status,
+                dispatches.Where(row => row.OriginalPalletId == pallet.Id).ToArray());
         }).ToArray();
     }
 }
