@@ -44,7 +44,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: GFA26SE63/FSCM-Traceability
-          ref: ${{ (github.base_ref == 'main' || github.ref == 'refs/heads/main') && 'main' || 'develop' }}
+          # Same immutable integration dependency as Azure delivery.
+          ref: b6ff0783288f94b360671917939c8942f0f4f025
           path: .ci/traceability
           persist-credentials: false
 
