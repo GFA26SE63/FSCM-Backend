@@ -44,3 +44,19 @@ must have no path filters or continue-on-error that could hide a mandatory failu
 
 Repository administrators can edit rulesets; restrict the admin role to maintainers.
 Rulesets do not prevent an administrator from changing the rules themselves.
+
+## Azure mirroring after a successful merge
+
+The application CI calls the reusable mirror workflow only after its validation
+job succeeds on a push to `develop`, `staging`, or `main`. The mirror verifies
+that this exact commit came from a merged PR following the routes above, then
+pushes that validated SHA to the same Azure branch. Work branches, PR validation
+runs, direct pushes, and manual CI runs do not mirror. A superseded CI run is
+skipped rather than copying a newer, unvalidated branch tip. Existing Azure
+branches and Git history are not deleted or rewritten by this policy.
+
+Mirroring completes when the Git push succeeds; it does not wait for Azure
+builds, migrations, approvals, or deployment. Check Azure Pipelines separately
+to verify test/production deployment, especially after a production hotfix.
+The Mobile signing job is independent of the validation-to-mirror dependency.
+Keep the existing required PR checks; the mirror is a post-merge operation.
