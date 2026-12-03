@@ -43,6 +43,11 @@ public sealed partial class SystemQuery
         [Service] IHttpContextAccessor http, CancellationToken ct) =>
         new DisposalService(db, clock).CandidatesAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
 
+    [Authorize(Policy = "operation:Disposals.Candidates")]
+    public Task<LockedDisposalTarget[]> LockedDisposalTargets([Service] AppDbContext db, [Service] TimeProvider clock,
+        [Service] IHttpContextAccessor http, CancellationToken ct) =>
+        new DisposalService(db, clock).LockedTargetsAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
+
     [Authorize(Policy = "operation:Disposals.Get")]
     public async Task<DisposalResult> DisposalRead(string code, [Service] AppDbContext db, [Service] TimeProvider clock,
         [Service] IHttpContextAccessor http, CancellationToken ct) =>

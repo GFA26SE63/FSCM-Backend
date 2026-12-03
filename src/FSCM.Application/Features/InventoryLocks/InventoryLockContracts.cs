@@ -1,7 +1,8 @@
 namespace FSCM.Application.Features.InventoryLocks;
 
 public sealed record CreateInventoryLockData(
-    Guid BatchId, decimal Quantity, string Reason, string? Note, string? CartonCode = null, string? PalletCode = null);
+    Guid BatchId, decimal Quantity, string Reason, string? Note, string? CartonCode = null, string? PalletCode = null,
+    bool WholeBatch = false);
 
 public sealed record ReleaseInventoryLockData(int ExpectedVersion, string? Note);
 

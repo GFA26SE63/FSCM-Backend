@@ -24,7 +24,9 @@ public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider
         if (carton is not null && pallet is not null)
             throw InventoryLockOperationException.Validation("Chỉ chọn một mã thùng hoặc một mã pallet.");
         var targetCode = carton ?? pallet;
-        if (targetCode is null && (data.Quantity <= 0 || decimal.Truncate(data.Quantity) != data.Quantity))
+        if (data.WholeBatch && targetCode is not null)
+            throw InventoryLockOperationException.Validation("Chọn khóa cả lô hoặc khóa theo mã thùng / pallet.");
+        if (!data.WholeBatch && targetCode is null && (data.Quantity <= 0 || decimal.Truncate(data.Quantity) != data.Quantity))
             throw InventoryLockOperationException.Validation("Locked quantity must be a positive whole number of cartons.");
         var reason = NormalizeReason(data.Reason);
         var note = CleanNote(data.Note);
@@ -37,7 +39,10 @@ public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider
         var now = timeProvider.GetUtcNow();
         if (targetCode is null)
         {
-            primary = AddLock(context, data.Quantity, reason, note, actorUserId, now);
+            var quantity = data.WholeBatch ? context.PhysicalQuantity - context.ActiveLockedQuantity : data.Quantity;
+            if (quantity <= 0)
+                throw InventoryLockOperationException.Conflict("Lô đã khóa toàn bộ hoặc không còn hàng trong kho.");
+            primary = AddLock(context, quantity, reason, note, actorUserId, now);
         }
         else
         {

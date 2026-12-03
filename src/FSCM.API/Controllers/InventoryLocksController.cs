@@ -26,7 +26,7 @@ public sealed class InventoryLocksController(InventoryLockService service) : Con
     public async Task<IActionResult> Create(CreateInventoryLockRequest request, CancellationToken cancellationToken)
     {
         var result = await service.CreateAsync(GetActorUserId(), GetActorRole(),
-            new CreateInventoryLockData(request.BatchId, request.Quantity, request.Reason, request.Note, request.CartonCode, request.PalletCode),
+            new CreateInventoryLockData(request.BatchId, request.Quantity, request.Reason, request.Note, request.CartonCode, request.PalletCode, request.WholeBatch),
             cancellationToken);
         return CreatedAtAction(nameof(Get), new { lockId = result.Id }, result);
     }
