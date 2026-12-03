@@ -3424,6 +3424,14 @@ namespace FSCM.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<decimal?>("DiscountPercent")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)");
+
+                    b.Property<decimal?>("MinimumQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
                     b.Property<Guid>("ProductId")
                         .HasColumnType("uuid");
 
@@ -3437,7 +3445,10 @@ namespace FSCM.Persistence.Migrations
                     b.HasIndex("PromotionId", "ProductId")
                         .IsUnique();
 
-                    b.ToTable("PROMOTION_PRODUCT", (string)null);
+                    b.ToTable("PROMOTION_PRODUCT", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_PROMOTION_PRODUCT_Rule", "(\"MinimumQuantity\" IS NULL AND \"DiscountPercent\" IS NULL) OR (\"MinimumQuantity\" IS NOT NULL AND \"DiscountPercent\" IS NOT NULL AND \"MinimumQuantity\" >= 1 AND \"MinimumQuantity\" = trunc(\"MinimumQuantity\") AND \"DiscountPercent\" BETWEEN 1 AND 100)");
+                        });
                 });
 
             modelBuilder.Entity("FSCM.Domain.Entities.PromotionRetailer", b =>

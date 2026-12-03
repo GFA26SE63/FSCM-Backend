@@ -67,14 +67,20 @@ public sealed class MobileSnapshotStore(AppDbContext dbContext) : IMobileSnapsho
         var promotions = promotionEntities.Where(x =>
             !promotionRetailers.Any(link => link.PromotionId == x.Id) ||
             promotionRetailers.Any(link => link.PromotionId == x.Id && retailerIds.Contains(link.RetailerId)))
-            .Select(x => new MobileSnapshotPromotion(
-            x.Id, x.Code, x.Name, x.PromotionType, x.MinimumQuantity, x.DiscountPercent,
-            x.StartAt, x.EndAt, x.IsActive,
-            promotionProducts.Where(y => y.PromotionId == x.Id).Select(y => y.ProductId).ToArray(),
-            promotionCategories.Where(y => y.PromotionId == x.Id).Select(y => y.ProductCategoryId).ToArray(),
-            promotionRetailers.Where(y => y.PromotionId == x.Id && retailerIds.Contains(y.RetailerId))
-                .Select(y => y.RetailerId).ToArray(),
-            x.UpdatedAt)).ToArray();
+            .Select(promotion =>
+            {
+                var links = promotionProducts.Where(link => link.PromotionId == promotion.Id).ToArray();
+                var rules = links.Where(link => link.MinimumQuantity.HasValue && link.DiscountPercent.HasValue)
+                    .Select(link => new CampaignProductRuleData(link.ProductId, link.MinimumQuantity!.Value, link.DiscountPercent!.Value))
+                    .ToArray();
+                return new MobileSnapshotPromotion(promotion.Id, promotion.Code, promotion.Name, promotion.PromotionType,
+                    promotion.MinimumQuantity, promotion.DiscountPercent, promotion.StartAt, promotion.EndAt, promotion.IsActive,
+                    links.Select(link => link.ProductId).ToArray(),
+                    promotionCategories.Where(link => link.PromotionId == promotion.Id).Select(link => link.ProductCategoryId).ToArray(),
+                    promotionRetailers.Where(link => link.PromotionId == promotion.Id && retailerIds.Contains(link.RetailerId))
+                        .Select(link => link.RetailerId).ToArray(),
+                    promotion.UpdatedAt, rules.Length > 0 ? "PerSku" : null, rules);
+            }).ToArray();
         var mlors = await mlorQuery.OrderBy(x => x.RetailerId).ThenBy(x => x.Version)
             .Select(x => new MobileSnapshotMlor(x.Id, x.RetailerId, x.ProductCategoryId, x.ProductId,
                 x.MinimumLifeRatio, x.MinimumLifeHours, x.Version, x.EffectiveFrom, x.EffectiveTo,

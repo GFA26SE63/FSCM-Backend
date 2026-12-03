@@ -252,6 +252,10 @@ public sealed class PromotionStore(AppDbContext dbContext) : IPromotionStore
         return promotions.Select(promotion => new PromotionView(promotion,
             products.Where(item => item.PromotionId == promotion.Id).Select(item => item.ProductId).ToArray(),
             categories.Where(item => item.PromotionId == promotion.Id).Select(item => item.ProductCategoryId).ToArray(),
-            retailers.Where(item => item.PromotionId == promotion.Id).Select(item => item.RetailerId).ToArray())).ToArray();
+            retailers.Where(item => item.PromotionId == promotion.Id).Select(item => item.RetailerId).ToArray(),
+            products.Where(item => item.PromotionId == promotion.Id && item.MinimumQuantity.HasValue && item.DiscountPercent.HasValue)
+                .OrderBy(item => item.ProductId)
+                .Select(item => new CampaignProductRuleData(item.ProductId, item.MinimumQuantity!.Value, item.DiscountPercent!.Value))
+                .ToArray())).ToArray();
     }
 }

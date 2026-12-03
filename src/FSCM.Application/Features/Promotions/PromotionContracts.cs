@@ -28,7 +28,8 @@ public sealed record PromotionResult(
     decimal DiscountPercent, DateTimeOffset StartAt, DateTimeOffset EndAt, bool IsActive,
     Guid CreatedByUserId, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     IReadOnlyCollection<Guid> ProductIds, IReadOnlyCollection<Guid> CategoryIds,
-    IReadOnlyCollection<Guid> RetailerIds);
+    IReadOnlyCollection<Guid> RetailerIds, string? CampaignMode = null,
+    IReadOnlyCollection<CampaignProductRuleData>? ProductRules = null);
 
 public sealed record BatchDiscountResult(
     Guid Id, Guid BatchId, string BatchCode, Guid WarehouseId, string WarehouseCode,

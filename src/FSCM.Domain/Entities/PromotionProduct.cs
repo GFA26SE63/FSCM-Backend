@@ -7,4 +7,6 @@ public sealed class PromotionProduct
     public Guid Id { get; set; }
     public Guid PromotionId { get; set; }
     public Guid ProductId { get; set; }
+    public decimal? MinimumQuantity { get; set; }
+    public decimal? DiscountPercent { get; set; }
 }
