@@ -114,6 +114,8 @@ The development profile exposes Swagger at `/swagger`, GraphQL at `/graphql`, an
 
 Portal and Mobile use the authenticated `entities` GraphQL field as the only GraphQL query surface. Every exposed entity collection supports cursor pagination (`first`/`after` or `last`/`before`), `totalCount`, projection, filtering, and sorting; clients choose the page size and selected fields. Resolvers call the Application `IEntityQueryService`, whose Persistence implementation produces no-tracking `IQueryable` expressions. The API therefore never accesses `AppDbContext` directly. Role and warehouse/Sales-group/Retailer/order scope is applied by the service before client filters. Authentication credentials, token hashes, idempotency/outbox internals, retired StockHold/internal-transfer entities, and hash/operation-key fields are not exposed. Legacy feature-specific GraphQL roots, type extensions, and DataLoaders have been removed; the corresponding REST APIs are unchanged.
 
+The promotion detail page reads order usage from `promotionsReport` with `exactProgramCode`. The optional `itemSearch` (order code, retailer code/name, SKU or product name), `itemOrderStatus`, `itemSort` and `itemSortDescending` inputs apply to the paged usage rows while retaining the program and reporting-period totals. Supported sort keys are `at`, `orderCode`, `retailerName`, `itemName`, `quantity`, and `discountAmount`. The default is most recent acceptance first.
+
 ```graphql
 query ProductsForMobile($after: String) {
   entities {
