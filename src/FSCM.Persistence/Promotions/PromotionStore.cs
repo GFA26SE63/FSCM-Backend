@@ -229,6 +229,11 @@ public sealed class PromotionStore(AppDbContext dbContext) : IPromotionStore
         {
             await dbContext.SaveChangesAsync(cancellationToken);
         }
+        catch (DbUpdateConcurrencyException)
+        {
+            dbContext.ChangeTracker.Clear();
+            throw PromotionOperationException.Conflict("The promotion changed. Reload it before retrying.");
+        }
         catch (DbUpdateException exception) when (
             exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
@@ -252,6 +257,10 @@ public sealed class PromotionStore(AppDbContext dbContext) : IPromotionStore
         return promotions.Select(promotion => new PromotionView(promotion,
             products.Where(item => item.PromotionId == promotion.Id).Select(item => item.ProductId).ToArray(),
             categories.Where(item => item.PromotionId == promotion.Id).Select(item => item.ProductCategoryId).ToArray(),
-            retailers.Where(item => item.PromotionId == promotion.Id).Select(item => item.RetailerId).ToArray())).ToArray();
+            retailers.Where(item => item.PromotionId == promotion.Id).Select(item => item.RetailerId).ToArray(),
+            products.Where(item => item.PromotionId == promotion.Id && item.MinimumQuantity.HasValue && item.DiscountPercent.HasValue)
+                .OrderBy(item => item.ProductId)
+                .Select(item => new CampaignProductRuleData(item.ProductId, item.MinimumQuantity!.Value, item.DiscountPercent!.Value))
+                .ToArray())).ToArray();
     }
 }

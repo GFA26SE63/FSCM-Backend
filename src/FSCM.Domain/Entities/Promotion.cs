@@ -13,6 +13,8 @@ public sealed class Promotion
     public DateTimeOffset StartAt { get; set; }
     public DateTimeOffset EndAt { get; set; }
     public bool IsActive { get; set; }
+    public bool IsDraft { get; set; }
+    public string? CampaignMode { get; set; }
     public Guid CreatedByUserId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }

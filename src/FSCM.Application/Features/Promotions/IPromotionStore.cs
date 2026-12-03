@@ -4,7 +4,12 @@ namespace FSCM.Application.Features.Promotions;
 
 public sealed record PromotionView(
     Promotion Promotion, IReadOnlyCollection<Guid> ProductIds,
-    IReadOnlyCollection<Guid> CategoryIds, IReadOnlyCollection<Guid> RetailerIds);
+    IReadOnlyCollection<Guid> CategoryIds, IReadOnlyCollection<Guid> RetailerIds,
+    IReadOnlyCollection<CampaignProductRuleData>? ProductRules = null)
+{
+    public CampaignProductRuleData? RuleFor(Guid productId) =>
+        ProductRules?.FirstOrDefault(rule => rule.ProductId == productId);
+}
 
 public sealed record BatchDiscountView(
     BatchPromotion Assignment, Promotion Promotion, Batch Batch,

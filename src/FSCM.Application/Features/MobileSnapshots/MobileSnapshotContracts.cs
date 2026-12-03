@@ -1,3 +1,5 @@
+using FSCM.Application.Features.Promotions;
+
 namespace FSCM.Application.Features.MobileSnapshots;
 
 public sealed record MobileSnapshotRetailer(
@@ -20,7 +22,8 @@ public sealed record MobileSnapshotPromotion(
     Guid Id, string Code, string Name, string Type, decimal MinimumQuantity,
     decimal DiscountPercent, DateTimeOffset StartAt, DateTimeOffset EndAt, bool IsActive,
     IReadOnlyCollection<Guid> ProductIds, IReadOnlyCollection<Guid> CategoryIds,
-    IReadOnlyCollection<Guid> RetailerIds, DateTimeOffset UpdatedAt);
+    IReadOnlyCollection<Guid> RetailerIds, DateTimeOffset UpdatedAt,
+    string? CampaignMode = null, IReadOnlyCollection<CampaignProductRuleData>? ProductRules = null);
 
 public sealed record MobileSnapshotMlor(
     Guid Id, Guid RetailerId, Guid? CategoryId, Guid? ProductId, decimal MinimumLifeRatio,

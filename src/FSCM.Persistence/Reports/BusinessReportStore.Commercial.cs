@@ -1,3 +1,4 @@
+using System.Globalization;
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Reports;
@@ -169,8 +170,35 @@ public sealed partial class BusinessReportStore
             "Hỗ trợ lọc riêng đơn Hoàn tất (Completed) hoặc toàn bộ báo giá đã duyệt để đối soát với doanh thu ghi nhận.",
         ];
 
-        return new PromotionsReportResult(q.FromDate, q.ToDate, scope, summary, byProgram, Paginate(mapped, q.Page, q.PageSize), notes);
+        var items = mapped
+            .Where(x => string.IsNullOrWhiteSpace(q.ItemOrderStatus) || x.OrderStatus == q.ItemOrderStatus)
+            .Where(x => string.IsNullOrWhiteSpace(q.ItemSearch) || MatchesPromotionUsage(x, q.ItemSearch.Trim()));
+        var sortedItems = q.ItemSort switch
+        {
+            "orderCode" => SortPromotionUsage(items, x => x.OrderCode, q.ItemSortDescending),
+            "retailerName" => SortPromotionUsage(items, x => x.RetailerName, q.ItemSortDescending),
+            "itemName" => SortPromotionUsage(items, x => x.ProductName, q.ItemSortDescending),
+            "quantity" => SortPromotionUsage(items, x => x.Quantity, q.ItemSortDescending),
+            "discountAmount" => SortPromotionUsage(items, x => x.TotalDiscountAmount, q.ItemSortDescending),
+            _ => SortPromotionUsage(items, x => x.AcceptedAt, q.ItemSortDescending),
+        };
+
+        return new PromotionsReportResult(q.FromDate, q.ToDate, scope, summary, byProgram, Paginate(sortedItems.ToArray(), q.Page, q.PageSize), notes);
     }
+
+    private static bool MatchesPromotionUsage(PromotionUsageItem item, string search)
+    {
+        var compare = CultureInfo.GetCultureInfo("vi-VN").CompareInfo;
+        const CompareOptions options = CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace;
+        search = search.Replace('đ', 'd').Replace('Đ', 'D');
+        return new[] { item.OrderCode, item.RetailerCode, item.RetailerName, item.Sku, item.ProductName }
+            .Any(value => compare.IndexOf(value.Replace('đ', 'd').Replace('Đ', 'D'), search, options) >= 0);
+    }
+
+    private static IOrderedEnumerable<PromotionUsageItem> SortPromotionUsage<TKey>(
+        IEnumerable<PromotionUsageItem> items, Func<PromotionUsageItem, TKey> key, bool descending)
+        => (descending ? items.OrderByDescending(key) : items.OrderBy(key))
+            .ThenByDescending(x => x.AcceptedAt).ThenBy(x => x.Id);
 
     public async Task<LoyaltyReportResult> GetLoyaltyAsync(
         LoyaltyReportQuery q, Guid actorUserId, string actorRole, CancellationToken ct)

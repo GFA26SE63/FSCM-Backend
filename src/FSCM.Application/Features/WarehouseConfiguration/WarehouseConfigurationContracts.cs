@@ -107,6 +107,9 @@ public static class BusinessConfigurationKeys
     public const string SalesKpi = "reporting.sales_kpi";
     public const string DemoFastScanEnabled = "demo.fast_scan_enabled";
     public const string PayOsLinkLifetimeMinutes = "payment.payos_link_lifetime_minutes";
+    public const string QuoteResponseWindowMinutes = "quote.response_window_minutes";
+    public const int DefaultQuoteResponseWindowMinutes = 1440;
+    public const int MaxQuoteResponseWindowMinutes = 43200;
     public const int MaxPayOsLinkLifetimeMinutes = 10080;
 
     public static readonly IReadOnlyDictionary<string, BusinessConfigurationDefinition> Supported =
@@ -125,6 +128,9 @@ public static class BusinessConfigurationKeys
             [BackgroundJobSettings.InventoryOutboxKey] = new("object", "Xử lý thông báo lô hết hạn"),
             [BackgroundJobSettings.OrderDeadlineKey] = new("object", "Kiểm tra hạn báo giá và thanh toán trả trước"),
             [RetailerCreditTermDays] = new("array", "Danh sách số ngày kỳ hạn công nợ được phép cấp cho nhà bán lẻ"),
+            [FSCM.Application.Features.Retailers.RetailerTypeSettings.Key] = new("array", "Danh sách loại mô hình nhà bán lẻ"),
+            [InventoryReasonSettings.LockKey] = new("array", "Danh sách lý do khóa hàng thủ công"),
+            [InventoryReasonSettings.DisposalKey] = new("array", "Danh sách lý do lập phiếu hủy hàng"),
             [AllocationWeights] = new("object", "Trọng số chấm điểm phân bổ theo hạn sử dụng, khoảng cách và độ phủ"),
             [ServiceRadiusMeters] = new("integer", "Bán kính phục vụ tối đa mặc định, tính bằng mét"),
             [DefaultMlorRatio] = new("decimal", "Tỷ lệ hạn sử dụng còn lại tối thiểu mặc định"),
@@ -134,6 +140,7 @@ public static class BusinessConfigurationKeys
             [OrderStepCartons] = new("integer", "Bước số lượng thùng hợp lệ khi tạo đơn hàng"),
             [OrderCompletionGraceDays] = new("integer", "Số ngày chờ không phát sinh khiếu nại sau khi giao trước khi hoàn tất đơn và cộng điểm"),
             [PayOsLinkLifetimeMinutes] = new("integer", "Thời hạn link/QR thanh toán PayOS tính bằng phút; 0 là không đặt hạn"),
+            [QuoteResponseWindowMinutes] = new("integer", "Thời gian chờ nhà bán lẻ phản hồi báo giá mới, tính bằng phút"),
             [DemoFastScanEnabled] = new("boolean","Hiện nút Quét nhanh (demo) ở màn nhập kho, xuất kho và màn nhận hàng của nhà bán lẻ")
         };
 }

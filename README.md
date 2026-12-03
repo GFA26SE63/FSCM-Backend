@@ -114,6 +114,8 @@ The development profile exposes Swagger at `/swagger`, GraphQL at `/graphql`, an
 
 Portal and Mobile use the authenticated `entities` GraphQL field as the only GraphQL query surface. Every exposed entity collection supports cursor pagination (`first`/`after` or `last`/`before`), `totalCount`, projection, filtering, and sorting; clients choose the page size and selected fields. Resolvers call the Application `IEntityQueryService`, whose Persistence implementation produces no-tracking `IQueryable` expressions. The API therefore never accesses `AppDbContext` directly. Role and warehouse/Sales-group/Retailer/order scope is applied by the service before client filters. Authentication credentials, token hashes, idempotency/outbox internals, retired StockHold/internal-transfer entities, and hash/operation-key fields are not exposed. Legacy feature-specific GraphQL roots, type extensions, and DataLoaders have been removed; the corresponding REST APIs are unchanged.
 
+The promotion detail page reads order usage from `promotionsReport` with `exactProgramCode`. The optional `itemSearch` (order code, retailer code/name, SKU or product name), `itemOrderStatus`, `itemSort` and `itemSortDescending` inputs apply to the paged usage rows while retaining the program and reporting-period totals. Supported sort keys are `at`, `orderCode`, `retailerName`, `itemName`, `quantity`, and `discountAmount`. The default is most recent acceptance first.
+
 ```graphql
 query ProductsForMobile($after: String) {
   entities {
@@ -153,6 +155,12 @@ BE-04 exposes region and Sales-group master data under `/api/v1/regions` and `/a
 
 BE-09 exposes campaign management under `/api/v1/promotions`, shelf-life suggestions and batch assignments under `/api/v1/batch-discounts`, and the pre-allocation quote under `/api/v1/pricing/snapshot`. The public quote uses base price plus an eligible ordinary campaign only and returns `finalPricePendingAllocation=true`; it never accepts a client-selected batch or applies a batch/HSD discount. The response identifies the exact product-price record and effective window and includes the applied campaign's quantity/effective conditions. Batch-derived final pricing remains an internal post-allocation concern. GraphQL exposes entity reads only; calculated use-case results remain REST contracts.
 
+A successful `POST /api/v1/promotions/campaigns` returns a one-element array with the new campaign. A `PerSku` campaign stores each threshold and discount on its SKU link, and `promotionRead` and the mobile snapshot expose those rules as `productRules` with `campaignMode: PerSku`. Retrying the same request ID replays the original response. Existing campaign codes and historical order snapshots remain valid.
+
+Saving without activation sets `isDraft`. GraphQL returns it in campaign reads and supports filtering it in the directory. `PUT /api/v1/promotions/{id}/draft` updates the same draft and its SKU rules, using `expectedUpdatedAt` from the detail read to detect concurrent edits. Setting `activateOnSave` activates the draft atomically with the update.
+
+The portal promotion directory lists campaigns through `entities.promotions`. Its optional `search` argument matches name or code without case sensitivity and combines with `where` before cursor paging. The portal defaults to `order: [{ code: DESC }, { id: DESC }]`. Queries without `order` retain primary-key ordering.
+
 Assisted ordering is exposed under `/api/v1/orders`. Sales can create an order only for an active retailer in their current territory; the server snapshots the exact base-price record/effective window, ordinary-campaign conditions, and the resolved Retailer MLOR source/scope/version for every line, then marks pricing pending the final batch-derived HSD calculation. Capture does not query or select inventory, create an allocation, hold/reserve stock, or collect payment. `GET /api/v1/orders` supports scoped `createdByMe`, status, retailer, search, and deterministic paging; `GET /api/v1/orders/{id}` uses the resource GUID and composes the current run result, immutable per-batch F98 price fragments, and picking/shipment progress per warehouse. Each fragment retains list price, ordinary-promotion reduction, base price, remaining-HSD percentage, rule scope/code/version/reason, HSD reduction, final unit price, and net amount without collapsing different prices of the same SKU. GraphQL `entities.orderReads` and `entities.orderRead` use the same scoped application service and DTO. The legacy approve/reject contract remains pending the separately tracked F36 rewrite.
 
 Run picking is exposed under `/api/v1/picking-lists`. An approved allocation run issues one immutable-code list per warehouse. Each list gathers by SKU/batch across orders, then splits the picked quantity back to the approved `AllocationRunAllocationId`; every split retains its `AllocationPlanPriceId` and is never repriced. An assigned Warehouse Keeper scans only available QR labels for the exact warehouse and approved batch. Partial scans create child labels while preserving lineage; every scan is idempotent and version checked. `POST /api/v1/picking-lists/{code}/complete` marks the warehouse portion `Ready` only when every gather and split is full, or records `NeedsHandling` with a shortage/damage/expiry/QR exception. Scanning and readiness never change `OnHand` or `Reserved`. Scoped run-picking list/gather/split entities are queryable below GraphQL `entities`.
@@ -162,6 +170,8 @@ Goods receipt is exposed under `/api/v1/goods-receipts`. Admin and Warehouse Kee
 QR lookup and printable HTML labels are exposed under `/api/v1/qr-labels`. Single-label and batch print artifacts include QR payload, SKU, batch, warehouse, quantity, and expiry information. Splits require whole-carton quantities and preserve parent/root lineage and quantity conservation. The generic scan endpoint accepts inspection only; stock movement must go through the corresponding receipt, picking, transfer, or dispatch workflow.
 
 The inventory expiry sweep runs daily at 01:30 in `Asia/Ho_Chi_Minh`, updates expired batches, writes `BatchExpired` outbox events, and dispatches idempotent notifications to active Admin and assigned Warehouse Keeper accounts. Admin can inspect operational health through `GET /api/v1/inventory/expiry/health`; expiry-run entities are queryable below GraphQL `entities`. Configure the outbox worker with `BackgroundJobs:InventoryOutbox`.
+
+GraphQL `inventoryLockReasonOptions { code label enabled }` and `disposalReasonOptions` expose the current options to users with the corresponding create permission. Admin publishes changes through `PUT /api/v1/configurations/batch`. The versioned key `inventory.lock_reasons` takes one `{ code, label, enabled }` entry per existing manual lock code. The inventory lock command rejects disabled codes. The `Other` code is always returned as enabled with the label “Khác”, including for configurations saved before this behavior. The key `inventory.disposal_reasons` takes an array of up to 50 suggested reason strings. Disposal commands store the selected or custom reason text. Both queries serve the built-in defaults until the first configuration is published.
 
 Internal warehouse transfers are outside the registered MVP. Their legacy persistence/application code is retained for migration compatibility, but REST and GraphQL contracts are disabled and the development seeder no longer creates transfer data.
 
@@ -370,10 +380,21 @@ The action is recorded as `AllocationRunClosed` in the existing `AuditLog` table
 so no migration is needed. A run that is still awaiting approval, planning,
 failed or already closed cannot create a second close audit.
 
+## Retailer models
+
+Authenticated web and mobile forms read `retailerModelTypes { code label enabled }` through GraphQL. Admin publishes the array under `retailer.model_types` through `PUT /api/v1/configurations/batch`. The built-in options apply until a version is published. Codes are case-sensitive on declarations, limited to 30 characters, and stored on the retailer record. Rename the label or disable an option to keep the code stable. New declarations and changes to a retailer's model require an enabled option. An existing retailer can keep its saved model when its other details are edited.
+
+The portal retailer directory filters `entities.retailers` by `where.retailerType.eq` using the model code. It requests `order: [{ code: DESC }, { id: DESC }]` by default. Filtering and sorting apply before cursor pagination. Queries that omit `order` retain primary-key ordering.
+
 ## Quote acceptance and PO gate (CH-02/03/05/10)
 
-After an Admin approves a plan version, the API creates a 24-hour `SalesOrderQuote` revision
-for every fully allocated order. The retailer reads it through `GET /api/v1/quotes/orders/{orderId}`
+When real-time allocation succeeds, the API issues a `SalesOrderQuote`. Its `ExpiresAt`
+is set at issuance using `quote.response_window_minutes` (1–43,200 minutes, default 1,440).
+Administrators read this key through GraphQL `businessConfigurations { key value }` and
+publish an integer with `PUT /api/v1/configurations/batch`. Existing quotes retain their
+stored expiry. The enabled `jobs.order_deadline` worker marks unanswered quotes as
+`QuoteExpired` and releases their reservations at its next sweep. The retailer reads the
+quote through `GET /api/v1/quotes/orders/{orderId}`
 and must call `POST /api/v1/quotes/{id}/accept` (or `/reject`) with the current version before
 execution. Accepting creates one `PurchaseOrder` snapshot using the order's payment method;
 `POST /api/v1/allocation-runs/{runId}/picking-lists` refuses any order without an accepted quote
