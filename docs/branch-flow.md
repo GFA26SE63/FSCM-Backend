@@ -44,3 +44,48 @@ must have no path filters or continue-on-error that could hide a mandatory failu
 
 Repository administrators can edit rulesets; restrict the admin role to maintainers.
 Rulesets do not prevent an administrator from changing the rules themselves.
+
+## Azure mirroring after a successful merge
+
+The application CI calls the reusable mirror workflow only after its validation
+job succeeds on a push to `develop`, `staging`, or `main`. The mirror verifies
+that this exact commit came from a merged PR following the routes above, then
+pushes that validated SHA to the same Azure branch. Work branches, PR validation
+runs, direct pushes, and manual CI runs do not mirror. A superseded CI run is
+skipped rather than copying a newer, unvalidated branch tip. Existing Azure
+branches and Git history are not deleted or rewritten by this policy.
+
+Mirroring completes when the Git push succeeds; it does not wait for Azure
+builds, migrations, approvals, or deployment. Check Azure Pipelines separately
+to verify test/production deployment, especially after a production hotfix.
+The Mobile signing job is independent of the validation-to-mirror dependency.
+Keep the existing required PR checks; the mirror is a post-merge operation.
+
+## Latest-only Azure test delivery
+
+After a successful develop mirror, the GitHub mirror workflow requests cancellation
+of older CI preparation stages in this repository's configured Azure YAML
+pipeline. It never cancels an entire run or a deployment stage. Manual runs,
+other pipelines/repositories, staging and main are excluded. Ancestry is checked
+against the exact validated SHA; a newer mirror stops older cleanup.
+
+The existing AZURE_DEVOPS_PAT needs Build read/execute scope and Stop builds
+permission in addition to its existing repository permission. Authorization failures fail
+the cleanup step without undoing the already successful mirror. No deployment
+completion polling is added. Check Azure separately for deployment outcomes.
+
+Before migration, the test deployment reads the Azure develop tip with
+System.AccessToken. Superseded commits skip BOTH migration and deployment;
+lookup failures stop deployment. Once this gate passes, migration and deployment
+finish together even if develop advances. Required validation remains unchanged.
+
+The test deployment stage sets `lockBehavior: runLatest`. Azure DevOps Services creates a stage lock from this property. It serializes test
+deployment and drops older waiters on the same branch. The stage lock is managed
+in YAML.
+
+Cancellation is a request, not an instantaneous agent release. A queued stage that
+Azure cannot cancel in its current state is
+reported and left alone; the pre-migration gate still prevents stale deployment.
+An already executing deployment is deliberately allowed to complete. Existing
+runs from YAML before this change do not have the new gate: do not expect this
+policy to retroactively protect or filter their deployment stages.

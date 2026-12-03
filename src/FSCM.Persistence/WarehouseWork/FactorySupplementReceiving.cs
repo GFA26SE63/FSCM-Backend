@@ -7,7 +7,8 @@ namespace FSCM.Persistence.WarehouseWork;
 
 public sealed record FactorySupplementRequest(Guid RequestId, string OriginalPalletCode, string[] CartonCodes, string Reason);
 public sealed record FactorySupplementHistory(Guid ReceiptId, string ReceiptCode, string OriginalPalletCode,
-    string PalletCode, string[] CoveredCodes, string[] ReceivedCodes, string? TraceabilitySyncStatus = null);
+    string PalletCode, string[] CoveredCodes, string[] ReceivedCodes, string? TraceabilitySyncStatus = null,
+    string? DispatchCode = null);
 
 public sealed partial class WarehouseWorkService
 {
@@ -48,6 +49,8 @@ public sealed partial class WarehouseWorkService
         foreach (var previous in historyForPallet) outstanding.ExceptWith(previous.CoveredCodes);
 
         var manifest = await factory.ManifestAsync(request.PalletCode.Trim(), ct);
+        if (manifest.Replacement is { } link && (link.OriginalReceiptId != id || link.OriginalPalletId != source.Id))
+            throw PickingOperationException.Conflict("Pallet xuất bù thuộc phiếu nhập hoặc pallet gốc khác.");
         var late = manifest.Pallet.Id == source.Id;
         var relatedReceipts = historyForPallet.Select(row => row.ReceiptId).ToArray();
         var previouslyReceived = late ? source : await db.Set<FactoryPallet>().AsNoTracking().SingleOrDefaultAsync(row =>
@@ -83,14 +86,15 @@ public sealed partial class WarehouseWorkService
             var inspection = manifest.Cartons.Select(row => matchingCodes.Contains(row.Code)
                 ? new ReceiptCartonInspection(row.Code, "Accepted", null, null)
                 : new ReceiptCartonInspection(row.Code, "Missing", reason, null)).ToArray();
-            await ReceiveFactoryPallet(supplement, manifest.Pallet.Code, supplement.Version, actor, ct, inspection);
+            await ReceiveFactoryPallet(supplement, manifest.Pallet.Code, supplement.Version, actor, ct, inspection, manifest.Replacement);
         }
         supplement.Status = "Posted";
         supplement.PostedAt = clock.GetUtcNow();
         supplement.Version++;
         original.Version++;
         var history = new FactorySupplementHistory(supplement.Id, supplement.Code, source.Code, manifest.Pallet.Code,
-            late ? matchingCodes.Order().ToArray() : outstanding.Order().Take(matchingCodes.Count).ToArray(), matchingCodes.Order().ToArray());
+            late ? matchingCodes.Order().ToArray() : outstanding.Order().Take(matchingCodes.Count).ToArray(), matchingCodes.Order().ToArray(),
+            DispatchCode: manifest.Replacement?.DispatchCode);
         db.Add(new FactoryReceiptSupplementSync
         {
             ReceiptDocumentId = supplement.Id, ReceiptCode = supplement.Code, OriginalReceiptDocumentId = original.Id,

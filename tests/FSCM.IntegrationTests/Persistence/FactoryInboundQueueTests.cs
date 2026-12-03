@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using FSCM.Application.Features.Picking;
 using FSCM.Persistence.WarehouseWork;
 using FSCM.API.Errors;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -11,6 +12,39 @@ namespace FSCM.IntegrationTests.Persistence;
 
 public sealed class FactoryInboundQueueTests
 {
+    [Fact]
+    public async Task Sku_master_rejects_missing_or_invalid_service_keys()
+    {
+        using var factory = new FSCM.IntegrationTests.Api.IdentityAuthorizationTests.IdentityApiFactory();
+        using var client = factory.WithWebHostBuilder(builder => builder.UseSetting("Traceability:ApiKey", new string('s', 32)))
+            .CreateClient();
+        const string path = "/api/v1/factory-traceability/sku-master";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(path)).StatusCode);
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Add("X-Traceability-Key", new string('x', 32));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(request)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Replacement_dispatch_lookup_is_scoped_to_the_original_receipt()
+    {
+        var receipt = Guid.NewGuid();
+        var originalPallet = Guid.NewGuid();
+        var dispatch = new FactoryReplacementDispatch(Guid.NewGuid(), "PXN-BU", originalPallet, 2, ["PID-BU"]);
+        using var http = new HttpClient(new QueueHandler(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal($"/api/integration/receipts/{receipt:D}/replacement-dispatches", request.RequestUri!.AbsolutePath);
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new[] { dispatch }) };
+        })) { BaseAddress = new Uri("https://factory.test/") };
+
+        var result = Assert.Single(await new FactoryHttpGateway(http).ReplacementDispatchesAsync(receipt, default));
+        Assert.Equal(dispatch.Code, result.Code);
+        Assert.Equal(originalPallet, result.OriginalPalletId);
+        Assert.Equal(2, result.CartonCount);
+        Assert.Equal("PID-BU", Assert.Single(result.PalletCodes));
+    }
+
     [Fact]
     public async Task Gateway_sends_only_the_requested_warehouse_scope_and_deserializes_the_fixed_destination()
     {

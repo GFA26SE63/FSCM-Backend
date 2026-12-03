@@ -59,7 +59,7 @@ public sealed class AllocationBenchmarkSuiteTests
         var planner = new AllocationPlanner(new AllocationEngine());
         PlannerRoute Route(Guid warehouse, Guid retailer) => new(2000, At, new(2026, 11, 11));
 
-        var fifo = planner.Plan(orders, pool, Route, fifo: true);
+        var fifo = planner.Plan(orders, pool, Route, AllocationBatchOrder.Fifo);
         var weighted = planner.Plan(orders, pool, Route);
 
         Assert.Empty(fifo.Orders[0].Allocations);
@@ -69,16 +69,39 @@ public sealed class AllocationBenchmarkSuiteTests
     }
 
     [Fact]
+    public void Global_fefo_picks_earliest_expiry_and_nearest_fefo_exhausts_the_closest_warehouse_first()
+    {
+        var nearLater = Batch("NEAR-LATER", Wa, 6, 400);
+        var nearEarlier = Batch("NEAR-EARLIER", Wa, 4, 320);
+        var nearIneligible = Batch("NEAR-BELOW-MLOR", Wa, 25, 100);
+        var farEarliest = Batch("FAR-EARLIEST", Wb, 20, 210);
+        var pool = new[] { nearLater, farEarliest, nearEarlier, nearIneligible };
+        var fixture = Scenario(pool, [Order(1, Line(13))]);
+        var planner = new AllocationPlanner(new AllocationEngine());
+        PlannerRoute? Route(Guid warehouse, Guid retailer) => fixture.Routes
+            .Single(route => route.WarehouseId == warehouse && route.RetailerId == retailer).Route;
+
+        var global = planner.Plan(fixture.Orders, pool, Route, AllocationBatchOrder.Fefo);
+        var nearest = planner.Plan(fixture.Orders, pool, Route, AllocationBatchOrder.NearestWarehouseFefo);
+
+        Assert.Equal(farEarliest.BatchId, Assert.Single(Assert.Single(global.Orders).Allocations).BatchId);
+        Assert.Equal(new[] { nearEarlier.BatchId, nearLater.BatchId, farEarliest.BatchId },
+            Assert.Single(nearest.Orders).Allocations.Select(draw => draw.BatchId));
+        Assert.Equal(new[] { 4m, 6m, 3m }, Assert.Single(nearest.Orders).Allocations.Select(draw => draw.Quantity));
+        Assert.Equal(25m, nearest.RemainingPool[nearIneligible.BatchId]);
+    }
+
+    [Fact]
     public void Comparison_replays_identical_inputs_and_reconciles_risk_and_stock()
     {
         var weights = new AllocationWeights();
-        var request = new AllocationComparisonRequest(40, 42, 7, new(.5m, .3m, .2m), null);
+        var request = new AllocationComparisonRequest(40, 42, 7, new(.5m, .3m, .2m), null, IncludeFefo: true);
         var report = AllocationComparison.Run(request, weights);
         var replay = AllocationComparison.Run(request, weights);
 
         Assert.Equal(report.OrderLines, replay.OrderLines);
         Assert.Equal(report.Stock, replay.Stock);
-        Assert.Equal(report.Profiles[0].Metrics, report.Profiles[2].Metrics);
+        Assert.Equal(report.Profiles[0].Metrics, report.Profiles.Single(p => p.Key == "trial").Metrics);
         Assert.Equal(report.Profiles.Select(p => p.Metrics), replay.Profiles.Select(p => p.Metrics));
         foreach (var profile in report.Profiles)
         {
@@ -91,15 +114,15 @@ public sealed class AllocationBenchmarkSuiteTests
                 profile.Metrics.AllocatedQuantity + profile.Batches.Sum(b => b.RemainingQuantity));
         }
         var trial = AllocationComparison.Run(request with { Weights = new(0, 1, 0) }, weights);
-        Assert.Equal(report.Profiles[1].Metrics, trial.Profiles[1].Metrics);
-        Assert.Equal(report.Profiles[0].Metrics, trial.Profiles[0].Metrics);
-        Assert.NotEqual(report.Profiles[0].Metrics, trial.Profiles[2].Metrics);
+        Assert.Equal(report.Profiles.Where(p => p.Key != "trial").Select(p => p.Metrics),
+            trial.Profiles.Where(p => p.Key != "trial").Select(p => p.Metrics));
+        Assert.NotEqual(report.Profiles[0].Metrics, trial.Profiles.Single(p => p.Key == "trial").Metrics);
     }
 
     [Fact]
     public void Transfer_received_after_new_stock_keeps_its_earlier_expiry_and_can_be_rescued()
     {
-        var report = AllocationComparison.Run(new(1, 42, 10, null, null, "transfer"), new());
+        var report = AllocationComparison.Run(new(1, 42, 10, null, null, "transfer", IncludeFefo: true), new());
         var stock = report.Stock.Where(batch => batch.Sku == "SKU-3").ToArray();
         var newStock = Assert.Single(stock, batch => batch.TransferredFrom is null);
         var movedStock = Assert.Single(stock, batch => batch.TransferredFrom is not null);
@@ -117,6 +140,8 @@ public sealed class AllocationBenchmarkSuiteTests
         Assert.Equal(0, fifo.Metrics.TransferredAllocatedQuantity);
         Assert.Equal(24, fifo.Metrics.AtRiskRemainingQuantity - current.Metrics.AtRiskRemainingQuantity);
         Assert.Equal(current.Metrics.FulfilledOrders, fifo.Metrics.FulfilledOrders);
+        Assert.All(report.Profiles.Where(p => p.Key is "fefo" or "nearestFefo"),
+            p => Assert.Equal(movedStock.BatchCode, Assert.Single(Assert.Single(p.Orders).Draws).BatchCode));
     }
 
     [Fact]

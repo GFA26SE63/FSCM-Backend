@@ -10,7 +10,10 @@ namespace FSCM.Persistence.WarehouseWork;
 public sealed record SimulateProductionRequest(string FactoryCode, string ProductionLine, Guid ProductId,
     DateOnly ProductionDate, DateOnly ExpirationDate, int PalletCount, int CartonsPerPallet, int UnitsPerCarton);
 public sealed record FactoryBatchView(FactoryProductionBatch Batch, string Sku, string ProductName, FactoryPallet[] Pallets, int CartonCount, int UnitCount);
-public sealed record PalletManifest(FactoryPallet Pallet, FactoryProductionBatch Batch, string Sku, string ProductName, FactoryCarton[] Cartons);
+public sealed record PalletManifest(FactoryPallet Pallet, FactoryProductionBatch Batch, string Sku, string ProductName, FactoryCarton[] Cartons,
+    FactoryReplacementSource? Replacement = null);
+public sealed record FactoryReplacementSource(Guid OriginalDispatchId, Guid OriginalPalletId, Guid OriginalReceiptId, string DispatchCode);
+public sealed record FactoryReplacementDispatch(Guid Id, string Code, Guid OriginalPalletId, int CartonCount, string[] PalletCodes);
 
 public sealed record FactoryTraceEvent(string CartonId, string Code, string Kind, string Reason, string Status, Guid WarehouseId, DateTimeOffset? ScannedAt);
 public sealed record FactoryCartonStock(string CartonId, Guid WarehouseId, string Status, Guid StockBatchId);
@@ -36,6 +39,7 @@ public sealed class FactoryTraceabilityService(AppDbContext db, IFactoryGateway 
     }
 
     public Task<PalletManifest> ManifestAsync(string code, CancellationToken ct) => gateway.ManifestAsync(code, ct);
+    public Task<FactoryReplacementDispatch[]> ReplacementDispatchesAsync(Guid receiptId, CancellationToken ct) => gateway.ReplacementDispatchesAsync(receiptId, ct);
     public Task<FactoryInboundPallet[]> DispatchedAsync(Guid[] warehouseIds, CancellationToken ct) => gateway.DispatchedAsync(warehouseIds, ct);
     public Task<Guid> AcknowledgeReceiptAsync(FactoryReceiptSync receipt, CancellationToken ct) => gateway.AcknowledgeReceiptAsync(receipt, ct);
     public Task AcknowledgeSupplementAsync(FactoryReceiptSupplementSync receipt, CancellationToken ct) => gateway.AcknowledgeSupplementAsync(receipt, ct);

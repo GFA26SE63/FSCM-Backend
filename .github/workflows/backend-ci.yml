@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: backend-ci-${{ github.ref }}
@@ -69,3 +70,11 @@ jobs:
           path: artifacts/**
           if-no-files-found: warn
           retention-days: 14
+
+  mirror:
+    name: Mirror successful merge
+    needs: validate
+    if: github.event_name == 'push' && contains(fromJSON('["develop", "staging", "main"]'), github.ref_name)
+    uses: ./.github/workflows/mirror-to-azure.yml
+    secrets:
+      AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}

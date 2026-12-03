@@ -310,6 +310,10 @@ public sealed partial class WarehouseConfigurationService(
             results.Add(new(Guid.Empty, PasswordResetPolicy.Key,
                 JsonSerializer.SerializeToElement(new PasswordResetPolicy(), EmailTemplates.JsonOptions),
                 BusinessConfigurationKeys.Supported[PasswordResetPolicy.Key].Description, "object", 0, true, null, DateTimeOffset.UnixEpoch));
+        if (results.All(item => item.Key != PasswordSecurityPolicy.Key))
+            results.Add(new(Guid.Empty, PasswordSecurityPolicy.Key,
+                JsonSerializer.SerializeToElement(new PasswordSecurityPolicy(), EmailTemplates.JsonOptions),
+                BusinessConfigurationKeys.Supported[PasswordSecurityPolicy.Key].Description, "object", 0, true, null, DateTimeOffset.UnixEpoch));
         return results;
     }
 
@@ -441,6 +445,11 @@ public sealed partial class WarehouseConfigurationService(
             case PasswordResetPolicy.Key:
                 PasswordResetPolicy.Parse(value);
                 break;
+            case PasswordSecurityPolicy.Key:
+                PasswordSecurityPolicy.Parse(value);
+                break;
+            case EmailTemplates.FailedPasswordKey:
+            case EmailTemplates.AccountLockedKey:
             case EmailTemplates.AccountCreatedKey:
             case EmailTemplates.OtpKey:
             case EmailTemplates.PasswordResetKey:
