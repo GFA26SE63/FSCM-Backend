@@ -1,0 +1,29 @@
+name: Check allocation test rollout
+on:
+  push:
+    branches: [test/allocation-rollout-diagnostics-20261203]
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Read Azure test build and stage status
+        shell: bash
+        env:
+          AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+        run: |
+          set -euo pipefail
+          base='https://dev.azure.com/workinghaidoan2901/FSCM/_apis/build'
+          sha='f65fa055dac256e124664781a9b5bf2f82e5dd47'
+          build="$(curl --fail --silent --show-error --user ":$AZURE_DEVOPS_PAT" "${base}/builds?branchName=refs%2Fheads%2Fdevelop&queryOrder=queueTimeDescending&%24top=50&api-version=7.1" |
+            jq -c --arg sha "$sha" '[.value[] | select(.sourceVersion == $sha and .repository.name == "FSCM-Backend")] | first // empty')"
+          if [ -z "$build" ]; then
+            echo "No Azure pipeline run has been scheduled for the test commit."
+            exit 0
+          fi
+          echo "$build" | jq '{id,status,result,queueTime,startTime,finishTime}'
+          build_id="$(echo "$build" | jq -r '.id')"
+          echo "Azure build page: https://dev.azure.com/workinghaidoan2901/FSCM/_build/results?buildId=$build_id"
+          curl --fail --silent --show-error --user ":$AZURE_DEVOPS_PAT" "${base}/builds/$build_id/timeline?api-version=7.1" |
+            jq -r '.records[] | select(.type == "Stage" or .type == "Job" or .result == "failed") | [.name,.state,(.result // "pending")] | @tsv'
