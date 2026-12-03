@@ -376,7 +376,7 @@ failed or already closed cannot create a second close audit.
 
 Authenticated web and mobile forms read `retailerModelTypes { code label enabled }` through GraphQL. Admin publishes the array under `retailer.model_types` through `PUT /api/v1/configurations/batch`. The built-in options apply until a version is published. Codes are case-sensitive on declarations, limited to 30 characters, and stored on the retailer record. Rename the label or disable an option to keep the code stable. New declarations and changes to a retailer's model require an enabled option. An existing retailer can keep its saved model when its other details are edited.
 
-The portal retailer directory filters `entities.retailers` by `where.retailerType.eq` using the model code. It requests `order: [{ code: ASC }, { id: DESC }]` by default. Filtering and sorting apply before cursor pagination. Queries that omit `order` retain primary-key ordering.
+The portal retailer directory filters `entities.retailers` by `where.retailerType.eq` using the model code. It requests `order: [{ code: DESC }, { id: DESC }]` by default. Filtering and sorting apply before cursor pagination. Queries that omit `order` retain primary-key ordering.
 
 ## Quote acceptance and PO gate (CH-02/03/05/10)
 
