@@ -157,6 +157,31 @@ public sealed class AllocationRunPlanningReport5Tests
         Assert.DoesNotContain(fixture.Store.History, item => item.ToStatus == OrderStatuses.Quoted);
     }
 
+    [Fact]
+    public async Task Order_audit_keeps_only_delivery_checks_and_saves_score_inputs()
+    {
+        var fixture = new Fixture([0m, 25m, 20m, 16m], distances: [1_000m, 30_001m, null, 30_000m]);
+
+        await fixture.Service.AllocateAsync(fixture.Order.Id, fixture.ActorId, default);
+
+        Assert.Equal(OrderStatuses.Quoted, fixture.Order.Status);
+        Assert.Equal(10m, Assert.Single(fixture.Store.Allocations).AllocatedQuantity);
+        var audit = AllocationAudit.Read(Assert.Single(fixture.Store.Runs).AlgorithmSettings);
+        Assert.NotNull(audit);
+        var line = Assert.Single(audit.Lines);
+        Assert.Equal(720, line.TotalShelfLifeHours);
+        var filter = Assert.Single(line.Filters);
+        Assert.Equal("LOT-PLANNING-4", filter.BatchCode);
+        Assert.Equal(AllocationFilterStage.Delivery, filter.Stage);
+        Assert.Equal(16m, filter.AvailableQuantity);
+        Assert.Equal(30_000m, filter.DistanceMeters);
+        var score = Assert.Single(line.Scores);
+        Assert.Equal(filter.BatchId, score.BatchId);
+        Assert.Equal(10m, score.RemainingDemand);
+        Assert.Equal(0m, score.DistanceScore);
+        Assert.Equal(1m, score.CoverageScore);
+    }
+
     private sealed class Fixture
     {
         public Guid ActorId { get; } = Guid.NewGuid();
@@ -167,7 +192,8 @@ public sealed class AllocationRunPlanningReport5Tests
         public RecordingStore Store { get; }
         public RealTimeAllocationService Service { get; }
 
-        public Fixture(decimal[]? availableQuantities = null, bool includeUnfulfillableSecondLine = false)
+        public Fixture(decimal[]? availableQuantities = null, bool includeUnfulfillableSecondLine = false,
+            decimal?[]? distances = null)
         {
             availableQuantities ??= [20m];
             var product = new Product
@@ -228,13 +254,15 @@ public sealed class AllocationRunPlanningReport5Tests
             Store = new RecordingStore(new(Order, lines, null, candidates, 1));
             var discounts = new ShelfLifeDiscountService(new NoDiscountStore(), new FixedClock(AcceptedAt));
             Service = new RealTimeAllocationService(Store, new AllocationPricingService(discounts),
-                new FixedClock(AcceptedAt), new DeterministicPolicy());
+                new FixedClock(AcceptedAt), new DeterministicPolicy(distances is null ? null :
+                    warehouses.Select((warehouse, index) => (warehouse.Id, Distance: distances[index]))
+                        .ToDictionary(item => item.Id, item => item.Distance)));
         }
     }
 
-    private sealed class DeterministicPolicy : AllocationPolicyService
+    private sealed class DeterministicPolicy(IReadOnlyDictionary<Guid, decimal?>? distances)
+        : AllocationPolicyService(null!, null!)
     {
-        public DeterministicPolicy() : base(null!, null!) { }
 
         public override Task<AllocationWeights> WeightsAsync(CancellationToken ct) =>
             Task.FromResult(new AllocationWeights(MaximumDistanceMeters: 30_000m));
@@ -242,10 +270,14 @@ public sealed class AllocationRunPlanningReport5Tests
         public override Task<BatchCandidate[]> CandidatesAsync(Guid retailerId,
             IReadOnlyCollection<RealTimeInventoryCandidate> positions, DateTimeOffset at, CancellationToken ct) =>
             Task.FromResult(positions.Select((position, index) =>
-                new BatchCandidate(position.Batch.Id, position.Batch.BatchCode, position.Warehouse.Id,
+            {
+                var distance = distances is null ? 1_000m + index : distances[position.Warehouse.Id];
+                return new BatchCandidate(position.Batch.Id, position.Batch.BatchCode, position.Warehouse.Id,
                     position.Warehouse.Code, BatchExpiration.ExclusiveEnd(position.Batch.ExpirationDate),
-                    position.IssuableQuantity, 1_000m + index,
-                    at.AddHours(1), DateOnly.FromDateTime(at.AddHours(8).DateTime))).ToArray());
+                    position.IssuableQuantity, distance ?? 0m,
+                    distance.HasValue ? at.AddHours(1) : null,
+                    distance.HasValue ? DateOnly.FromDateTime(at.AddHours(8).DateTime) : null);
+            }).ToArray());
     }
 
     private sealed class RecordingStore(RealTimeAllocationContext context) : IRealTimeAllocationStore
