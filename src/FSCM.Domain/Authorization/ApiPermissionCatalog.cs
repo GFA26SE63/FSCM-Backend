@@ -295,6 +295,7 @@ public static class ApiPermissionCatalog
         new("WarehouseDocuments", "ListReturns", "Admin", "WarehouseKeeper"),
         new("WarehouseDocuments", "OpenReturn", "Admin", "WarehouseKeeper", "Operator"),
         new("WarehouseDocuments", "CollectReturn", "Admin", "Operator"),
+        new("WarehouseDocuments", "CollectionPhoto", "Admin", "Operator", "WarehouseKeeper"),
         new("WarehouseDocuments", "ReportDeliveryLoss", "Admin", "Operator"),
         new("WarehouseDocuments", "ConfirmDeliveryLoss", "Admin"),
         new("WarehouseDocuments", "ListRedeliveryIssues", "Admin", "WarehouseKeeper"),

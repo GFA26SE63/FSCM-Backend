@@ -95,6 +95,7 @@ public static class ScreenOperationDependencies
         "PickingLists" when action is "List" or "Get" => ["warehouse-outbound", "mobile-wk-picking", "readiness"],
         "PickingLists" => role == SystemRoles.WarehouseKeeper ? ["warehouse-outbound", "mobile-wk-picking"] : ["warehouse-outbound"],
         "WarehouseDocuments" when action is "OpenReturn" or "CollectReturn" => ["warehouse-inbound", "readiness", "complaints"],
+        "WarehouseDocuments" when action == "CollectionPhoto" => ["warehouse-inbound", "complaints"],
         "WarehouseDocuments" when action is "ReportDeliveryLoss" or "ConfirmDeliveryLoss" => ["readiness"],
         "WarehouseDocuments" when action is "IssueRedelivery" or "ListRedeliveryIssues" => ["warehouse-outbound"],
         "WarehouseDocuments" when action == "ResolveZeroCollection" => ["complaints"],

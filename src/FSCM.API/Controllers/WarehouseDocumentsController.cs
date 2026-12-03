@@ -5,11 +5,13 @@ using FSCM.Application.Features.QrLabels;
 using FSCM.Application.Features.Payments;
 using FSCM.Application.Features.Refunds;
 using FSCM.Application.Features.Shipments;
+using FSCM.Application.Features.Storage;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.WarehouseWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 
 namespace FSCM.API.Controllers;
 
@@ -30,8 +32,21 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     public Task<WarehouseReturnResult> OpenReturn(OpenWarehouseReturnRequest request, CancellationToken ct) =>
         service.OpenReturnAsync(request, Actor, Role, ct);
     [HttpPost("returns/{id:guid}/collect")]
-    public Task<WarehouseReturnResult> CollectReturn(Guid id, CollectWarehouseReturnRequest request, CancellationToken ct) =>
-        service.CollectReturnAsync(id, request, Actor, Role, ct);
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(ImageUploadLimits.MaxRequestBytes)]
+    public async Task<WarehouseReturnResult> CollectReturn(Guid id, [FromForm, BindRequired] int expectedVersion,
+        IFormFile file, [FromServices] ImageUploadService images, CancellationToken ct)
+    {
+        await using var photo = await file.ToImageUploadAsync(ct);
+        return await service.CollectReturnWithPhotoAsync(id, expectedVersion, Actor, Role, photo, images, ct);
+    }
+    [HttpGet("returns/{id:guid}/collection-photo")]
+    public async Task<WarehouseCollectionPhotoResult> CollectionPhoto(Guid id, [FromServices] ImageUploadService images,
+        CancellationToken ct)
+    {
+        var blobKey = await service.GetReturnCollectionPhotoAsync(id, Actor, Role, ct);
+        return new(blobKey is null ? null : images.GetReadUrl(ImageCategory.ClaimEvidence, blobKey));
+    }
     [HttpPost("replacement-issues/{id:guid}")]
     public Task<ShipmentResult> IssueReplacement(Guid id, IssueReplacementRequest request, CancellationToken ct) =>
         service.IssueReplacementAsync(id, request, Actor, Role, ct);

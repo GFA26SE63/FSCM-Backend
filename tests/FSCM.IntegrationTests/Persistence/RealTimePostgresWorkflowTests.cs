@@ -10,6 +10,7 @@ using FSCM.Application.Features.Quotes;
 using FSCM.Application.Features.Reports;
 using FSCM.Application.Features.Refunds;
 using FSCM.Application.Features.Shipments;
+using FSCM.Application.Features.Storage;
 using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
@@ -38,6 +39,23 @@ public sealed class PostgresWorkflowFactAttribute : FactAttribute
 
 public sealed class RealTimePostgresWorkflowTests
 {
+    private sealed class CollectionPhotoStorage : IImageStorage
+    {
+        public const string Key = "claim/collection-proof.jpg";
+        public bool IsConfigured { get; set; }
+        public int UploadCount { get; private set; }
+
+        public Task<StoredImage> UploadAsync(ImageCategory category, ImageUpload upload, CancellationToken ct)
+        {
+            Assert.Equal(ImageCategory.ClaimEvidence, category);
+            UploadCount++;
+            return Task.FromResult(new StoredImage(Key, upload.FileName, upload.ContentType, upload.SizeBytes));
+        }
+
+        public Task DeleteAsync(ImageCategory category, string blobKey, CancellationToken ct) => throw new NotSupportedException();
+        public string GetReadUrl(ImageCategory category, string blobKey) => throw new NotSupportedException();
+    }
+
     private sealed class CrashAllocator : IRealTimeAllocationService
     {
         public Task AllocateAsync(Guid order, Guid actor, CancellationToken ct) => throw new InvalidOperationException("Simulated process interruption after SO commit.");
@@ -1001,9 +1019,28 @@ public sealed class RealTimePostgresWorkflowTests
             new("Đồng ý thu hồi hai thùng", true, 2, ExpectedVersion: creditReturn.Version), default));
         var toReceive = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.OpenReturnAsync(new("Claim", creditReturn.Id),
             op, SystemRoles.Operator, default));
-        var pickedUp = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.CollectReturnAsync(toReceive.Id,
-            new(toReceive.Version, "POD đã thu hồi"), op, SystemRoles.Operator, default));
+        var collectionStorage = new CollectionPhotoStorage();
+        var collectionImages = new ImageUploadService(collectionStorage);
+        await using var proof = new MemoryStream([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00]);
+        var collectionPhoto = new ImageUpload(proof, "pickup.jpg", "image/jpeg", proof.Length);
+        Task<WarehouseReturnResult> CollectPhoto(int version, string role) =>
+            Call<WarehouseWorkService, WarehouseReturnResult>(s => s.CollectReturnWithPhotoAsync(
+                toReceive.Id, version, op, role, collectionPhoto, collectionImages, default));
+        Task<string?> CollectionPhotoKey() => Call<WarehouseWorkService, string?>(s =>
+            s.GetReturnCollectionPhotoAsync(toReceive.Id, op, SystemRoles.Operator, default));
+        await Assert.ThrowsAsync<ImageStorageException>(() => CollectPhoto(toReceive.Version, SystemRoles.Operator));
+        Assert.Null(await CollectionPhotoKey());
+        await Db(async db => Assert.Equal("Open", (await db.Set<WarehouseReturnReceipt>().SingleAsync(row => row.Id == toReceive.Id)).Status));
+        collectionStorage.IsConfigured = true;
+        await Assert.ThrowsAsync<PickingOperationException>(() => CollectPhoto(toReceive.Version, SystemRoles.WarehouseKeeper));
+        await Assert.ThrowsAsync<PickingOperationException>(() => CollectPhoto(toReceive.Version + 1, SystemRoles.Operator));
+        Assert.Equal(0, collectionStorage.UploadCount);
+
+        var pickedUp = await CollectPhoto(toReceive.Version, SystemRoles.Operator);
         Assert.Equal("Collected", pickedUp.Status);
+        Assert.Equal(CollectionPhotoStorage.Key, await CollectionPhotoKey());
+        Assert.Equal(pickedUp.Version, (await CollectPhoto(toReceive.Version, SystemRoles.Operator)).Version);
+        Assert.Equal(1, collectionStorage.UploadCount);
         var isolated = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.InspectReturnAsync(toReceive.Id,
             new(pickedUp.Version, returnedCartonCode, "Quarantined", "Bao bì hỏng", "KHU-CACH-LY", Quantity: 1), op, SystemRoles.Admin, default));
         var incompleteReturn = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.PostReturnAsync(toReceive.Id,
