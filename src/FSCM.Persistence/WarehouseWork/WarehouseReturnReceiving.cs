@@ -19,7 +19,6 @@ public sealed record InspectWarehouseReturnRequest(int ExpectedVersion, string Q
     decimal? Quantity = null, decimal? QuarantineQuantity = null);
 public sealed record PostWarehouseReturnRequest(int ExpectedVersion, string? DiscrepancyReason, DateTimeOffset? RetryAt = null);
 public sealed record DisposeWarehouseReturnRequest(int ExpectedVersion, string QrCode, string Reason, bool ReleaseToStock = false);
-public sealed record CollectWarehouseReturnRequest(int ExpectedVersion, string Evidence);
 public sealed record CloseUndeliveredReturnRequest(int ExpectedVersion, string Reason);
 public sealed record WarehouseReturnCarton(Guid LabelId, Guid BatchId, string QrCode, decimal Quantity,
     string? Disposition = null, string? Note = null, string? Location = null,
@@ -149,24 +148,6 @@ public sealed partial class WarehouseWorkService
             throw PickingOperationException.Conflict("Số thùng kiểm đếm vượt số dự kiến.");
         receipt.CartonsJson = JsonSerializer.Serialize(cartons);
         receipt.Version++;
-        await db.SaveChangesAsync(ct);
-        return ReturnResult(receipt);
-    }, ct);
-
-    public Task<WarehouseReturnResult> CollectReturnAsync(Guid id, CollectWarehouseReturnRequest request, Guid actor, string role, CancellationToken ct) => Atomic(async () =>
-    {
-        if (role is not (SystemRoles.Admin or SystemRoles.Operator))
-            throw PickingOperationException.Forbidden("Cần quyền điều phối để xác nhận lấy hàng.");
-        var receipt = await FindReturnAsync(id, actor, role, ct);
-        if (receipt.SourceKind != ClaimReturn)
-            throw PickingOperationException.Conflict("Chỉ xác nhận lấy hàng từ yêu cầu trả hoặc thu hồi.");
-        if (receipt.Status == "Collected") return ReturnResult(receipt);
-        if (receipt.Status != "Open" || receipt.Version != request.ExpectedVersion || string.IsNullOrWhiteSpace(request.Evidence) || request.Evidence.Length > 500)
-            throw PickingOperationException.Validation("Phiếu cần đang mở, đúng phiên bản và có bằng chứng đã lấy hàng.");
-        receipt.Status = "Collected";
-        receipt.Version++;
-        db.Add(new AuditLog { Id = Guid.NewGuid(), EntityName = nameof(WarehouseReturnReceipt), EntityId = id,
-            UserAccountId = actor, Action = "Collected", Reason = request.Evidence.Trim(), CreatedAt = clock.GetUtcNow() });
         await db.SaveChangesAsync(ct);
         return ReturnResult(receipt);
     }, ct);
