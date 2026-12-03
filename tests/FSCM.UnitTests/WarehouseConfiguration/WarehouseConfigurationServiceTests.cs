@@ -6,6 +6,66 @@ namespace FSCM.UnitTests.WarehouseConfiguration;
 public sealed class WarehouseConfigurationServiceTests
 {
     [Theory]
+    [InlineData(0, 15)]
+    [InlineData(21, 15)]
+    [InlineData(5, 0)]
+    [InlineData(5, 1441)]
+    public async Task Invalid_password_security_policy_is_rejected_without_writes(int attempts, int minutes)
+    {
+        var f = new Fixture();
+        var json = System.Text.Json.JsonSerializer.Serialize(new { maxFailedAttempts = attempts,
+            lockoutMinutes = minutes, notifyFailedPassword = true, notifyAccountLocked = true });
+        await Assert.ThrowsAsync<WarehouseConfigurationOperationException>(() => f.Service.UpdateConfigurationAsync(
+            FSCM.Application.Features.Identity.PasswordSecurityPolicy.Key, json, Guid.NewGuid(), default));
+        Assert.Empty(f.Store.Configurations);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"maxFailedAttempts\":\"5\",\"lockoutMinutes\":15,\"notifyFailedPassword\":true,\"notifyAccountLocked\":true}")]
+    [InlineData("{\"maxFailedAttempts\":5,\"lockoutMinutes\":15,\"notifyFailedPassword\":\"true\",\"notifyAccountLocked\":true}")]
+    [InlineData("{\"maxFailedAttempts\":5,\"lockoutMinutes\":15,\"notifyFailedPassword\":true,\"notifyAccountLocked\":true,\"extra\":1}")]
+    public async Task Password_security_rejects_incomplete_or_incorrect_types(string json)
+    {
+        var f = new Fixture();
+        await Assert.ThrowsAsync<WarehouseConfigurationOperationException>(() => f.Service.UpdateConfigurationAsync(
+            FSCM.Application.Features.Identity.PasswordSecurityPolicy.Key, json, Guid.NewGuid(), default));
+        Assert.Empty(f.Store.Configurations);
+    }
+
+    [Theory]
+    [InlineData(EmailTemplates.FailedPasswordKey, "failedAttempts")]
+    [InlineData(EmailTemplates.AccountLockedKey, "lockedUntil")]
+    public async Task Security_email_templates_are_configurable_encoded_and_do_not_include_otp_footer(string key, string required)
+    {
+        var f = new Fixture();
+        var json = System.Text.Json.JsonSerializer.Serialize(new { subject = "Cảnh báo {{recipientName}}", body = "{{recipientName}} {{" + required + "}}" });
+        await f.Service.UpdateConfigurationAsync(key, json, Guid.NewGuid(), default);
+        var rendered = await EmailTemplates.RenderAsync(f.Store, key, new Dictionary<string, string>
+            { ["recipientName"] = "<script>{{otp}}</script>\r\nAn", [required] = "2" }, default);
+        Assert.DoesNotContain("\r", rendered.Subject);
+        Assert.DoesNotContain("\n", rendered.Subject);
+        Assert.DoesNotContain("<script>", rendered.HtmlContent);
+        Assert.Contains("{{otp}}", rendered.HtmlContent); // user content is never recursively substituted
+        Assert.DoesNotContain("Quy tắc OTP", rendered.HtmlContent);
+        await Assert.ThrowsAsync<WarehouseConfigurationOperationException>(() => f.Service.UpdateConfigurationAsync(key,
+            "{\"subject\":\"Warning\",\"body\":\"No required variable\"}", Guid.NewGuid(), default));
+    }
+
+    [Fact]
+    public async Task Password_security_defaults_are_projected_without_database_seed_records()
+    {
+        var f = new Fixture();
+        var configs = await f.Service.ListCurrentConfigurationsAsync(default);
+        var policy = Assert.Single(configs, c => c.Key == FSCM.Application.Features.Identity.PasswordSecurityPolicy.Key);
+        Assert.Equal(5, policy.Value.GetProperty("maxFailedAttempts").GetInt32());
+        Assert.Equal(15, policy.Value.GetProperty("lockoutMinutes").GetInt32());
+        Assert.Contains(configs, c => c.Key == EmailTemplates.FailedPasswordKey);
+        Assert.Contains(configs, c => c.Key == EmailTemplates.AccountLockedKey);
+        Assert.Empty(f.Store.Configurations);
+    }
+
+    [Theory]
     [InlineData(BackgroundJobSettings.DateTrackerKey, """{"enabled":true,"timeZone":"Asia/Ho_Chi_Minh","runAtLocalTime":"25:00"}""")]
     [InlineData(BackgroundJobSettings.DateTrackerKey, """{"enabled":true,"timeZone":"Missing/Zone","runAtLocalTime":"01:30"}""")]
     [InlineData(BackgroundJobSettings.InventoryOutboxKey, """{"enabled":true,"pollIntervalSeconds":0,"batchSize":50}""")]
@@ -428,7 +488,7 @@ public sealed class WarehouseConfigurationServiceTests
         public override DateTimeOffset GetUtcNow() => now;
     }
 
-    private sealed class InMemoryStore : IWarehouseConfigurationStore
+    internal sealed class InMemoryStore : IWarehouseConfigurationStore
     {
         public List<Warehouse> Warehouses { get; } = [];
         public List<MapLocation> Locations { get; } = [];

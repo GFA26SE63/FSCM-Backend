@@ -9,6 +9,24 @@ public sealed class BrevoTransactionalEmailSender(
     HttpClient client, IOptions<BrevoOptions> options, IWarehouseConfigurationStore store)
     : ITransactionalEmailSender
 {
+    public async Task SendPasswordSecurityAsync(PasswordSecurityEmail email, CancellationToken ct)
+    {
+        static string Number(int value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        static string LocalTime(DateTimeOffset value) => value.ToOffset(TimeSpan.FromHours(7))
+            .ToString("dd/MM/yyyy HH:mm:ss 'UTC+07:00'", System.Globalization.CultureInfo.InvariantCulture);
+        var rendered = await EmailTemplates.RenderAsync(store,
+            email.LockedUntil is null ? EmailTemplates.FailedPasswordKey : EmailTemplates.AccountLockedKey,
+            new Dictionary<string, string>
+            {
+                ["recipientName"] = email.RecipientName, ["occurredAt"] = LocalTime(email.OccurredAt),
+                ["failedAttempts"] = Number(email.FailedAttempts), ["maxFailedAttempts"] = Number(email.MaxFailedAttempts),
+                ["remainingAttempts"] = Number(Math.Max(0, email.MaxFailedAttempts - email.FailedAttempts)),
+                ["lockoutMinutes"] = Number(email.LockoutMinutes),
+                ["lockedUntil"] = email.LockedUntil is { } until ? LocalTime(until) : string.Empty
+            }, ct);
+        await SendAsync(email.RecipientEmail, email.RecipientName, rendered.Subject, rendered.HtmlContent, ct);
+    }
+
     public async Task SendRetailerActivationOtpAsync(
         string recipientEmail, string recipientName, string otp, CancellationToken cancellationToken)
         => await SendRetailerActivationOtpAsync(recipientEmail, recipientName, otp,
