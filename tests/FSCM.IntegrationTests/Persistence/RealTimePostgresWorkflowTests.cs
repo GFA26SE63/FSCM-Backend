@@ -1021,8 +1021,8 @@ public sealed class RealTimePostgresWorkflowTests
             op, SystemRoles.Operator, default));
         var collectionStorage = new CollectionPhotoStorage();
         var collectionImages = new ImageUploadService(collectionStorage);
-        await using var proof = new MemoryStream([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00]);
-        var collectionPhoto = new ImageUpload(proof, "pickup.jpg", "image/jpeg", proof.Length);
+        await using var collectionPhotoStream = new MemoryStream([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00]);
+        var collectionPhoto = new ImageUpload(collectionPhotoStream, "pickup.jpg", "image/jpeg", collectionPhotoStream.Length);
         Task<WarehouseReturnResult> CollectPhoto(int version, string role) =>
             Call<WarehouseWorkService, WarehouseReturnResult>(s => s.CollectReturnWithPhotoAsync(
                 toReceive.Id, version, op, role, collectionPhoto, collectionImages, default));
