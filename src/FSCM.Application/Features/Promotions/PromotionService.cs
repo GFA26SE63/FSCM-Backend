@@ -37,6 +37,7 @@ public sealed class PromotionService(IPromotionStore store, TimeProvider timePro
             StartAt = startAt,
             EndAt = endAt,
             IsActive = false,
+            IsDraft = true,
             CreatedByUserId = actorUserId,
             CreatedAt = now,
             UpdatedAt = now
@@ -59,36 +60,13 @@ public sealed class PromotionService(IPromotionStore store, TimeProvider timePro
         if (previous is not null) return Replay(previous);
         var now = timeProvider.GetUtcNow();
         var startAt = ValidateNewPeriod(data.StartAt, data.EndAt, now);
-        var perSku = data.CampaignMode == "PerSku";
-        if (perSku)
-        {
-            if (data.ProductRules.Count == 0 || data.CategoryIds.Count != 0 ||
-                data.ProductRules.Select(rule => rule.ProductId).Distinct().Count() != data.ProductRules.Count ||
-                !data.ProductIds.ToHashSet().SetEquals(data.ProductRules.Select(rule => rule.ProductId)))
-                throw PromotionOperationException.Validation("Per-SKU campaigns need distinct product rules matching the selected products and no category scope.");
-
-            foreach (var rule in data.ProductRules)
-            {
-                ValidateMinimumQuantity(rule.MinimumQuantity);
-                ValidateDiscount(rule.DiscountPercent, 100m, "Campaign");
-            }
-        }
-        else if (data.CampaignMode != "ProductGroup" || data.ProductRules.Count != 0)
-            throw PromotionOperationException.Validation("Campaign mode or product rules are invalid.");
-
-        var minimumQuantity = perSku ? data.ProductRules.Min(rule => rule.MinimumQuantity) : data.MinimumQuantity;
-        var discountPercent = perSku ? data.ProductRules.Max(rule => rule.DiscountPercent) : data.DiscountPercent;
-        var scope = await ValidateCampaignAsync(data.Name, minimumQuantity, discountPercent,
-            startAt, data.EndAt, data.ProductIds, data.CategoryIds, data.RetailerIds, cancellationToken);
-        if ((await store.FindProductsAsync(scope.ProductIds, cancellationToken)).Any(product => product.Status != ProductStatuses.Published) ||
-            (await store.FindCategoriesAsync(scope.CategoryIds, cancellationToken)).Any(category => !category.IsActive) ||
-            (await store.FindRetailersAsync(scope.RetailerIds, cancellationToken)).Any(retailer => retailer.Status != RetailerStatuses.Active))
-            throw PromotionOperationException.Validation("Campaign scopes must reference published products, active categories and active retailers.");
-
+        var campaign = await ValidateCampaignRulesAsync(data.CampaignMode, data.Name, data.MinimumQuantity, data.DiscountPercent,
+            startAt, data.EndAt, data.ProductIds, data.CategoryIds, data.RetailerIds, data.ProductRules, cancellationToken);
+        var scope = campaign.Scope;
         var promotion = new Promotion { Id = Guid.NewGuid(), Code = await store.NextPromotionCodeAsync(cancellationToken),
-            Name = scope.Name, PromotionType = PromotionTypes.Campaign, MinimumQuantity = minimumQuantity,
-            DiscountPercent = discountPercent, StartAt = startAt, EndAt = data.EndAt.ToUniversalTime(),
-            IsActive = data.ActivateOnSave, CreatedByUserId = actorUserId, CreatedAt = now, UpdatedAt = now };
+            Name = scope.Name, PromotionType = PromotionTypes.Campaign, MinimumQuantity = campaign.MinimumQuantity,
+            DiscountPercent = campaign.DiscountPercent, StartAt = startAt, EndAt = data.EndAt.ToUniversalTime(),
+            IsActive = data.ActivateOnSave, IsDraft = !data.ActivateOnSave, CampaignMode = data.CampaignMode, CreatedByUserId = actorUserId, CreatedAt = now, UpdatedAt = now };
         store.AddPromotion(promotion);
         AddScopeLinks(promotion.Id, scope.ProductIds, scope.CategoryIds, scope.RetailerIds, data.ProductRules);
         AddAudit(promotion.Id, actorUserId, PromotionAuditActions.Created, null,
@@ -114,6 +92,93 @@ public sealed class PromotionService(IPromotionStore store, TimeProvider timePro
                 throw PromotionOperationException.Conflict("This request identifier was already used for a different campaign submission.");
             return submission.Promotions;
         }
+    }
+
+    private async Task<((string Name, Guid[] ProductIds, Guid[] CategoryIds, Guid[] RetailerIds) Scope,
+        decimal MinimumQuantity, decimal DiscountPercent)> ValidateCampaignRulesAsync(
+        string mode, string name, decimal sharedMinimum, decimal sharedDiscount, DateTimeOffset startAt, DateTimeOffset endAt,
+        IReadOnlyCollection<Guid> productIds, IReadOnlyCollection<Guid> categoryIds, IReadOnlyCollection<Guid> retailerIds,
+        IReadOnlyCollection<CampaignProductRuleData> rules, CancellationToken cancellationToken)
+    {
+        var perSku = mode == "PerSku";
+        if (perSku)
+        {
+            if (rules.Count == 0 || categoryIds.Count != 0 ||
+                rules.Select(rule => rule.ProductId).Distinct().Count() != rules.Count ||
+                !productIds.ToHashSet().SetEquals(rules.Select(rule => rule.ProductId)))
+                throw PromotionOperationException.Validation("Per-SKU campaigns need distinct product rules matching the selected products and no category scope.");
+
+            foreach (var rule in rules)
+            {
+                ValidateMinimumQuantity(rule.MinimumQuantity);
+                ValidateDiscount(rule.DiscountPercent, 100m, "Campaign");
+            }
+        }
+        else if (mode != "ProductGroup" || rules.Count != 0)
+            throw PromotionOperationException.Validation("Campaign mode or product rules are invalid.");
+
+        var minimumQuantity = perSku ? rules.Min(rule => rule.MinimumQuantity) : sharedMinimum;
+        var discountPercent = perSku ? rules.Max(rule => rule.DiscountPercent) : sharedDiscount;
+        var scope = await ValidateCampaignAsync(name, minimumQuantity, discountPercent,
+            startAt, endAt, productIds, categoryIds, retailerIds, cancellationToken);
+        if ((await store.FindProductsAsync(scope.ProductIds, cancellationToken)).Any(product => product.Status != ProductStatuses.Published) ||
+            (await store.FindCategoriesAsync(scope.CategoryIds, cancellationToken)).Any(category => !category.IsActive) ||
+            (await store.FindRetailersAsync(scope.RetailerIds, cancellationToken)).Any(retailer => retailer.Status != RetailerStatuses.Active))
+            throw PromotionOperationException.Validation("Campaign scopes must reference published products, active categories and active retailers.");
+
+        return (scope, minimumQuantity, discountPercent);
+    }
+
+    public async Task<PromotionResult> UpdateDraftAsync(
+        Guid id, UpdateCampaignDraftData data, Guid actorUserId, CancellationToken cancellationToken)
+    {
+        var promotion = await store.FindPromotionAsync(id, cancellationToken)
+            ?? throw PromotionOperationException.NotFound("Promotion was not found.");
+        if (promotion.PromotionType != PromotionTypes.Campaign || !promotion.IsDraft || promotion.IsActive)
+            throw PromotionOperationException.Conflict("Only draft campaigns can be edited here.");
+        if (promotion.UpdatedAt != data.ExpectedUpdatedAt)
+            throw PromotionOperationException.Conflict("This draft changed. Reload it before saving.");
+
+        var now = timeProvider.GetUtcNow();
+        var start = data.ActivateOnSave ? EffectiveDates.StartFromNow(data.StartAt, now) : data.StartAt.ToUniversalTime();
+        var campaign = await ValidateCampaignRulesAsync(data.CampaignMode, data.Name, data.MinimumQuantity, data.DiscountPercent,
+            start, data.EndAt, data.ProductIds, data.CategoryIds, data.RetailerIds, data.ProductRules, cancellationToken);
+        var scope = campaign.Scope;
+        var before = await GetAsync(id, cancellationToken);
+        var previousProducts = await store.ListPromotionProductsAsync(id, cancellationToken);
+        var newRules = data.ProductRules.ToDictionary(rule => rule.ProductId);
+        foreach (var link in previousProducts.Where(link => scope.ProductIds.Contains(link.ProductId)))
+        {
+            var rule = newRules.GetValueOrDefault(link.ProductId);
+            link.MinimumQuantity = rule?.MinimumQuantity;
+            link.DiscountPercent = rule?.DiscountPercent;
+        }
+
+        store.RemovePromotionProducts(previousProducts.Where(link => !scope.ProductIds.Contains(link.ProductId)));
+        var previousCategories = await store.ListPromotionCategoriesAsync(id, cancellationToken);
+        var previousRetailers = await store.ListPromotionRetailersAsync(id, cancellationToken);
+        store.RemovePromotionCategories(previousCategories.Where(link => !scope.CategoryIds.Contains(link.ProductCategoryId)));
+        store.RemovePromotionRetailers(previousRetailers.Where(link => !scope.RetailerIds.Contains(link.RetailerId)));
+        AddScopeLinks(id, scope.ProductIds.Except(previousProducts.Select(link => link.ProductId)),
+            scope.CategoryIds.Except(previousCategories.Select(link => link.ProductCategoryId)),
+            scope.RetailerIds.Except(previousRetailers.Select(link => link.RetailerId)), data.ProductRules);
+
+        promotion.Name = scope.Name;
+        promotion.MinimumQuantity = campaign.MinimumQuantity;
+        promotion.DiscountPercent = campaign.DiscountPercent;
+        promotion.StartAt = start;
+        promotion.EndAt = data.EndAt.ToUniversalTime();
+        promotion.CampaignMode = data.CampaignMode;
+        promotion.IsDraft = !data.ActivateOnSave;
+        promotion.IsActive = data.ActivateOnSave;
+        promotion.UpdatedAt = now;
+        var updated = ToResult(new PromotionView(promotion, scope.ProductIds, scope.CategoryIds, scope.RetailerIds, data.ProductRules));
+        AddAudit(id, actorUserId, PromotionAuditActions.Updated, before, updated, now);
+        if (data.ActivateOnSave)
+            AddAudit(id, actorUserId, PromotionAuditActions.Activated, new { before.IsDraft, before.IsActive },
+                new { promotion.IsDraft, promotion.IsActive }, now);
+        await store.SaveChangesAsync(cancellationToken);
+        return await GetAsync(id, cancellationToken);
     }
 
     public async Task<PromotionResult> UpdateAsync(
@@ -413,7 +478,10 @@ public sealed class PromotionService(IPromotionStore store, TimeProvider timePro
         var oldValue = promotion.IsActive;
         var oldStart = promotion.StartAt;
         if (isActive)
+        {
             promotion.StartAt = EffectiveDates.StartFromNow(promotion.StartAt, now);
+            promotion.IsDraft = false;
+        }
         promotion.IsActive = isActive;
         promotion.UpdatedAt = timeProvider.GetUtcNow();
         AddAudit(id, actorUserId, isActive ? PromotionAuditActions.Activated : PromotionAuditActions.Deactivated,
@@ -511,7 +579,7 @@ public sealed class PromotionService(IPromotionStore store, TimeProvider timePro
         view.Promotion.DiscountPercent, view.Promotion.StartAt, view.Promotion.EndAt,
         view.Promotion.IsActive, view.Promotion.CreatedByUserId, view.Promotion.CreatedAt,
         view.Promotion.UpdatedAt, view.ProductIds, view.CategoryIds, view.RetailerIds,
-        view.ProductRules is { Count: > 0 } ? "PerSku" : null, view.ProductRules ?? []);
+        view.Promotion.CampaignMode ?? (view.ProductRules is { Count: > 0 } ? "PerSku" : null), view.ProductRules ?? [], view.Promotion.IsDraft);
 
     private static BatchDiscountResult ToResult(BatchDiscountView view) => new(
         view.Assignment.Id, view.Batch.Id, view.Batch.BatchCode, view.Warehouse.Id,

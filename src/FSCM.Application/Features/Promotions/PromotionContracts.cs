@@ -29,7 +29,13 @@ public sealed record PromotionResult(
     Guid CreatedByUserId, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     IReadOnlyCollection<Guid> ProductIds, IReadOnlyCollection<Guid> CategoryIds,
     IReadOnlyCollection<Guid> RetailerIds, string? CampaignMode = null,
-    IReadOnlyCollection<CampaignProductRuleData>? ProductRules = null);
+    IReadOnlyCollection<CampaignProductRuleData>? ProductRules = null, bool IsDraft = false);
+
+public sealed record UpdateCampaignDraftData(
+    string CampaignMode, string Name, decimal MinimumQuantity, decimal DiscountPercent,
+    DateTimeOffset StartAt, DateTimeOffset EndAt, IReadOnlyCollection<Guid> ProductIds,
+    IReadOnlyCollection<Guid> CategoryIds, IReadOnlyCollection<Guid> RetailerIds,
+    IReadOnlyCollection<CampaignProductRuleData> ProductRules, bool ActivateOnSave, DateTimeOffset ExpectedUpdatedAt);
 
 public sealed record BatchDiscountResult(
     Guid Id, Guid BatchId, string BatchCode, Guid WarehouseId, string WarehouseCode,

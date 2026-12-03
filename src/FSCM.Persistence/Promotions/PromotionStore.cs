@@ -229,6 +229,11 @@ public sealed class PromotionStore(AppDbContext dbContext) : IPromotionStore
         {
             await dbContext.SaveChangesAsync(cancellationToken);
         }
+        catch (DbUpdateConcurrencyException)
+        {
+            dbContext.ChangeTracker.Clear();
+            throw PromotionOperationException.Conflict("The promotion changed. Reload it before retrying.");
+        }
         catch (DbUpdateException exception) when (
             exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {

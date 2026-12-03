@@ -230,6 +230,27 @@ public sealed class PromotionServiceTests
         var result = await f.Service.CreateCampaignGroupAsync(input with { CampaignMode = "ProductGroup", ProductRules = [], MinimumQuantity = 25, DiscountPercent = 9, ActivateOnSave = false }, f.ActorId, default);
         var promotion = Assert.Single(result);
         Assert.Equal(2, promotion.ProductIds.Count); Assert.Equal(25, promotion.MinimumQuantity); Assert.False(promotion.IsActive);
+        Assert.True(promotion.IsDraft);
+        var edit = new UpdateCampaignDraftData("PerSku", "Bản nháp đã sửa", 10, 7,
+            input.StartAt, input.EndAt, input.ProductIds, [], input.RetailerIds, input.ProductRules, false, promotion.UpdatedAt);
+        var draft = await f.Service.UpdateDraftAsync(promotion.Id, edit, f.ActorId, default);
+        Assert.Equal(promotion.Id, draft.Id);
+        Assert.Equal(promotion.Code, draft.Code);
+        Assert.Equal(edit.Name, draft.Name);
+        Assert.True(draft.IsDraft);
+        Assert.Equal(input.ProductRules.ToArray(), draft.ProductRules!.ToArray());
+        await Assert.ThrowsAsync<PromotionOperationException>(() =>
+            f.Service.UpdateDraftAsync(promotion.Id, edit with { ExpectedUpdatedAt = Now.AddMinutes(-1) }, f.ActorId, default));
+        var activated = await f.Service.UpdateDraftAsync(promotion.Id, edit with {
+            ActivateOnSave = true, ExpectedUpdatedAt = draft.UpdatedAt }, f.ActorId, default);
+        Assert.True(activated.IsActive);
+        Assert.False(activated.IsDraft);
+        var paused = await f.Service.DeactivateAsync(activated.Id, f.ActorId, default);
+        Assert.False(paused.IsActive);
+        Assert.False(paused.IsDraft);
+        await Assert.ThrowsAsync<PromotionOperationException>(() =>
+            f.Service.UpdateDraftAsync(promotion.Id, edit, f.ActorId, default));
+        Assert.Single(f.Store.Promotions);
     }
 
     private static CreateCampaignGroupData Group(Fixture f) => new(Guid.NewGuid(), "PerSku", "Ưu đãi theo sản phẩm", 10, 7, Now, Now.AddDays(5),
