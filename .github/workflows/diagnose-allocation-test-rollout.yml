@@ -27,3 +27,12 @@ jobs:
           echo "Azure build page: https://dev.azure.com/workinghaidoan2901/FSCM/_build/results?buildId=$build_id"
           curl --fail --silent --show-error --user ":$AZURE_DEVOPS_PAT" "${base}/builds/$build_id/timeline?api-version=7.1" |
             jq -r '.records[] | select(.type == "Stage" or .type == "Job" or .result == "failed") | [.name,.state,(.result // "pending")] | @tsv'
+          curl --fail --silent --show-error --user ":$AZURE_DEVOPS_PAT" "${base}/builds?branchName=refs%2Fheads%2Fdevelop&queryOrder=queueTimeDescending&%24top=10&api-version=7.1" |
+            jq -r '.value[] | select(.repository.name == "FSCM-Backend") | [.id,.status,.result,.startTime,.finishTime] | @tsv'
+          task_log="$(curl --fail --silent --show-error --user ":$AZURE_DEVOPS_PAT" "${base}/builds/$build_id/timeline?api-version=7.1" |
+            jq -r '[.records[] | select(.type == "Task" and .state == "inProgress" and .name == "Test backend") | .log.id] | first // empty')"
+          if [ -n "$task_log" ]; then
+            curl --fail --silent --show-error --user ":$AZURE_DEVOPS_PAT" -H 'Accept: text/plain' "${base}/builds/$build_id/logs/$task_log?api-version=7.1" |
+              awk '/Starting test execution|Passed!|Failed!|Total tests:|Test Run (Successful|Failed)/ {print}' |
+              tail -15
+          fi
