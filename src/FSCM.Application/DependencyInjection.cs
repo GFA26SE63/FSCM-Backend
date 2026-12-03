@@ -56,6 +56,7 @@ public static class DependencyInjection
         services.AddScoped<BusinessReportService>();
         services.AddScoped<FSCM.Application.Features.Dashboard.DashboardService>();
         services.AddScoped<IdentityService>();
+        services.AddScoped<PasswordSecurityService>();
         services.AddScoped<FSCM.Application.Features.Roles.RoleService>();
         services.AddScoped<RetailerActivationService>();
         services.AddScoped<RetailerOtpSettings>();

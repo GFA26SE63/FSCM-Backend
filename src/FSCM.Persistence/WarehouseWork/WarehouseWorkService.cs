@@ -441,7 +441,8 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             return workId;
         }, ct);
 
-    private async Task<Guid> ReceiveFactoryPallet(WarehouseDocument d, string code, int version, Guid actor, CancellationToken ct, ReceiptCartonInspection[]? inspection = null)
+    private async Task<Guid> ReceiveFactoryPallet(WarehouseDocument d, string code, int version, Guid actor, CancellationToken ct,
+        ReceiptCartonInspection[]? inspection = null, FactoryReplacementSource? replacement = null)
     {
         var cachedPallet = await db.Set<FactoryPallet>().SingleOrDefaultAsync(x => x.Code == code, ct);
         if (cachedPallet?.Status == "Received")
@@ -460,6 +461,8 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             throw PickingOperationException.Conflict("Pallet đã được nhập trên phiếu khác.");
         }
         var manifest = await factory.ManifestAsync(code, ct);
+        if (manifest.Replacement != replacement)
+            throw PickingOperationException.Conflict("Pallet xuất bù phải được nhận bổ sung trên phiếu nhập gốc.");
         var p = manifest.Pallet; var fb = manifest.Batch;
         await RequireBoundPalletAsync(d, p.Id, ct);
         if (d.Status != "Open") throw PickingOperationException.Conflict("Phiếu đã đóng, không thể nhận thêm pallet.");

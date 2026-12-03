@@ -278,6 +278,7 @@ public static class ApiPermissionCatalog
         new("TransitTables", "Publish", "Admin"),
         new("TransportDispatches", "AssignTransfer", "Admin", "Operator"),
         new("Users", "List", "Admin"),
+        new("Users", "UnlockLogin", "Admin"),
         new("Users", "Get", "Admin"),
         new("Users", "Create", "Admin"),
         new("Users", "UpdateProfile", "Admin"),

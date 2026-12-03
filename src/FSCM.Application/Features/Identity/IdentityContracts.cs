@@ -42,7 +42,9 @@ public sealed record UserListQuery(
     bool? IsActive,
     int Page,
     int PageSize,
-    string Sort = "desc");
+    string Sort = "desc",
+    bool? TemporarilyLocked = null,
+    DateTimeOffset? LockoutAsOf = null);
 
 public sealed record UserSummary(
     Guid Id,

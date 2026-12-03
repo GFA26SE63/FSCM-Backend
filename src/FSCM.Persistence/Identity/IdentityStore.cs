@@ -95,6 +95,12 @@ public sealed class IdentityStore(AppDbContext dbContext) : IIdentityStore
                 ? user.RoleDefinition.Code == query.Role : user.Role == query.Role);
         if (query.IsActive.HasValue)
             users = users.Where(user => user.IsActive == query.IsActive.Value);
+        if (query.TemporarilyLocked is { } temporarilyLocked)
+        {
+            var asOf = query.LockoutAsOf ?? DateTimeOffset.UtcNow;
+            users = users.Where(user => dbContext.UserCredentials.Any(credential =>
+                credential.UserAccountId == user.Id && credential.LockoutEndAt > asOf) == temporarilyLocked);
+        }
 
         var totalCount = await users.CountAsync(cancellationToken);
         var ordered = query.Sort == "asc"

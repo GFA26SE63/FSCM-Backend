@@ -28,7 +28,7 @@ public sealed class DynamicScreenAuthorizationTests
             services.AddScoped<AllocationPolicyService, ComparisonPolicy>()));
         using var client = factory.CreateClient();
         const string path = "/api/v1/allocation-comparisons";
-        var input = new AllocationComparisonRequest(40, 42, 7, new(0, 1, 0), null);
+        var input = new AllocationComparisonRequest(40, 42, 7, new(0, 1, 0), null, IncludeFefo: true);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(path, input)).StatusCode);
         client.DefaultRequestHeaders.Authorization = new("Bearer", fixture.CreateToken(fixture.Sales));
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path, input)).StatusCode);
@@ -40,9 +40,9 @@ public sealed class DynamicScreenAuthorizationTests
         response.EnsureSuccessStatusCode();
         var report = await response.Content.ReadFromJsonAsync<AllocationComparisonReport>();
         Assert.NotNull(report);
-        Assert.Equal(["current", "fifo", "trial"], report.Profiles.Select(profile => profile.Key));
+        Assert.Equal(["current", "fifo", "fefo", "nearestFefo", "trial"], report.Profiles.Select(profile => profile.Key));
         Assert.Equal(weights, report.Profiles[0].Weights);
-        Assert.Null(report.Profiles[1].Weights);
+        Assert.All(report.Profiles.Skip(1).Take(3), profile => Assert.Null(profile.Weights));
         Assert.Equal(40, report.OrderCount);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, input with { HorizonDays = 0 })).StatusCode);
         var transfer = await client.PostAsJsonAsync(path, input with { OrderCount = 1, HorizonDays = 10, Scenario = "transfer" });
@@ -51,6 +51,10 @@ public sealed class DynamicScreenAuthorizationTests
         Assert.Equal("transfer", transferReport!.Scenario);
         Assert.Equal(24m, transferReport.Profiles[0].Metrics.TransferredAllocatedQuantity);
         Assert.Equal(0m, transferReport.Profiles[1].Metrics.TransferredAllocatedQuantity);
+        var legacy = await client.PostAsJsonAsync(path, input with { IncludeFefo = false });
+        legacy.EnsureSuccessStatusCode();
+        var legacyReport = await legacy.Content.ReadFromJsonAsync<AllocationComparisonReport>();
+        Assert.Equal(["current", "fifo", "trial"], legacyReport!.Profiles.Select(profile => profile.Key));
     }
 
     public sealed class ComparisonPolicy() : AllocationPolicyService(null!, null!)

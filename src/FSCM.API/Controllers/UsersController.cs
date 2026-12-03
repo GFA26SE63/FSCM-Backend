@@ -20,9 +20,10 @@ public sealed class UsersController(IdentityService identityService) : Controlle
         [FromQuery] bool? isActive,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
+        [FromQuery] bool? temporarilyLocked = null,
         CancellationToken cancellationToken = default) =>
         identityService.ListUsersAsync(
-            new UserListQuery(search, role, isActive, page, pageSize),
+            new UserListQuery(search, role, isActive, page, pageSize, TemporarilyLocked: temporarilyLocked),
             cancellationToken);
 
     [HttpGet("{userId:guid}")]
@@ -91,6 +92,14 @@ public sealed class UsersController(IdentityService identityService) : Controlle
             request.Reason,
             GetActorUserId(),
             cancellationToken);
+        return NoContent();
+    }
+
+    [HttpPost("{userId:guid}/login-lockout/unlock")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> UnlockLogin(Guid userId, UnlockUserLoginRequest request, CancellationToken ct)
+    {
+        await identityService.UnlockLoginAsync(userId, request.Reason, request.ExpectedLockedUntil, GetActorUserId(), ct);
         return NoContent();
     }
 
