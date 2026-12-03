@@ -43,8 +43,10 @@ public sealed partial class WarehouseWorkService
         var source = await db.Set<FactoryPallet>().AsNoTracking().SingleOrDefaultAsync(row =>
             row.Code == data.OriginalPalletCode && row.ReceiptDocumentId == id, ct)
             ?? throw PickingOperationException.NotFound("Không tìm thấy pallet thiếu trên phiếu gốc.");
-        var outstanding = ReceiptInspection.Read(source.ReceiptInspectionJson ?? "[]")
-            .Where(row => row.Disposition == "Missing").Select(row => row.CartonCode).ToHashSet();
+        var originalInspection = ReceiptInspection.Read(source.ReceiptInspectionJson ?? "[]");
+        var disposed = original.Status == "Posted" ? await FactoryDisposedCartonsAsync([source], ct) : [];
+        var outstanding = ReplacementCartonCodes(originalInspection, disposed).ToHashSet();
+        var originalMissing = originalInspection.Where(row => row.Disposition == "Missing").Select(row => row.CartonCode).ToHashSet();
         var historyForPallet = (await FactorySupplementHistoryAsync(id, ct)).Where(row => row.OriginalPalletCode == source.Code).ToArray();
         foreach (var previous in historyForPallet) outstanding.ExceptWith(previous.CoveredCodes);
 
@@ -58,12 +60,15 @@ public sealed partial class WarehouseWorkService
         var originalBatch = await db.Set<FactoryProductionBatch>().AsNoTracking().SingleAsync(row => row.Id == source.ProductionBatchId, ct);
         var today = FactoryTraceabilityService.VietnamDate(clock.GetUtcNow());
         var matchingCodes = manifest.Cartons.Where(row => codes.Contains(row.Code)).Select(row => row.Code).ToHashSet();
-        if (manifest.Batch.ProductId != originalBatch.ProductId || manifest.Pallet.DestinationWarehouseId != original.WarehouseId ||
+        if (manifest.Batch.ProductId != originalBatch.ProductId || manifest.Batch.UnitsPerCarton != originalBatch.UnitsPerCarton ||
+            manifest.Pallet.DestinationWarehouseId != original.WarehouseId ||
             manifest.Batch.ProductionDate > today || manifest.Batch.ExpirationDate < today || matchingCodes.Count != codes.Count ||
-            matchingCodes.Count > outstanding.Count || (late && !matchingCodes.IsSubsetOf(outstanding)))
+            matchingCodes.Count > outstanding.Count || (late && (!matchingCodes.IsSubsetOf(outstanding) || !matchingCodes.IsSubsetOf(originalMissing))))
             throw PickingOperationException.Conflict("Tem sai pallet, sản phẩm, kho, hạn sử dụng hoặc vượt phần còn thiếu.");
         if (await db.BatchQrLabelRecords.AnyAsync(row => matchingCodes.Contains(row.QrCode), ct))
             throw PickingOperationException.Conflict("Có tem đã được ghi tăng tồn trước đó.");
+        if (!late && manifest.Replacement is null && matchingCodes.Count > outstanding.Count(originalMissing.Contains))
+            throw PickingOperationException.Conflict("Cần pallet có PXN bù liên kết để thay thùng hỏng đã tiêu hủy.");
         if (!late && previouslyReceived is not null && !matchingCodes.IsSubsetOf(ReceiptInspection
             .Read(previouslyReceived.ReceiptInspectionJson ?? "[]").Where(row => row.Disposition == "Missing").Select(row => row.CartonCode)))
             throw PickingOperationException.Conflict("Chỉ nhận tiếp các tem từng báo thiếu trên pallet thay thế.");
@@ -92,8 +97,9 @@ public sealed partial class WarehouseWorkService
         supplement.PostedAt = clock.GetUtcNow();
         supplement.Version++;
         original.Version++;
+        var covered = manifest.Replacement is null ? outstanding.Where(originalMissing.Contains) : outstanding;
         var history = new FactorySupplementHistory(supplement.Id, supplement.Code, source.Code, manifest.Pallet.Code,
-            late ? matchingCodes.Order().ToArray() : outstanding.Order().Take(matchingCodes.Count).ToArray(), matchingCodes.Order().ToArray(),
+            late ? matchingCodes.Order().ToArray() : covered.Order().Take(matchingCodes.Count).ToArray(), matchingCodes.Order().ToArray(),
             DispatchCode: manifest.Replacement?.DispatchCode);
         db.Add(new FactoryReceiptSupplementSync
         {
@@ -107,6 +113,22 @@ public sealed partial class WarehouseWorkService
         await db.SaveChangesAsync(ct);
         return supplement.Id;
     }, ct);
+
+    private async Task<HashSet<string>> FactoryDisposedCartonsAsync(FactoryPallet[] pallets, CancellationToken ct)
+    {
+        var ids = pallets.Where(pallet => ReceiptInspection.Read(pallet.ReceiptInspectionJson ?? "[]")
+            .Any(row => row.Disposition == "Damaged")).Select(pallet => pallet.Id).ToArray();
+        if (ids.Length == 0) return [];
+        var codes = await (from carton in db.Set<FactoryCarton>().AsNoTracking()
+            join log in db.AuditLogRecords.AsNoTracking() on carton.Id equals log.EntityId
+            where ids.Contains(carton.PalletId) && log.EntityName == QuarantineAuditEntity && log.Action == QuarantineDisposed
+            select carton.Code).ToArrayAsync(ct);
+        return codes.ToHashSet(StringComparer.Ordinal);
+    }
+
+    private static IEnumerable<string> ReplacementCartonCodes(IEnumerable<ReceiptCartonInspection> inspections, HashSet<string> disposed) =>
+        inspections.Where(row => row.Disposition == "Missing" || row.Disposition == "Damaged" && disposed.Contains(row.CartonCode))
+            .Select(row => row.CartonCode);
 
     private async Task<FactorySupplementHistory[]> FactorySupplementHistoryAsync(Guid id, CancellationToken ct)
     {

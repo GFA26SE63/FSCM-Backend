@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using FSCM.Application.Features.Reports;
+using FSCM.Persistence.WarehouseWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -13,6 +14,11 @@ public sealed class BusinessReportsController(BusinessReportService service) : C
     [HttpGet("financial")]
     public Task<FinancialReportResult> Financial([FromQuery] FinancialReportQuery query, CancellationToken ct) =>
         service.Financial(query, ActorId(), ActorRole(), ct);
+
+    [HttpGet("picking-lot-differences")]
+    public Task<PickingLotDifferenceReport> PickingLotDifferences([FromServices] WarehouseWorkService warehouse,
+        DateOnly fromDate, DateOnly toDate, CancellationToken ct, int page = 1, string? search = null) =>
+        warehouse.ListPickingLotDifferencesAsync(fromDate, toDate, page, search, ActorRole(), ct);
 
     [HttpGet("receivables")]
     public Task<ReceivablesReportResult> Receivables([FromQuery] ReceivablesReportQuery query, CancellationToken ct) =>

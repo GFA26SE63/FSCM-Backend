@@ -21,6 +21,7 @@ public static class ScreenOperationDependencies
                 mapping.Api is not ("api:Shipments.CorrectReceipt" or "api:WarehouseDocuments.ResolveDocumentQuarantine"))
             .Where(mapping => role is SystemRoles.Admin or SystemRoles.Operator ||
                 (mapping.Api is not ("api:Payments.ListPayOsReconciliations" or "api:Payments.ResolvePayOsReconciliation") &&
+                 mapping.Api is not ("api:WarehouseDocuments.PreviewPickingLotPrice" or "api:BusinessReports.PickingLotDifferences") &&
                  !mapping.Api.StartsWith("api:ProductionRecalls.", StringComparison.Ordinal)))
             .Select(mapping =>
             new FSCM.Domain.Entities.ScreenApiMapping
@@ -102,7 +103,7 @@ public static class ScreenOperationDependencies
         "WarehouseDocuments" when action == "CloseUndeliveredReturn" => ["warehouse-inbound", "readiness"],
         "WarehouseDocuments" when action is "ListReturns" or "InspectReturn" or "PostReturn" or "DisposeReturn" => ["warehouse-inbound"],
         "WarehouseDocuments" when action is "ListDocumentQuarantine" or "ResolveDocumentQuarantine" => ["warehouse-inbound", "warehouse-outbound", "warehouse-transfers"],
-        "WarehouseDocuments" when action == "ProposePickingLot" => ["readiness", "warehouse-outbound"],
+        "WarehouseDocuments" when action is "ProposePickingLot" or "PreviewPickingLotPrice" => ["readiness", "warehouse-outbound"],
         "WarehouseDocuments" when action is "ListPickingLotOffers" or "DecidePickingLot" => ["mobile-rt-orders"],
         "WarehouseDocuments" when action is "ListBackorderStops" or "DecideBackorderStop" => ["mobile-rt-orders"],
         "WarehouseDocuments" when action is "SplitPickingBackorder" or "ProposeBackorderStop" => ["readiness", "warehouse-outbound"],
