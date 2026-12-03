@@ -28,7 +28,7 @@ public sealed class ResourceScopeFilter(IIdentityStore identities, IEntityQueryS
         if (context.ActionDescriptor is not ControllerActionDescriptor action ||
             context.HttpContext.GetEndpoint()?.Metadata.GetMetadata<Microsoft.AspNetCore.Authorization.IAllowAnonymous>() is not null)
         { await next(); return; }
-        if (action.ControllerName is not ("Orders" or "Shipments" or "Deliveries" or "Payments" or "PaymentReceipts" or
+        if (action.ControllerName is not ("Orders" or "Shipments" or "Deliveries" or "Payments" or
             "Refunds" or "Complaints" or "InventoryLocks" or "GoodsReceipts" or "InternalTransfers" or "WarehouseDocuments" or "Retailers"))
         { await next(); return; }
         var user = context.HttpContext.User;
@@ -122,7 +122,7 @@ public sealed class ResourceScopeFilter(IIdentityStore identities, IEntityQueryS
         }
         // Master-data and account management are governed by their operation grants and
         // target-account invariants, rather than transaction ownership.
-        if (action.ControllerName is "Orders" or "Shipments" or "Deliveries" or "Payments" or "PaymentReceipts" or
+        if (action.ControllerName is "Orders" or "Shipments" or "Deliveries" or "Payments" or
             "Refunds" or "Complaints" or "InventoryLocks" or "GoodsReceipts" or "InternalTransfers" or "WarehouseDocuments" or "Retailers")
             foreach (var argument in context.ActionArguments)
                 if (!await References(argument.Value, argument.Key))

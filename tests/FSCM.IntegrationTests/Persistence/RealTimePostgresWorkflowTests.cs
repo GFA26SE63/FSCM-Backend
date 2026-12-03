@@ -192,30 +192,15 @@ public sealed class RealTimePostgresWorkflowTests
         {
             var payment = await Call<PaymentService, PaymentResult>(s => s.GetByOrderAsync(orderId, op, SystemRoles.Operator, default));
             Assert.NotNull(payment.DeliveredDate); Assert.Equal(payment.DeliveredDate.Value.AddDays(14), payment.DueDate);
-            var receiptCount = 1;
-            if (orderId == late.Id)
-            {
-                var partialAmount = Math.Floor(payment.OutstandingAmount / 2);
-                var request = new ConfirmPaymentReceiptData(payment.RetailerId, partialAmount, $"partial:{orderId}",
-                    null, [new ReceiptAllocationData(payment.Id, partialAmount)]);
-                var receipt = await Call<PaymentReceiptService, PaymentReceiptResult>(s => s.ConfirmAsync(request,
-                    $"e2e:partial:{orderId}", op, SystemRoles.Operator, default));
-                var receiptReplay = await Call<PaymentReceiptService, PaymentReceiptResult>(s => s.ConfirmAsync(request,
-                    $"e2e:partial:{orderId}", op, SystemRoles.Operator, default));
-                Assert.Equal(receipt.Id, receiptReplay.Id);
-                payment = await Call<PaymentService, PaymentResult>(s => s.GetByOrderAsync(orderId, op, SystemRoles.Operator, default));
-                Assert.Equal(PaymentStatuses.PartiallyPaid, payment.Status);
-                Assert.Equal(partialAmount, payment.ConfirmedAmount);
-                receiptCount++;
-            }
-            var paid = await Call<PaymentService, PaymentResult>(s => s.CollectAsync(orderId, new("BankTransfer", payment.Version, "E2E bank transfer"), $"e2e:{orderId}", op, SystemRoles.Operator, default));
+            var collection = new CollectPaymentData("BankTransfer", payment.Version, "E2E bank transfer", $"bank:{orderId}", payment.OutstandingAmount);
+            var paid = await Call<PaymentService, PaymentResult>(s => s.CollectAsync(orderId, collection, $"e2e:{orderId}", op, SystemRoles.Operator, default));
             Assert.Equal("Paid", paid.Status); Assert.Equal(0, paid.OutstandingAmount);
             // Simulate a lost collection response: the same request must replay safely.
-            var replay = await Call<PaymentService, PaymentResult>(s => s.CollectAsync(orderId, new("BankTransfer", payment.Version, "E2E bank transfer"), $"e2e:{orderId}", op, SystemRoles.Operator, default));
+            var replay = await Call<PaymentService, PaymentResult>(s => s.CollectAsync(orderId, collection, $"e2e:{orderId}", op, SystemRoles.Operator, default));
             Assert.Equal(paid.Version, replay.Version);
             await Db(async db =>
             {
-                Assert.Equal(receiptCount, await db.PaymentReceiptAllocationRecords.CountAsync(x =>
+                Assert.Equal(1, await db.PaymentReceiptAllocationRecords.CountAsync(x =>
                     db.PaymentRecords.Any(p => p.Id == x.PaymentId && p.SalesOrderId == orderId)));
             });
         }
@@ -793,11 +778,9 @@ public sealed class RealTimePostgresWorkflowTests
         // A 0-day window also means no completion hold, so collecting completes the order and earns points.
         await Collect(main.Id);
         await SetClaimWindowDays(1);
-        Assert.Contains(await Call<ComplaintService, IReadOnlyCollection<ComplaintTarget>>(s => s.ListTargetsAsync(retailerUser, main.Id, default)),
-            target => target.AllocationId == returnTarget.AllocationId);
-        var paidClaim = await Call<ComplaintService, ReceiptDiscrepancy>(s =>
-            s.CreateAsync(retailerUser, returnRequest with { RequestId = Guid.NewGuid(), AffectedQuantity = 1, CartonCodes = null }, default));
-        await Call<ComplaintService, ComplaintResult>(s => s.CancelAsync(paidClaim.Id, retailerUser, default));
+        Assert.Empty(await Call<ComplaintService, IReadOnlyCollection<ComplaintTarget>>(s => s.ListTargetsAsync(retailerUser, main.Id, default)));
+        await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s =>
+            s.CreateAsync(retailerUser, returnRequest with { RequestId = Guid.NewGuid(), AffectedQuantity = 1, CartonCodes = null }, default)));
         await SetClaimWindowDays(0);
         await Db(async db => { var program = await db.LoyaltyProgramRecords.SingleAsync(p => p.Code == "LP-E2E");
             program.SpendAmountPerPoint = 1; program.IsActive = false; program.EndAt = DateTimeOffset.UtcNow.AddMinutes(-1);
@@ -871,10 +854,32 @@ public sealed class RealTimePostgresWorkflowTests
             Assert.Equal(refundCount,await db.ManualRefundRecords.CountAsync());
         });
         await SetClaimWindowDays(1);
-        var replace = await Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser,
+        async Task SetMainPaymentStatus(string status) => await Db(async db =>
+        {
+            var payment = await db.PaymentRecords.SingleAsync(row => row.SalesOrderId == main.Id);
+            payment.Status = status;
+            await db.SaveChangesAsync();
+        });
+
+        // Seed a complaint that could have been filed while the account was still unpaid.
+        // The handling tests below exercise compatibility with such claims on already paid orders.
+        async Task<ReceiptDiscrepancy> CreateLegacyClaim(CreateComplaintData request)
+        {
+            await SetMainPaymentStatus(PaymentStatuses.Unpaid);
+            try
+            {
+                return await Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser, request, default));
+            }
+            finally
+            {
+                await SetMainPaymentStatus(PaymentStatuses.Paid);
+            }
+        }
+
+        var replace = await CreateLegacyClaim(
             new(main.OrderCode, returnTarget.Sku, returnTarget.LabelCode, returnTarget.ExpectedQuantity - 1,
                 "Giao bù một thùng", null, returnTarget.ShipmentId, AllocationId: returnTarget.AllocationId,
-                IssueType: "Shortage", RequestId: Guid.NewGuid()), default));
+                IssueType: "Shortage", RequestId: Guid.NewGuid()));
         var replacement = await Call<ComplaintService, ComplaintResult>(s => s.ResolveAsync(replace.Id, op,
             new("Đồng ý giao bù", true, 1, ResolutionType: "Replacement"), default));
         Assert.Equal("Approved", replacement.ReplacementStatus);
@@ -969,8 +974,8 @@ public sealed class RealTimePostgresWorkflowTests
                 ReferenceCode = main.OrderCode, OccurredAt = DateTimeOffset.UtcNow });
             await db.SaveChangesAsync();
         });
-        var creditReturn = await Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser,
-            returnRequest with { LabelCode = returnedCartonCode, CartonCodes = null, RequestId = Guid.NewGuid(), AffectedQuantity = 2 }, default));
+        var creditReturn = await CreateLegacyClaim(
+            returnRequest with { LabelCode = returnedCartonCode, CartonCodes = null, RequestId = Guid.NewGuid(), AffectedQuantity = 2 });
         await Call<ComplaintService, ComplaintResult>(s => s.ResolveAsync(creditReturn.Id, op,
             new("Đồng ý thu hồi hai thùng", true, 2, ExpectedVersion: creditReturn.Version), default));
         var toReceive = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.OpenReturnAsync(new("Claim", creditReturn.Id),
@@ -1035,8 +1040,8 @@ public sealed class RealTimePostgresWorkflowTests
                     ReceiptConfirmationId = receipt.Id, BatchQrLabelId = id, ScannedAt = DateTimeOffset.UtcNow });
                 await db.SaveChangesAsync();
             });
-            var claim = await Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser,
-                returnRequest with { LabelCode = code, CartonCodes = null, RequestId = Guid.NewGuid(), AffectedQuantity = 1 }, default));
+            var claim = await CreateLegacyClaim(
+                returnRequest with { LabelCode = code, CartonCodes = null, RequestId = Guid.NewGuid(), AffectedQuantity = 1 });
             var approval = await Call<ComplaintService, ComplaintResult>(s => s.ResolveAsync(claim.Id, op,
                 new("Approved exchange", true, 1, ExpectedVersion: claim.Version, ResolutionType: "Replacement"), default));
             var receipt = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.OpenReturnAsync(new("Claim", claim.Id),

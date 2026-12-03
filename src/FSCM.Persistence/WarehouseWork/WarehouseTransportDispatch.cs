@@ -1,4 +1,5 @@
 using System.Data;
+using FSCM.Persistence.DbContexts;
 using FSCM.Application.Features.Picking;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
@@ -58,7 +59,7 @@ public sealed partial class WarehouseWorkService
         if (await db.Set<WarehouseTransfer>().AnyAsync(x => x.SourceIssueDocumentId == issue.Id, ct)) return;
         var now = clock.GetUtcNow();
         var businessDate = FactoryTraceabilityService.VietnamDate(now);
-        var number = await NextWarehouseBusinessNumberAsync("DPL", businessDate, ct);
+        var number = await BusinessDocumentNumbers.NextAsync(db, "DPL", businessDate, ct);
         var code = FormattableString.Invariant($"DPL-{businessDate:yyyyMMdd}-{number:D4}");
         var transfer = new WarehouseTransfer { Id = Guid.NewGuid(), SourceIssueDocumentId = issue.Id,
             TransferCode = code, SourceWarehouseId = issue.WarehouseId,

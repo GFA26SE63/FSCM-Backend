@@ -106,6 +106,8 @@ public sealed class StocktakePostgresTests
         var d = await f.Call(s => s.CreateAsync(input, f.Keeper, "WarehouseKeeper", default));
         var replay = await f.Call(s => s.CreateAsync(input, f.Keeper, "WarehouseKeeper", default));
         Assert.Equal(d.Id, replay.Id);
+        Assert.Matches(@"^KK-\d{8}-0001$", d.Code);
+        Assert.Equal(d.Code, replay.Code);
         await Assert.ThrowsAsync<InventoryOperationException>(() => f.Call(s => s.CreateAsync(input with { Note = "Changed" }, f.Keeper, "WarehouseKeeper", default)));
         await Assert.ThrowsAsync<InventoryOperationException>(() => f.Act(d, "submit"));
         await Assert.ThrowsAsync<InventoryOperationException>(() => f.Count(d, new StocktakeCountData[] { null! }));

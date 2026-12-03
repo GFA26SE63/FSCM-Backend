@@ -9,7 +9,8 @@ public sealed record InspectedPalletRequest(string PalletCode, int ExpectedVersi
 public sealed record PalletReceiptReport(string PalletCode, ReceiptCartonInspection[] Cartons,
     string[]? MissingCartonCodes = null, FactorySupplementHistory[]? Supplements = null,
     string? ReceiptCode = null, string? ReceiptStatus = null, FactoryReplacementDispatch[]? ReplacementDispatches = null,
-    string[]? ReplacementCartonCodes = null, string[]? OutstandingReplacementCartonCodes = null);
+    string? BatchCode = null, string[]? ReplacementCartonCodes = null,
+    string[]? OutstandingReplacementCartonCodes = null);
 
 public sealed partial class WarehouseWorkService
 {
@@ -53,13 +54,28 @@ public sealed partial class WarehouseWorkService
     {
         var d = await Find(id, ct);
         await Access(d.WarehouseId, actor, role, ct);
-        var pallets = await db.Set<FactoryPallet>().AsNoTracking().Where(x => x.ReceiptDocumentId == id && x.ReceiptInspectionJson != null).ToArrayAsync(ct);
+        var pallets = await db.Set<FactoryPallet>().AsNoTracking().Where(x => x.ReceiptDocumentId == id &&
+            (x.ReceiptInspectionJson != null || x.ReceivedAt.HasValue)).OrderBy(x => x.Code).ToArrayAsync(ct);
+        var legacyIds = pallets.Where(pallet => pallet.ReceiptInspectionJson is null).Select(pallet => pallet.Id).ToArray();
+        var legacyRows = legacyIds.Length == 0 ? [] : await (
+            from item in Cartons.AsNoTracking()
+            join carton in db.Set<FactoryCarton>().AsNoTracking() on item.CartonId equals carton.Code
+            where item.DocumentId == id && item.ScannedAt != null && legacyIds.Contains(carton.PalletId)
+            orderby carton.Code
+            select new { carton.PalletId, item.CartonId, item.ReceiptDisposition, item.ReceiptReason, item.QuarantineLocation }
+        ).ToArrayAsync(ct);
+        var legacyCartons = legacyRows.ToLookup(row => row.PalletId, row => new ReceiptCartonInspection(
+            row.CartonId, row.ReceiptDisposition ?? "Accepted", row.ReceiptReason, row.QuarantineLocation));
+        var batchIds = pallets.Select(pallet => pallet.ProductionBatchId).Distinct().ToArray();
+        var batchCodes = await db.Set<FactoryProductionBatch>().AsNoTracking().Where(batch => batchIds.Contains(batch.Id))
+            .ToDictionaryAsync(batch => batch.Id, batch => batch.Code, ct);
         var canReplace = d.Kind == "Receipt" && d.Reason == "Factory" && d.Status is "Open" or "Posted" &&
             !d.OperationKey.StartsWith("factory-supplement:") && d.GoodsReceiptId is null;
         var disposedCodes = canReplace && d.Status == "Posted" ? await FactoryDisposedCartonsAsync(pallets, ct) : [];
         var supplements = await FactorySupplementHistoryAsync(id, ct);
         var dispatches = canReplace && includeReplacementDispatches && pallets.Any(pallet =>
-            ReplacementCartonCodes(ReceiptInspection.Read(pallet.ReceiptInspectionJson!), disposedCodes).Any())
+            pallet.ReceiptInspectionJson is { } inspection &&
+            ReplacementCartonCodes(ReceiptInspection.Read(inspection), disposedCodes).Any())
             ? await factory.ReplacementDispatchesAsync(id, ct) : [];
         var syncStates = await db.Set<FactoryReceiptSupplementSync>().AsNoTracking()
             .Where(row => row.OriginalReceiptDocumentId == id)
@@ -67,7 +83,8 @@ public sealed partial class WarehouseWorkService
             .ToDictionaryAsync(row => row.ReceiptDocumentId, ct);
         return pallets.Select(pallet =>
         {
-            var cartons = ReceiptInspection.Read(pallet.ReceiptInspectionJson!);
+            var cartons = pallet.ReceiptInspectionJson is { } inspection
+                ? ReceiptInspection.Read(inspection) : legacyCartons[pallet.Id].ToArray();
             var received = supplements.Where(row => row.OriginalPalletCode == pallet.Code).Select(row =>
             {
                 var sync = syncStates.GetValueOrDefault(row.ReceiptId);
@@ -75,9 +92,11 @@ public sealed partial class WarehouseWorkService
             }).ToArray();
             var missing = cartons.Where(row => row.Disposition == "Missing").Select(row => row.CartonCode)
                 .Except(received.SelectMany(row => row.CoveredCodes)).ToArray();
-            var replacement = canReplace ? ReplacementCartonCodes(cartons, disposedCodes).ToArray() : [];
+            var replacement = canReplace && pallet.ReceiptInspectionJson is not null
+                ? ReplacementCartonCodes(cartons, disposedCodes).ToArray() : [];
             return new PalletReceiptReport(pallet.Code, cartons, missing, received, d.Code, d.Status,
-                dispatches.Where(row => row.OriginalPalletId == pallet.Id).ToArray(), replacement,
+                dispatches.Where(row => row.OriginalPalletId == pallet.Id).ToArray(),
+                batchCodes.GetValueOrDefault(pallet.ProductionBatchId), replacement,
                 replacement.Except(received.SelectMany(row => row.CoveredCodes)).ToArray());
         }).ToArray();
     }

@@ -43,6 +43,11 @@ public sealed partial class SystemQuery
         [Service] IHttpContextAccessor http, CancellationToken ct) =>
         new DisposalService(db, clock).CandidatesAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
 
+    [Authorize(Policy = "operation:Disposals.Candidates")]
+    public Task<LockedDisposalTarget[]> LockedDisposalTargets([Service] AppDbContext db, [Service] TimeProvider clock,
+        [Service] IHttpContextAccessor http, CancellationToken ct) =>
+        new DisposalService(db, clock).LockedTargetsAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
+
     [Authorize(Policy = "operation:Disposals.Get")]
     public async Task<DisposalResult> DisposalRead(string code, [Service] AppDbContext db, [Service] TimeProvider clock,
         [Service] IHttpContextAccessor http, CancellationToken ct) =>
@@ -81,8 +86,8 @@ public sealed partial class SystemQuery
 
     [Authorize(Policy = "operation:WarehouseDocuments.ReceiptReports")]
     public Task<PalletReceiptReport[]> WarehouseReceiptReports(Guid id, [Service] WarehouseWorkService service,
-        [Service] IHttpContextAccessor http, CancellationToken ct) =>
-        service.ReceiptReportsAsync(id, CurrentUser.Id(http), CurrentUser.Role(http), ct);
+        [Service] IHttpContextAccessor http, CancellationToken ct, bool includeReplacementDispatches = false) =>
+        service.ReceiptReportsAsync(id, CurrentUser.Id(http), CurrentUser.Role(http), ct, includeReplacementDispatches);
 
     [Authorize(Policy = "operation:WarehouseDocuments.PalletScans")]
     public Task<ReceiptPalletScan[]> WarehousePalletScans(Guid id, [Service] WarehouseWorkService service,

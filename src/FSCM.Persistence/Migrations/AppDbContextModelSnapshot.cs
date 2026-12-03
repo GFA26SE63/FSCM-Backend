@@ -948,6 +948,9 @@ namespace FSCM.Persistence.Migrations
                     b.Property<DateTimeOffset?>("InvalidatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("InventoryLockId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("ParentLabelId")
                         .HasColumnType("uuid");
 
@@ -984,6 +987,8 @@ namespace FSCM.Persistence.Migrations
                     b.HasIndex("CurrentWarehouseId");
 
                     b.HasIndex("GoodsReceiptId");
+
+                    b.HasIndex("InventoryLockId");
 
                     b.HasIndex("ParentLabelId");
 
@@ -1750,6 +1755,12 @@ namespace FSCM.Persistence.Migrations
                     b.Property<string>("Note")
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("PalletId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PalletLockGroupId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("ProductId")
                         .HasColumnType("uuid");
 
@@ -1772,6 +1783,10 @@ namespace FSCM.Persistence.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
 
+                    b.Property<string>("TargetCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1787,6 +1802,10 @@ namespace FSCM.Persistence.Migrations
                     b.HasIndex("BatchId");
 
                     b.HasIndex("LockedByUserId");
+
+                    b.HasIndex("PalletId");
+
+                    b.HasIndex("PalletLockGroupId");
 
                     b.HasIndex("ProductId");
 
@@ -7006,6 +7025,11 @@ namespace FSCM.Persistence.Migrations
                         .HasForeignKey("GoodsReceiptId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("FSCM.Domain.Entities.InventoryLock", null)
+                        .WithMany()
+                        .HasForeignKey("InventoryLockId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("FSCM.Domain.Entities.BatchQrLabel", null)
                         .WithMany()
                         .HasForeignKey("ParentLabelId")
@@ -7198,6 +7222,11 @@ namespace FSCM.Persistence.Migrations
                     b.HasOne("FSCM.Domain.Entities.UserAccount", null)
                         .WithMany()
                         .HasForeignKey("LockedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("FSCM.Domain.Entities.WarehousePallet", null)
+                        .WithMany()
+                        .HasForeignKey("PalletId")
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("FSCM.Domain.Entities.Product", null)

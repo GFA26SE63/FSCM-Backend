@@ -677,7 +677,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
 
         try
         {
-            var number = await NextWarehouseBusinessNumberAsync(prefix, today, ct);
+            var number = await BusinessDocumentNumbers.NextAsync(db, prefix, today, ct);
             var candidate = $"{prefix}-{whCode}-{today:yyyyMMdd}-{number:D4}";
             while (await Documents.AnyAsync(x => x.Code == candidate, ct))
             {
@@ -702,31 +702,6 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         }
     }
 
-    private async Task<int> NextWarehouseBusinessNumberAsync(string prefix, DateOnly today, CancellationToken ct)
-    {
-        var connection = db.Database.GetDbConnection();
-        var openedHere = connection.State != ConnectionState.Open;
-        if (openedHere) await connection.OpenAsync(ct);
-        try
-        {
-            await using var command = connection.CreateCommand();
-            command.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
-            command.CommandText = """
-                INSERT INTO "BUSINESS_DOCUMENT_SEQUENCE" ("DocumentType", "BusinessDate", "LastNumber")
-                VALUES (@docType, @businessDate, 1)
-                ON CONFLICT ("DocumentType", "BusinessDate") DO UPDATE
-                SET "LastNumber" = "BUSINESS_DOCUMENT_SEQUENCE"."LastNumber" + 1
-                RETURNING "LastNumber";
-                """;
-            command.Parameters.Add(new NpgsqlParameter<string>("docType", prefix));
-            command.Parameters.Add(new NpgsqlParameter<DateOnly>("businessDate", today));
-            return Convert.ToInt32(await command.ExecuteScalarAsync(ct));
-        }
-        finally
-        {
-            if (openedHere) await connection.CloseAsync();
-        }
-    }
     private static string Hash<T>(T request, Guid actor) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { actor, request }))));
     private async Task<Guid?> Replay<T>(string key, T request, Guid actor, CancellationToken ct)
@@ -758,7 +733,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             (!allowPickingQuarantine || x.Reason != InventoryLockReasons.PickingQuarantine));
         if (!lockByQuantity)
         {
-            if (await locks.AnyAsync(ct))
+            if (await locks.AnyAsync(item => item.TargetCode == null || item.RequiresResolution, ct))
                 throw PickingOperationException.Conflict("Batch đang bị khóa; giải quyết khóa trước khi lấy hàng.");
             return;
         }

@@ -1,7 +1,9 @@
 using FSCM.Application.Features.Picking;
+using FSCM.Application.Features.InventoryLocks;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
+using FSCM.Persistence.InventoryLocks;
 using FSCM.Persistence.WarehouseWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -21,6 +23,64 @@ public sealed class PalletPostgresFactAttribute : FactAttribute
 
 public sealed class WarehousePalletTests
 {
+    [PalletPostgresFact]
+    public async Task Carton_hold_allows_picking_the_unlocked_remainder_then_releases_only_the_held_carton()
+    {
+        await using var f = await Fixture.Create();
+        InventoryLockResult hold;
+        await using (var db = f.Open())
+        {
+            var batch = await db.BatchRecords.SingleAsync();
+            var locks = new InventoryLockService(new InventoryLockStore(db), TimeProvider.System);
+            hold = await locks.CreateAsync(f.Actor, SystemRoles.WarehouseKeeper,
+                new(batch.Id, 0, InventoryLockReasons.Damaged, null, CartonCode: "C1"), default);
+            Assert.Equal(1, hold.LockedQuantity);
+            Assert.False(hold.RequiresResolution);
+        }
+
+        var pallet = await f.Detail("P1");
+        Assert.Equal("Quarantined", Assert.Single(pallet.Cartons, carton => carton.Code == "C1").Status);
+        await f.Call(service => service.PickWarehousePalletAsync(f.Document,
+            new(Guid.NewGuid(), pallet.Code, pallet.ContentToken, "Negative", 4, ["C1"], 1),
+            f.Actor, SystemRoles.WarehouseKeeper, default));
+
+        await using var verify = f.Open();
+        var inventoryLocks = new InventoryLockService(new InventoryLockStore(verify), TimeProvider.System);
+        await inventoryLocks.ReleaseAsync(hold.Id, f.Actor, SystemRoles.WarehouseKeeper, new(hold.Version, null), default);
+        var remaining = Assert.Single((await f.Detail("P1")).Cartons);
+        Assert.Equal("C1", remaining.Code);
+        Assert.Equal("Available", remaining.Status);
+        Assert.Equal(5, (await verify.InventoryBalanceRecords.SingleAsync()).PhysicalQuantity);
+        Assert.Equal(4, await verify.WarehouseDocumentCartons.CountAsync());
+    }
+
+    [PalletPostgresFact]
+    public async Task Pallet_hold_locks_and_releases_all_its_batches_together()
+    {
+        await using var f = await Fixture.Create();
+        await using var db = f.Open();
+        var batch = await db.BatchRecords.SingleAsync();
+        var other = new Batch { Id = Guid.NewGuid(), WarehouseId = batch.WarehouseId, ProductId = batch.ProductId,
+            BatchCode = "B2", Quantity = 1, ProductionDate = batch.ProductionDate.AddDays(-1), ExpirationDate = batch.ExpirationDate,
+            ExpiryStatus = batch.ExpiryStatus, StockStatus = batch.StockStatus, Version = 1 };
+        var onHand = await db.InventoryBalanceRecords.SingleAsync();
+        batch.Quantity--; onHand.PhysicalQuantity--; onHand.AvailableQuantity--;
+        (await db.BatchQrLabelRecords.SingleAsync(label => label.QrCode == "C5")).BatchId = other.Id;
+        db.AddRange(other, new InventoryBalance { Id = Guid.NewGuid(), BatchId = other.Id, PhysicalQuantity = 1,
+            AvailableQuantity = 1, Version = 1 });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var locks = new InventoryLockService(new InventoryLockStore(db), TimeProvider.System);
+        var hold = await locks.CreateAsync(f.Actor, SystemRoles.WarehouseKeeper,
+            new(batch.Id, 0, InventoryLockReasons.Damaged, null, PalletCode: "P1"), default);
+        Assert.Equal(2, await db.InventoryLockRecords.CountAsync());
+        Assert.All((await f.Detail("P1")).Cartons, carton => Assert.Equal("Quarantined", carton.Status));
+        await locks.ReleaseAsync(hold.Id, f.Actor, SystemRoles.WarehouseKeeper, new(hold.Version, null), default);
+        Assert.All((await f.Detail("P1")).Cartons, carton => Assert.Equal("Available", carton.Status));
+        Assert.Equal(0, await db.InventoryLockRecords.CountAsync(item => item.Status == InventoryLockStatuses.Active));
+    }
+
     [PalletPostgresFact]
     public async Task Fifty_carton_pallet_negative_pick_selects_exact_forty_and_retains_scanned_ten()
     {
@@ -246,6 +306,7 @@ public sealed class WarehousePalletTests
         await f.Call(s => s.ResolveDocumentQuarantineAsync(receipt, new(2, cartons[2].Id, true, "Đạt kiểm định"), f.Actor, SystemRoles.Admin, default));
 
         var report = Assert.Single(await Report());
+        Assert.Equal("BID-FACTORY", report.BatchCode);
         Assert.Equal(new[] { codes[0] }, report.MissingCartonCodes);
         Assert.Equal(codes[..2], report.ReplacementCartonCodes);
         Assert.Equal(codes[..2], report.OutstandingReplacementCartonCodes);

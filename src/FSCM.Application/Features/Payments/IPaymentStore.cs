@@ -26,6 +26,8 @@ public interface IPaymentStore
 {
     Task<PaymentView?> FindByOrderAsync(Guid orderId, bool forUpdate, CancellationToken cancellationToken);
     Task<PaymentView?> FindByOperationKeyAsync(string operationKey, CancellationToken cancellationToken);
+    Task<bool> ReceiptReferenceInUseAsync(Guid retailerId, string reference, CancellationToken ct) => Task.FromResult(false);
+    Task LockComplaintStateAsync(CancellationToken ct) => Task.CompletedTask;
     Task<PaymentView?> FindByPayOsOrderCodeAsync(
         long payOsOrderCode, bool forUpdate, CancellationToken cancellationToken);
     Task<PaymentView?> FindByPayOsLinkIdAsync(string linkId, CancellationToken cancellationToken) =>

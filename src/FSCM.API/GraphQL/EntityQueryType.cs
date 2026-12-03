@@ -51,7 +51,7 @@ public static class EntityScreenResources
         "Products" or "ProductReads" or "ProductPrices" => "Products",
         "TransitTables" or "TransitTableBands" or "TransitTimeRules" => "TransitTables",
         "ShelfLifeDiscountTables" or "ShelfLifeDiscountTiers" => "ShelfLifeDiscounts",
-        "Batches" or "InventoryBalances" or "InventoryTransactions" or "ExpirySweepRuns" => "Inventory",
+        "Batches" or "ManagedBatches" or "InventoryBalances" or "InventoryTransactions" or "ExpirySweepRuns" => "Inventory",
         "BatchQrLabels" or "QrLabelEvents" => "QrLabels",
         "DeliveryDispatchPickingReads" or "DeliveryPickingReads" or "PickingLists" or "PickingItems" or "RunPickingLists" or "RunPickingGathers" or "RunPickingSplits" => "PickingLists",
         "Payments" or "PaymentReceipts" or "PaymentReceiptAllocations" => "Payments",

@@ -9,6 +9,9 @@ namespace FSCM.Persistence.Payments;
 
 public sealed class RetailerDebtPayOsStore(AppDbContext db) : IRetailerDebtPayOsStore
 {
+    public Task LockComplaintStateAsync(CancellationToken ct) =>
+        FSCM.Persistence.Complaints.ComplaintStore.LockComplaintStateAsync(db, ct);
+
     public Task<Retailer?> FindRetailerByUserAsync(Guid userId, CancellationToken cancellationToken) =>
         db.RetailerRecords.AsNoTracking().SingleOrDefaultAsync(x => x.UserAccountId == userId, cancellationToken);
 
@@ -24,25 +27,17 @@ public sealed class RetailerDebtPayOsStore(AppDbContext db) : IRetailerDebtPayOs
                     where order.RetailerId == retailerId && payment.Method == OrderPaymentMethods.Credit
                         && payment.Status != PaymentStatuses.Paid
                         && payment.Status != PaymentStatuses.Cancelled
+                        && payment.AdjustedAmount > payment.ConfirmedAmount
                         && !db.RetailerDebtPayOsAllocationRecords.Any(a => a.PaymentId == payment.Id &&
                             db.RetailerDebtPayOsCheckoutRecords.Any(c => c.Id == a.CheckoutId &&
                                 c.Status == RetailerDebtPayOsStatuses.Pending &&
                                 (!c.PayOsExpiredAt.HasValue || c.PayOsExpiredAt > nowUnix)))
                     select new { payment, order };
         if (paymentIds is { Count: > 0 }) query = query.Where(x => paymentIds.Contains(x.payment.Id));
-        var rows = await query.ToArrayAsync(cancellationToken);
-        var orderIds = rows.Select(x => x.order.Id).ToArray();
-        var disputes = await (from d in db.ReceiptDiscrepancyRecords.AsNoTracking()
-                              join i in db.ReceiptDiscrepancyItemRecords.AsNoTracking()
-                                  on d.Id equals i.ReceiptDiscrepancyId
-                              where orderIds.Contains(d.SalesOrderId) && d.ResolvedAt == null
-                              select new { d.SalesOrderId, i.AdjustmentAmount })
+        return await query.Select(row => new ReceiptPaymentView(row.payment, row.order,
+            db.ReceiptDiscrepancyRecords.Any(dispute =>
+                dispute.SalesOrderId == row.order.Id && dispute.ResolvedAt == null)))
             .ToArrayAsync(cancellationToken);
-        return rows.Select(x => new ReceiptPaymentView(
-                x.payment, x.order,
-                disputes.Where(d => d.SalesOrderId == x.order.Id).Sum(d => d.AdjustmentAmount)))
-            .Where(x => x.Payment.AdjustedAmount - x.Payment.ConfirmedAmount - x.OpenDisputedAmount > 0)
-            .ToArray();
     }
 
     public async Task<IReadOnlyCollection<RetailerDebtPayOsCheckout>> ListPendingForPaymentsAsync(
@@ -121,18 +116,14 @@ public sealed class RetailerDebtPayOsStore(AppDbContext db) : IRetailerDebtPayOs
         var allocations = await db.RetailerDebtPayOsAllocationRecords.AsNoTracking()
             .Where(x => x.CheckoutId == checkout.Id).ToArrayAsync(cancellationToken);
         var paymentIds = allocations.Select(x => x.PaymentId).ToArray();
-        var rows = await (from payment in forUpdate ? db.PaymentRecords : db.PaymentRecords.AsNoTracking()
-                          join order in forUpdate ? db.SalesOrderRecords : db.SalesOrderRecords.AsNoTracking()
-                              on payment.SalesOrderId equals order.Id
-                          where paymentIds.Contains(payment.Id)
-                          select new { payment, order }).ToArrayAsync(cancellationToken);
-        var orderIds = rows.Select(x => x.order.Id).ToArray();
-        var disputes = await (from d in db.ReceiptDiscrepancyRecords.AsNoTracking()
-                              join i in db.ReceiptDiscrepancyItemRecords.AsNoTracking() on d.Id equals i.ReceiptDiscrepancyId
-                              where orderIds.Contains(d.SalesOrderId) && d.ResolvedAt == null
-                              select new { d.SalesOrderId, i.AdjustmentAmount }).ToArrayAsync(cancellationToken);
-        var payments = rows.Select(x => new ReceiptPaymentView(x.payment, x.order,
-            disputes.Where(d => d.SalesOrderId == x.order.Id).Sum(d => d.AdjustmentAmount))).ToArray();
+        var payments = await (from payment in forUpdate ? db.PaymentRecords : db.PaymentRecords.AsNoTracking()
+                              join order in forUpdate ? db.SalesOrderRecords : db.SalesOrderRecords.AsNoTracking()
+                                  on payment.SalesOrderId equals order.Id
+                              where paymentIds.Contains(payment.Id)
+                              select new ReceiptPaymentView(payment, order,
+                                  db.ReceiptDiscrepancyRecords.Any(dispute =>
+                                      dispute.SalesOrderId == order.Id && dispute.ResolvedAt == null)))
+            .ToArrayAsync(cancellationToken);
         return new(checkout, retailer, allocations, payments);
     }
 }
