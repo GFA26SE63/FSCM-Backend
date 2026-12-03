@@ -158,5 +158,7 @@ public sealed class WarehouseConfigurationStore(AppDbContext dbContext) : IWareh
         join location in dbContext.MapLocationRecords.AsNoTracking()
             on warehouse.Id equals location.WarehouseId into locations
         from location in locations.DefaultIfEmpty()
-        select new WarehouseView(warehouse, location);
+        join region in dbContext.RegionRecords.AsNoTracking() on warehouse.RegionId equals region.Id into regions
+        from region in regions.DefaultIfEmpty()
+        select new WarehouseView(warehouse, location, region == null ? null : region.Name);
 }

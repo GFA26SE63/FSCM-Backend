@@ -61,8 +61,9 @@ public sealed partial class DisposalService
         var lockIds = selection.Select(item => item.Row.Hold.Id).Distinct().ToArray();
         var holds = await db.InventoryLockRecords.Where(hold => lockIds.Contains(hold.Id)).ToArrayAsync(ct);
         var quantity = holds.Sum(hold => hold.LockedQuantity);
+        EnsureBatchQuantityMatchesBalance(batch, balance);
         if (holds.Length != lockIds.Length || holds.Any(hold => hold.Status != InventoryLockStatuses.Active || hold.RequiresResolution) ||
-            balance.PhysicalQuantity != batch.Quantity || quantity > balance.PhysicalQuantity - balance.ReservedQuantity)
+            quantity > balance.PhysicalQuantity - balance.ReservedQuantity)
             throw InventoryOperationException.Conflict("Tồn, giữ chỗ hoặc khóa hàng đã thay đổi. Tải lại danh sách trước khi hủy.");
 
         foreach (var portion in selection.GroupBy(item => item.Target))
