@@ -10,13 +10,14 @@ public sealed class InventoryReasonSettings(IWarehouseConfigurationStore store)
     public const string LockKey = "inventory.lock_reasons";
     public const string DisposalKey = "inventory.disposal_reasons";
 
+    private static readonly StockLockReasonOption OtherLockReason = new(InventoryLockReasons.Other, "Khác", true);
     private static readonly StockLockReasonOption[] DefaultLockReasons =
     [
         new(InventoryLockReasons.Expired, "Hết hạn sử dụng", true),
         new(InventoryLockReasons.Damaged, "Hàng bị hư hỏng", true),
         new(InventoryLockReasons.QualityHold, "Chờ kiểm tra chất lượng", true),
         new(InventoryLockReasons.Recall, "Thu hồi hàng", true),
-        new(InventoryLockReasons.Other, "Lý do khác", true)
+        OtherLockReason
     ];
     private static readonly string[] DefaultDisposalReasons =
         ["Hết hạn", "Hư hỏng", "Không đạt chất lượng", "Thu hồi"];
@@ -57,9 +58,8 @@ public sealed class InventoryReasonSettings(IWarehouseConfigurationStore store)
             if (!InventoryLockReasons.All.Contains(code) || !codes.Add(code) || label.Length is < 1 or > 100 ||
                 label.Any(char.IsControl) || !labels.Add(label))
                 throw InvalidLockReasons();
-            reasons.Add(new(code, label, enabled.GetBoolean()));
+            reasons.Add(code == InventoryLockReasons.Other ? OtherLockReason : new(code, label, enabled.GetBoolean()));
         }
-        if (!reasons.Any(reason => reason.Enabled)) throw InvalidLockReasons();
         return reasons.ToArray();
     }
 
@@ -84,7 +84,7 @@ public sealed class InventoryReasonSettings(IWarehouseConfigurationStore store)
 
     private static WarehouseConfigurationOperationException InvalidLockReasons() =>
         WarehouseConfigurationOperationException.Validation(
-            "Giữ đủ các mã lý do khóa, nhập tên khác nhau (1–100 ký tự) và bật ít nhất một lý do.");
+            "Giữ đủ các mã lý do khóa và nhập tên khác nhau (1–100 ký tự).");
 
     private static WarehouseConfigurationOperationException InvalidDisposalReasons() =>
         WarehouseConfigurationOperationException.Validation(
