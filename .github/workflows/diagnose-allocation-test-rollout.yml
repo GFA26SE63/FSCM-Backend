@@ -1,38 +1,44 @@
-name: Check allocation test rollout
+name: Verify FSCM Test shipment rollout
 on:
   push:
-    branches: [test/allocation-rollout-diagnostics-20261203]
+    branches: [test/verify-shipment-rollout-20261204]
 permissions: {}
 jobs:
-  inspect:
+  verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 55
     steps:
-      - name: Read Azure test build and stage status
+      - name: Wait for the exact FSCM Test Azure deployment
         shell: bash
         env:
           AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
         run: |
           set -euo pipefail
           base='https://dev.azure.com/workinghaidoan2901/FSCM/_apis/build'
-          sha='f65fa055dac256e124664781a9b5bf2f82e5dd47'
-          build="$(curl --fail --silent --show-error --user ":$AZURE_DEVOPS_PAT" "${base}/builds?branchName=refs%2Fheads%2Fdevelop&queryOrder=queueTimeDescending&%24top=50&api-version=7.1" |
-            jq -c --arg sha "$sha" '[.value[] | select(.sourceVersion == $sha and .repository.name == "FSCM-Backend")] | first // empty')"
-          if [ -z "$build" ]; then
-            echo "No Azure pipeline run has been scheduled for the test commit."
-            exit 0
-          fi
-          echo "$build" | jq '{id,status,result,queueTime,startTime,finishTime}'
-          build_id="$(echo "$build" | jq -r '.id')"
-          echo "Azure build page: https://dev.azure.com/workinghaidoan2901/FSCM/_build/results?buildId=$build_id"
-          curl --fail --silent --show-error --user ":$AZURE_DEVOPS_PAT" "${base}/builds/$build_id/timeline?api-version=7.1" |
-            jq -r '.records[] | select(.type == "Stage" or .type == "Job" or .result == "failed") | [.name,.state,(.result // "pending")] | @tsv'
-          curl --fail --silent --show-error --user ":$AZURE_DEVOPS_PAT" "${base}/builds?branchName=refs%2Fheads%2Fdevelop&queryOrder=queueTimeDescending&%24top=10&api-version=7.1" |
-            jq -r '.value[] | select(.repository.name == "FSCM-Backend") | [.id,.status,.result,.startTime,.finishTime] | @tsv'
-          task_log="$(curl --fail --silent --show-error --user ":$AZURE_DEVOPS_PAT" "${base}/builds/$build_id/timeline?api-version=7.1" |
-            jq -r '[.records[] | select(.type == "Task" and .state == "inProgress" and .name == "Test backend") | .log.id] | first // empty')"
-          if [ -n "$task_log" ]; then
-            curl --fail --silent --show-error --user ":$AZURE_DEVOPS_PAT" -H 'Accept: text/plain' "${base}/builds/$build_id/logs/$task_log?api-version=7.1" |
-              awk '/Starting test execution|Passed!|Failed!|Total tests:|Test Run (Successful|Failed)/ {print}' |
-              tail -15
-          fi
+          sha='303b574509d516b16792889ff8164d8bd6ca9651'
+          api() { curl --fail --silent --show-error --max-time 25 --retry 2 --user ":$AZURE_DEVOPS_PAT" "$1"; }
+          previous=''
+          for attempt in $(seq 1 100); do
+            build="$(api "${base}/builds?branchName=refs%2Fheads%2Fdevelop&queryOrder=queueTimeDescending&%24top=40&api-version=7.1" |
+              jq -c --arg sha "$sha" '[.value[] | select(.sourceVersion == $sha and .repository.name == "FSCM-Backend")] | first // empty')"
+            if [[ -n "$build" ]]; then
+              id="$(jq -r '.id' <<< "$build")"
+              status="$(jq -r '.status' <<< "$build")"
+              timeline="$(api "$base/builds/$id/timeline?api-version=7.1")"
+              stages="$(jq -c '[.records[] | select(.type == "Stage") | {name,state,result}]' <<< "$timeline")"
+              if [[ "$stages" != "$previous" ]]; then
+                jq '{id, sourceVersion, status, result}' <<< "$build"
+                printf 'Azure build: https://dev.azure.com/workinghaidoan2901/FSCM/_build/results?buildId=%s\n%s\n' "$id" "$stages"
+                previous="$stages"
+              fi
+              if [[ "$status" == completed ]]; then
+                jq -e '.result == "succeeded"' <<< "$build" >/dev/null
+                jq -e 'any(.records[]; .type == "Task" and .name == "Deploy API package (clean)" and .result == "succeeded")' <<< "$timeline" >/dev/null
+                jq -r '.records[] | select(.type == "Stage" or .name == "Deploy API package (clean)") | [.name,.state,.result] | @tsv' <<< "$timeline"
+                exit 0
+              fi
+            fi
+            sleep 30
+          done
+          echo 'Timed out waiting for the deployment.'
+          exit 1
