@@ -444,6 +444,9 @@ public sealed partial class WarehouseConfigurationService(
 
         switch (key)
         {
+            case FSCM.Application.Features.Retailers.RetailerTypeSettings.Key:
+                FSCM.Application.Features.Retailers.RetailerTypeSettings.Parse(value);
+                break;
             case InventoryReasonSettings.LockKey:
                 InventoryReasonSettings.ParseLockReasons(value);
                 break;

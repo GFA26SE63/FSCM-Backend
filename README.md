@@ -372,6 +372,10 @@ The action is recorded as `AllocationRunClosed` in the existing `AuditLog` table
 so no migration is needed. A run that is still awaiting approval, planning,
 failed or already closed cannot create a second close audit.
 
+## Retailer models
+
+Authenticated web and mobile forms read `retailerModelTypes { code label enabled }` through GraphQL. Admin publishes the array under `retailer.model_types` through `PUT /api/v1/configurations/batch`. The built-in options apply until a version is published. Codes are case-sensitive on declarations, limited to 30 characters, and stored on the retailer record. Rename the label or disable an option to keep the code stable. New declarations and changes to a retailer's model require an enabled option. An existing retailer can keep its saved model when its other details are edited.
+
 ## Quote acceptance and PO gate (CH-02/03/05/10)
 
 When real-time allocation succeeds, the API issues a `SalesOrderQuote`. Its `ExpiresAt`

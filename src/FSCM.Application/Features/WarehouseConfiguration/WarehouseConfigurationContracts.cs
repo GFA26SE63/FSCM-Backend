@@ -125,6 +125,7 @@ public static class BusinessConfigurationKeys
             [BackgroundJobSettings.InventoryOutboxKey] = new("object", "Xử lý thông báo lô hết hạn"),
             [BackgroundJobSettings.OrderDeadlineKey] = new("object", "Kiểm tra hạn báo giá và thanh toán trả trước"),
             [RetailerCreditTermDays] = new("array", "Danh sách số ngày kỳ hạn công nợ được phép cấp cho nhà bán lẻ"),
+            [FSCM.Application.Features.Retailers.RetailerTypeSettings.Key] = new("array", "Danh sách loại mô hình nhà bán lẻ"),
             [InventoryReasonSettings.LockKey] = new("array", "Danh sách lý do khóa hàng thủ công"),
             [InventoryReasonSettings.DisposalKey] = new("array", "Danh sách lý do lập phiếu hủy hàng"),
             [AllocationWeights] = new("object", "Trọng số chấm điểm phân bổ theo hạn sử dụng, khoảng cách và độ phủ"),

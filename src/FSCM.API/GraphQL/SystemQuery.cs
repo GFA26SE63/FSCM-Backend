@@ -27,6 +27,11 @@ namespace FSCM.API.GraphQL;
 public sealed partial class SystemQuery
 {
     [Authorize]
+    public Task<IReadOnlyList<FSCM.Application.Features.Retailers.RetailerModelOption>> RetailerModelTypes(
+        [Service] FSCM.Application.Features.Retailers.RetailerService service, CancellationToken ct) =>
+        service.ModelTypesAsync(ct);
+
+    [Authorize]
     public Task<int[]> RetailerCreditTermDays(
         [Service] FSCM.Application.Features.Retailers.RetailerService service, CancellationToken ct) =>
         service.CreditTermDaysAsync(ct);
