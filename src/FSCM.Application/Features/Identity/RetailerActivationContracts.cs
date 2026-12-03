@@ -57,6 +57,9 @@ public sealed record OtpVerificationResult(string SetupToken, DateTimeOffset Exp
 
 public interface ITransactionalEmailSender
 {
+    Task SendPasswordSecurityAsync(PasswordSecurityEmail email, CancellationToken ct) =>
+        throw new NotSupportedException("Password security email is not supported by this sender.");
+
     Task SendRetailerActivationOtpAsync(string recipientEmail, string recipientName, string otp, CancellationToken cancellationToken);
     Task SendRetailerActivationOtpAsync(string recipientEmail, string recipientName, string otp, RetailerOtpPolicy policy, CancellationToken ct) =>
         SendRetailerActivationOtpAsync(recipientEmail, recipientName, otp, ct);

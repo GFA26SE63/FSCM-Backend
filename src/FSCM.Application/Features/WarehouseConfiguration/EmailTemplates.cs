@@ -15,10 +15,24 @@ public static partial class EmailTemplates
     public const string AccountCreatedKey = "email.retailer_account_created";
     public const string OtpKey = "email.retailer_activation_otp";
     public const string PasswordResetKey = "email.password_reset";
+    public const string FailedPasswordKey = "email.failed_password";
+    public const string AccountLockedKey = "email.account_locked";
     public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public static readonly IReadOnlyDictionary<string, EmailTemplate> Defaults = new Dictionary<string, EmailTemplate>
     {
+        [FailedPasswordKey] = new("Cảnh báo nhập sai mật khẩu FSCM", """
+            Xin chào {{recipientName}},
+            Có lần nhập sai mật khẩu cho tài khoản FSCM của bạn lúc {{occurredAt}}.
+            Đã nhập sai {{failedAttempts}}/{{maxFailedAttempts}} lần; còn {{remainingAttempts}} lần trước khi khóa {{lockoutMinutes}} phút.
+            Nếu không phải bạn thực hiện, vui lòng đặt lại mật khẩu hoặc liên hệ quản trị viên.
+            """),
+        [AccountLockedKey] = new("Tài khoản FSCM tạm thời bị khóa", """
+            Xin chào {{recipientName}},
+            Tài khoản FSCM của bạn bị khóa sau {{failedAttempts}} lần nhập sai mật khẩu lúc {{occurredAt}}.
+            Thời gian khóa {{lockoutMinutes}} phút, đến {{lockedUntil}}.
+            Nếu không phải bạn thực hiện, vui lòng đặt lại mật khẩu hoặc liên hệ quản trị viên.
+            """),
         [AccountCreatedKey] = new("Tài khoản FSCM của bạn đã được tạo", """
             Tài khoản FSCM đã được tạo
 
@@ -58,6 +72,8 @@ public static partial class EmailTemplates
     private static readonly IReadOnlyDictionary<string, (string[] Allowed, string Required)> Variables =
         new Dictionary<string, (string[] Allowed, string Required)>
         {
+            [FailedPasswordKey] = (["recipientName", "occurredAt", "failedAttempts", "maxFailedAttempts", "remainingAttempts", "lockoutMinutes"], "{{failedAttempts}}"),
+            [AccountLockedKey] = (["recipientName", "occurredAt", "failedAttempts", "maxFailedAttempts", "remainingAttempts", "lockoutMinutes", "lockedUntil"], "{{lockedUntil}}"),
             [AccountCreatedKey] = ([.. new[] { "recipientName", "retailerName", "retailerCode", "phone" }, .. OtpPolicyVariables], "{{phone}}"),
             [OtpKey] = ([.. new[] { "recipientName", "otp" }, .. OtpPolicyVariables], "{{otp}}"),
             [PasswordResetKey] = (["recipientName", "resetLink", "resetLifetimeMinutes"], "{{resetLink}}")
@@ -105,6 +121,14 @@ public static partial class EmailTemplates
             template = ParseAndValidate(key, document.RootElement);
         }
         if (key == PasswordResetKey) return RenderPasswordReset(template, values);
+        if (key is FailedPasswordKey or AccountLockedKey)
+        {
+            string ReplaceSecurity(string text) => Placeholder().Replace(text, match => values[match.Groups[1].Value]);
+            var securitySubject = string.Concat(ReplaceSecurity(template.Subject).Select(c => char.IsControl(c) ? ' ' : c));
+            var securityBody = WebUtility.HtmlEncode(ReplaceSecurity(template.Body))
+                .Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "<br />");
+            return new(securitySubject, $"<div style=\"font-family:Arial,sans-serif;max-width:560px;margin:auto\">{securityBody}</div>");
+        }
         policy ??= await new RetailerOtpSettings(store).ReadAsync(ct);
         var replacements = new Dictionary<string, string>(values)
         {

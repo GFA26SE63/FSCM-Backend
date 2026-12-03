@@ -10,10 +10,9 @@ public sealed class IdentityService(
     IIdentityStore store,
     IPasswordHasher passwordHasher,
     IIdentityTokenProvider tokenProvider,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    PasswordSecurityService? passwordSecurity = null)
 {
-    private const int LockoutThreshold = 5;
-    private static readonly TimeSpan LockoutDuration = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan ActivationTokenLifetime = TimeSpan.FromHours(24);
     public async Task<LoginLookupResult> LookupLoginAsync(string identifier, CancellationToken cancellationToken)
     {
@@ -60,7 +59,7 @@ public sealed class IdentityService(
 
         if (!passwordHasher.Verify(password, credential.PasswordHash))
         {
-            await RecordFailedPasswordAsync(credential, now, cancellationToken);
+            await RecordFailedPasswordAsync(user, credential, now, cancellationToken);
             throw IdentityOperationException.InvalidCredentials();
         }
 
@@ -318,22 +317,34 @@ public sealed class IdentityService(
             throw IdentityOperationException.AccountLocked();
         if (!passwordHasher.Verify(currentPassword.Trim(), credential.PasswordHash))
         {
-            await RecordFailedPasswordAsync(credential, now, ct);
+            await RecordFailedPasswordAsync(user, credential, now, ct);
             throw IdentityOperationException.Validation("Mật khẩu hiện tại không đúng.");
         }
         return (user, credential);
     }
 
-    private async Task RecordFailedPasswordAsync(UserCredential credential, DateTimeOffset now, CancellationToken ct)
+    private async Task RecordFailedPasswordAsync(UserAccount user, UserCredential credential, DateTimeOffset now, CancellationToken ct)
     {
-        credential.FailedLoginCount++;
-        credential.UpdatedAt = now;
-        if (credential.FailedLoginCount >= LockoutThreshold)
+        var policy = passwordSecurity is null ? new PasswordSecurityPolicy() : await passwordSecurity.ReadAsync(ct);
+        if (credential.LockoutEndAt <= now)
         {
             credential.FailedLoginCount = 0;
-            credential.LockoutEndAt = now.Add(LockoutDuration);
+            credential.LockoutEndAt = null;
+        }
+        credential.FailedLoginCount++;
+        var failedAttempts = credential.FailedLoginCount;
+        credential.UpdatedAt = now;
+        if (credential.FailedLoginCount >= policy.MaxFailedAttempts)
+        {
+            credential.FailedLoginCount = 0;
+            credential.LockoutEndAt = now.AddMinutes(policy.LockoutMinutes);
         }
         await store.SaveChangesAsync(ct);
+        if (passwordSecurity is not null)
+        {
+            await passwordSecurity.NotifyAsync(new(user.Email, user.FullName, failedAttempts,
+                policy.MaxFailedAttempts, policy.LockoutMinutes, now, credential.LockoutEndAt), policy, ct);
+        }
     }
 
     public async Task<AuthenticatedUser> GetCurrentUserAsync(
@@ -366,10 +377,11 @@ public sealed class IdentityService(
         var normalizedRole = string.IsNullOrWhiteSpace(query.Role) ? null : query.Role.Trim();
         if (normalizedRole is not null && !await store.RoleExistsAsync(normalizedRole, cancellationToken))
             throw IdentityOperationException.Validation("Role filter is invalid.");
-        var normalizedQuery = query with { Search = query.Search?.Trim(), Role = normalizedRole };
+        var now = timeProvider.GetUtcNow();
+        var normalizedQuery = query with { Search = query.Search?.Trim(), Role = normalizedRole, LockoutAsOf = now };
         var result = await store.ListUsersAsync(normalizedQuery, cancellationToken);
         var lockouts = await store.GetLoginLockoutsAsync(result.Items.Select(user => user.Id).ToArray(),
-            timeProvider.GetUtcNow(), cancellationToken);
+            now, cancellationToken);
         return new PagedUserResult(
             result.Items.Select(user => ToUserSummary(user) with
             {
@@ -514,16 +526,35 @@ public sealed class IdentityService(
         {
             await RevokeActiveRefreshTokensAsync(userId, now, cancellationToken);
         }
-        else if (!oldIsActive && await store.FindCredentialAsync(userId, cancellationToken) is { } credential)
-        {
-            credential.FailedLoginCount = 0;
-            credential.LockoutEndAt = null;
-            credential.UpdatedAt = now;
-        }
 
         AddAudit(user.Id, actorUserId, isActive ? "Activated" : "Deactivated",
             new { IsActive = oldIsActive }, new { user.IsActive }, normalizedReason);
         await store.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task UnlockLoginAsync(Guid userId, string? reason, DateTimeOffset? expectedLockedUntil,
+        Guid actorUserId, CancellationToken ct)
+    {
+        var normalizedReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+        if (normalizedReason is null || normalizedReason.Length > 2000)
+            throw IdentityOperationException.Validation("Lý do gỡ khóa đăng nhập phải có từ 1 đến 2000 ký tự.");
+        if (expectedLockedUntil is null)
+            throw IdentityOperationException.Validation("Cần cung cấp thời hạn khóa đã xem. Vui lòng tải lại tài khoản.");
+        _ = await store.FindUserByIdAsync(userId, ct)
+            ?? throw IdentityOperationException.NotFound("User account was not found.");
+        var credential = await store.FindCredentialAsync(userId, ct);
+        var now = timeProvider.GetUtcNow();
+        // Replays and already expired locks do not reset subsequent failed attempts.
+        if (credential?.LockoutEndAt is not { } lockedUntil || lockedUntil <= now) return;
+        if (lockedUntil != expectedLockedUntil)
+            throw IdentityOperationException.Conflict("Trạng thái khóa đăng nhập đã thay đổi. Vui lòng tải lại tài khoản.");
+        var before = new { credential.FailedLoginCount, credential.LockoutEndAt };
+        credential.FailedLoginCount = 0;
+        credential.LockoutEndAt = null;
+        credential.UpdatedAt = now;
+        AddAudit(userId, actorUserId, "LoginLockoutCleared", before,
+            new { credential.FailedLoginCount, credential.LockoutEndAt }, normalizedReason);
+        await store.SaveChangesAsync(ct);
     }
 
     public async Task AssignWarehouseAsync(

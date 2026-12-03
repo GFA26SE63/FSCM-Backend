@@ -149,9 +149,9 @@ public sealed class EntityQuery(EntityQueryAccess access)
     public Task<PagedUserResult> UserReads(
         [Service] IdentityService service, string? search = null, string? role = null,
         bool? isActive = null, int page = 1, int pageSize = 20,
-        string sort = "desc",
+        string sort = "desc", bool? temporarilyLocked = null,
         CancellationToken cancellationToken = default) =>
-        service.ListUsersAsync(new UserListQuery(search, role, isActive, page, pageSize, sort), cancellationToken);
+        service.ListUsersAsync(new UserListQuery(search, role, isActive, page, pageSize, sort, temporarilyLocked), cancellationToken);
 
     public Task<AuthenticatedUser> UserRead(Guid id, [Service] IdentityService service,
         CancellationToken cancellationToken = default) => service.GetCurrentUserAsync(id, cancellationToken);
