@@ -374,8 +374,13 @@ failed or already closed cannot create a second close audit.
 
 ## Quote acceptance and PO gate (CH-02/03/05/10)
 
-After an Admin approves a plan version, the API creates a 24-hour `SalesOrderQuote` revision
-for every fully allocated order. The retailer reads it through `GET /api/v1/quotes/orders/{orderId}`
+When real-time allocation succeeds, the API issues a `SalesOrderQuote`. Its `ExpiresAt`
+is set at issuance using `quote.response_window_minutes` (1–43,200 minutes, default 1,440).
+Administrators read this key through GraphQL `businessConfigurations { key value }` and
+publish an integer with `PUT /api/v1/configurations/batch`. Existing quotes retain their
+stored expiry. The enabled `jobs.order_deadline` worker marks unanswered quotes as
+`QuoteExpired` and releases their reservations at its next sweep. The retailer reads the
+quote through `GET /api/v1/quotes/orders/{orderId}`
 and must call `POST /api/v1/quotes/{id}/accept` (or `/reject`) with the current version before
 execution. Accepting creates one `PurchaseOrder` snapshot using the order's payment method;
 `POST /api/v1/allocation-runs/{runId}/picking-lists` refuses any order without an accepted quote

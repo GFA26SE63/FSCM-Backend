@@ -273,10 +273,14 @@ public sealed class S1BMasterDataApiTests
             .GetProperty("businessConfigurations").EnumerateArray()).GetProperty("key").GetString());
 
         client.DefaultRequestHeaders.Authorization = Bearer(identity.Admin, identity);
-        // Admin sees stored rows plus email templates and the three authentication policies.
+        // Admin also sees the built-in configuration defaults.
         var expectedAdminRows = warehouseStore.Current.Count +
-            FSCM.Application.Features.WarehouseConfiguration.EmailTemplates.Defaults.Count + 3;
-        Assert.Equal(expectedAdminRows, (await client.GetFromJsonAsync<JsonElement>("/api/v1/configurations")).GetArrayLength());
+            FSCM.Application.Features.WarehouseConfiguration.EmailTemplates.Defaults.Count + 4;
+        var adminRows = await client.GetFromJsonAsync<JsonElement>("/api/v1/configurations");
+        Assert.Equal(expectedAdminRows, adminRows.GetArrayLength());
+        var quoteWindow = Assert.Single(adminRows.EnumerateArray(),
+            row => row.GetProperty("key").GetString() == BusinessConfigurationKeys.QuoteResponseWindowMinutes);
+        Assert.Equal(BusinessConfigurationKeys.DefaultQuoteResponseWindowMinutes, quoteWindow.GetProperty("value").GetInt32());
         var adminGraphResponse = await client.PostAsJsonAsync("/graphql", new
         {
             query = "query { businessConfigurations { key value version } }"

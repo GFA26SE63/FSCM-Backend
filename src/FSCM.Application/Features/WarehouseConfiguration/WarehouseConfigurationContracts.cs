@@ -104,6 +104,9 @@ public static class BusinessConfigurationKeys
     public const string SalesKpi = "reporting.sales_kpi";
     public const string DemoFastScanEnabled = "demo.fast_scan_enabled";
     public const string PayOsLinkLifetimeMinutes = "payment.payos_link_lifetime_minutes";
+    public const string QuoteResponseWindowMinutes = "quote.response_window_minutes";
+    public const int DefaultQuoteResponseWindowMinutes = 1440;
+    public const int MaxQuoteResponseWindowMinutes = 43200;
     public const int MaxPayOsLinkLifetimeMinutes = 10080;
 
     public static readonly IReadOnlyDictionary<string, BusinessConfigurationDefinition> Supported =
@@ -133,6 +136,7 @@ public static class BusinessConfigurationKeys
             [OrderStepCartons] = new("integer", "Bước số lượng thùng hợp lệ khi tạo đơn hàng"),
             [OrderCompletionGraceDays] = new("integer", "Số ngày chờ không phát sinh khiếu nại sau khi giao trước khi hoàn tất đơn và cộng điểm"),
             [PayOsLinkLifetimeMinutes] = new("integer", "Thời hạn link/QR thanh toán PayOS tính bằng phút; 0 là không đặt hạn"),
+            [QuoteResponseWindowMinutes] = new("integer", "Thời gian chờ nhà bán lẻ phản hồi báo giá mới, tính bằng phút"),
             [DemoFastScanEnabled] = new("boolean","Hiện nút Quét nhanh (demo) ở màn nhập kho, xuất kho và màn nhận hàng của nhà bán lẻ")
         };
 }

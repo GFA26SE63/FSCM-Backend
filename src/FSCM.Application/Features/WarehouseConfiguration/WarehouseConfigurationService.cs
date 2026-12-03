@@ -314,6 +314,11 @@ public sealed partial class WarehouseConfigurationService(
             results.Add(new(Guid.Empty, PasswordSecurityPolicy.Key,
                 JsonSerializer.SerializeToElement(new PasswordSecurityPolicy(), EmailTemplates.JsonOptions),
                 BusinessConfigurationKeys.Supported[PasswordSecurityPolicy.Key].Description, "object", 0, true, null, DateTimeOffset.UnixEpoch));
+        const string quoteWindowKey = BusinessConfigurationKeys.QuoteResponseWindowMinutes;
+        if (results.All(item => item.Key != quoteWindowKey))
+            results.Add(new(Guid.Empty, quoteWindowKey,
+                JsonSerializer.SerializeToElement(BusinessConfigurationKeys.DefaultQuoteResponseWindowMinutes),
+                BusinessConfigurationKeys.Supported[quoteWindowKey].Description, "integer", 0, true, null, DateTimeOffset.UnixEpoch));
         return results;
     }
 
@@ -497,6 +502,12 @@ public sealed partial class WarehouseConfigurationService(
             case BusinessConfigurationKeys.OrderCompletionGraceDays:
                 if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var graceDays) || graceDays < 0)
                     throw WarehouseConfigurationOperationException.Validation("Order completion grace days must be a non-negative integer.");
+                break;
+            case BusinessConfigurationKeys.QuoteResponseWindowMinutes:
+                if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var quoteMinutes) ||
+                    quoteMinutes is < 1 or > BusinessConfigurationKeys.MaxQuoteResponseWindowMinutes)
+                    throw WarehouseConfigurationOperationException.Validation(
+                        $"Thời gian chờ phản hồi báo giá phải là số nguyên từ 1 đến {BusinessConfigurationKeys.MaxQuoteResponseWindowMinutes} phút.");
                 break;
             case BusinessConfigurationKeys.PayOsLinkLifetimeMinutes:
                 if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var linkMinutes) ||
