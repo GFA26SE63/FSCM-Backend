@@ -141,8 +141,14 @@ public sealed class RealTimePostgresWorkflowTests
         Assert.Equal(.7m, main.AllocationAudit.Weights.ShelfLife);
         Assert.Equal(System.Text.Json.JsonValueKind.String, System.Text.Json.JsonSerializer.SerializeToElement(main.AllocationAudit)
             .GetProperty("Lines")[0].GetProperty("Filters")[0].GetProperty("Reason").ValueKind);
-        Assert.NotEmpty(main.AllocationAudit.Lines.Single().Filters);
+        var initialFilters = main.AllocationAudit.Lines.Single().Filters;
+        Assert.Equal(2, initialFilters.Count);
+        Assert.All(initialFilters, row => Assert.Equal(48m, row.AvailableQuantity));
         Assert.Contains(main.AllocationAudit.Lines.Single().Scores, s => s.Selected);
+        var reread = await Call<OrderService, OrderDetailResult>(s =>
+            s.GetAsync(main.Id, op, SystemRoles.Operator, default));
+        Assert.NotNull(reread.AllocationAudit);
+        Assert.Equal(initialFilters.ToArray(), reread.AllocationAudit.Lines.Single().Filters.ToArray());
         var shortage = await Create(1, OrderStatuses.OutOfStock);
         await Db(async db =>
         {

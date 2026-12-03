@@ -160,7 +160,10 @@ public sealed class AllocationRunPlanningReport5Tests
     [Fact]
     public async Task Order_audit_keeps_only_delivery_checks_and_saves_score_inputs()
     {
-        var fixture = new Fixture([0m, 25m, 20m, 16m], distances: [1_000m, 30_001m, null, 30_000m]);
+        var fixture = new Fixture([0m, 25m, 20m, 25m, 20m],
+            distances: [1_000m, 30_001m, null, 30_000m, 1_000m],
+            reserved: [0m, 0m, 0m, 3m, 0m], locked: [0m, 0m, 0m, 6m, 0m],
+            expiredBatchIndex: 4);
 
         await fixture.Service.AllocateAsync(fixture.Order.Id, fixture.ActorId, default);
 
@@ -174,6 +177,11 @@ public sealed class AllocationRunPlanningReport5Tests
         Assert.Equal("LOT-PLANNING-4", filter.BatchCode);
         Assert.Equal(AllocationFilterStage.Delivery, filter.Stage);
         Assert.Equal(16m, filter.AvailableQuantity);
+        Assert.Equal(12m, fixture.Balances[3].AvailableQuantity);
+        fixture.Balances[3].AvailableQuantity = 0m;
+        var reread = AllocationAudit.Read(Assert.Single(fixture.Store.Runs).AlgorithmSettings);
+        Assert.NotNull(reread);
+        Assert.Equal(16m, Assert.Single(Assert.Single(reread.Lines).Filters).AvailableQuantity);
         Assert.Equal(30_000m, filter.DistanceMeters);
         var score = Assert.Single(line.Scores);
         Assert.Equal(filter.BatchId, score.BatchId);
@@ -193,7 +201,8 @@ public sealed class AllocationRunPlanningReport5Tests
         public RealTimeAllocationService Service { get; }
 
         public Fixture(decimal[]? availableQuantities = null, bool includeUnfulfillableSecondLine = false,
-            decimal?[]? distances = null)
+            decimal?[]? distances = null, decimal[]? reserved = null, decimal[]? locked = null,
+            int? expiredBatchIndex = null)
         {
             availableQuantities ??= [20m];
             var product = new Product
@@ -211,12 +220,13 @@ public sealed class AllocationRunPlanningReport5Tests
             {
                 Id = Guid.NewGuid(), ProductId = product.Id, WarehouseId = warehouses[index].Id,
                 BatchCode = $"LOT-PLANNING-{index + 1}", ProductionDate = new DateOnly(2026, 11, 1),
-                ExpirationDate = new DateOnly(2026, 12, 15).AddDays(index), Quantity = quantity
+                ExpirationDate = expiredBatchIndex == index ? new DateOnly(2026, 11, 17) : new DateOnly(2026, 12, 15).AddDays(index),
+                Quantity = quantity
             }).ToArray();
             Balances = batches.Select((batch, index) => new InventoryBalance
             {
                 Id = Guid.NewGuid(), BatchId = batch.Id, PhysicalQuantity = availableQuantities[index],
-                AvailableQuantity = availableQuantities[index], ReservedQuantity = 0m,
+                AvailableQuantity = availableQuantities[index] - (reserved?[index] ?? 0m), ReservedQuantity = reserved?[index] ?? 0m,
                 Version = 1, UpdatedAt = AcceptedAt
             }).ToArray();
             RegionIds = warehouses.Select(item => item.RegionId).ToArray();
@@ -250,7 +260,8 @@ public sealed class AllocationRunPlanningReport5Tests
                 });
             }
             var candidates = batches.Select((batch, index) =>
-                new RealTimeInventoryCandidate(batch, Balances[index], warehouses[index], product, null, null)).ToArray();
+                new RealTimeInventoryCandidate(batch, Balances[index], warehouses[index], product, null, null,
+                    locked?[index] ?? 0m)).ToArray();
             Store = new RecordingStore(new(Order, lines, null, candidates, 1));
             var discounts = new ShelfLifeDiscountService(new NoDiscountStore(), new FixedClock(AcceptedAt));
             Service = new RealTimeAllocationService(Store, new AllocationPricingService(discounts),
