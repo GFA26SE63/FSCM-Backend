@@ -46,6 +46,18 @@ public sealed class FactoryInboundQueueTests
     }
 
     [Fact]
+    public async Task Missing_replacement_dispatch_route_is_a_gateway_failure()
+    {
+        using var http = new HttpClient(new QueueHandler(_ => new(HttpStatusCode.NotFound)))
+            { BaseAddress = new Uri("https://factory.test/") };
+        var error = await Assert.ThrowsAsync<PickingOperationException>(() =>
+            new FactoryHttpGateway(http).ReplacementDispatchesAsync(Guid.NewGuid(), default));
+        Assert.Equal("bad_gateway", error.Code);
+        Assert.Contains("số liệu xuất bù", error.Message);
+        await AssertProblemStatus(error, 502);
+    }
+
+    [Fact]
     public async Task Gateway_sends_only_the_requested_warehouse_scope_and_deserializes_the_fixed_destination()
     {
         var warehouse = Guid.NewGuid();

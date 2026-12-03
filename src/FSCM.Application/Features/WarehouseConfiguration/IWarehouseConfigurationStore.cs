@@ -2,7 +2,7 @@ using FSCM.Domain.Entities;
 
 namespace FSCM.Application.Features.WarehouseConfiguration;
 
-public sealed record WarehouseView(Warehouse Warehouse, MapLocation? Location);
+public sealed record WarehouseView(Warehouse Warehouse, MapLocation? Location, string? RegionName = null);
 public sealed record WarehouseKeeperView(Guid WarehouseId, Guid UserId, string FullName, string Email);
 public sealed record MlorView(
     RetailerProductMlor Mlor,

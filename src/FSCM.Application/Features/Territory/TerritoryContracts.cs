@@ -45,7 +45,10 @@ public sealed record RetailerTerritoryAssignmentResult(
     string SalesGroupCode,
     DateTimeOffset AssignedAt,
     DateTimeOffset? UnassignedAt,
-    bool IsActive);
+    bool IsActive)
+{
+    public string? RetailerStatus { get; init; }
+}
 
 public sealed record TerritoryOrderAccessResult(
     Guid UserId,

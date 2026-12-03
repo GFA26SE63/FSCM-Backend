@@ -11,7 +11,7 @@ public sealed record CreateStocktakeData(Guid OperationId, Guid WarehouseId, Gui
 public sealed record StocktakeCountData(Guid LineId, decimal? ActualQuantity, string? Reason, Guid[]? CountedLabelIds);
 public sealed record SaveStocktakeCountsData(int ExpectedVersion, StocktakeCountData[] Lines);
 public sealed record StocktakeActionData(int ExpectedVersion, string? Note);
-public sealed record StocktakeWarehouse(Guid Id, string Code, string Name);
+public sealed record StocktakeWarehouse(Guid Id, string Code, string Name, Guid? RegionId = null, string? RegionName = null);
 public sealed record StocktakeCandidate(Guid BatchId, string BatchCode, string Sku, string ProductName,
     DateOnly ExpirationDate, decimal PhysicalQuantity, decimal ReservedQuantity, decimal LockedQuantity, bool QrTracked);
 public sealed record StocktakePage(StocktakeResult[] Items, int TotalCount, int Page, int PageSize);

@@ -167,6 +167,17 @@ public sealed class DynamicScreenAuthorizationTests
     }
 
     [Fact]
+    public void Transfer_dispatch_goods_uses_the_same_read_grant_as_the_dispatch_list()
+    {
+        const string goods = nameof(EntityQuery.TransferDispatchGoodsRead);
+        const string dispatches = nameof(EntityQuery.WarehouseTransfers);
+        Assert.Equal(
+            EntityReadOperations.For(dispatches, EntityScreenResources.For(dispatches)),
+            EntityReadOperations.For(goods, EntityScreenResources.For(goods)));
+        Assert.Equal(("InternalTransfers", "List"), EntityReadOperations.For(goods, EntityScreenResources.For(goods)));
+    }
+
+    [Fact]
     public void Every_business_controller_and_entity_field_has_a_known_screen_contract()
     {
         foreach (var controller in typeof(ScreenPermissionMap).Assembly.GetTypes()

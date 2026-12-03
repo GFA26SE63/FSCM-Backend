@@ -463,6 +463,10 @@ public sealed partial class ShipmentService(
                 row.Balance.AvailableQuantity = row.Balance.PhysicalQuantity - row.Balance.ReservedQuantity;
                 row.Balance.Version++;
                 row.Balance.UpdatedAt = now;
+                row.Batch.Quantity = row.Balance.PhysicalQuantity;
+                row.Batch.StockStatus = row.Batch.Quantity == 0 ? BatchStockStatuses.Depleted : BatchStockStatuses.InStock;
+                row.Batch.Version++;
+                row.Batch.UpdatedAt = now;
 
                 foreach (var hold in row.Holds)
                 {

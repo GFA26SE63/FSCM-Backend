@@ -327,7 +327,7 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
         var batchIds = parts.Select(item => item.BatchId).Distinct().ToArray();
         var allocationIds = parts.Select(item => item.AllocationId).Distinct().ToArray();
 
-        var batches = await dbContext.BatchRecords.AsNoTracking()
+        var batches = await dbContext.BatchRecords.AsTracking()
             .Where(item => batchIds.Contains(item.Id))
             .ToDictionaryAsync(item => item.Id, cancellationToken);
         var balances = await dbContext.InventoryBalanceRecords
