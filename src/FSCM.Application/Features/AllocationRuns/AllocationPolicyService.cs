@@ -67,7 +67,7 @@ public class AllocationPolicyService(IOrderStore store, DeliveryEtaService eta, 
             var arrival = route is { IsWithinServingDistance: true } ? route.Breakdown.EstimatedArrivalAt : (DateTimeOffset?)null;
             return new BatchCandidate(p.Batch.Id, p.Batch.BatchCode, p.Warehouse.Id, p.Warehouse.Code,
                 BatchExpiration.ExclusiveEnd(p.Batch.ExpirationDate),
-                p.IssuableQuantity, route?.DistanceMeters ?? 0, arrival,
+                p.IssuableQuantityAt(at), route?.DistanceMeters ?? 0, arrival,
                 arrival.HasValue ? DateOnly.FromDateTime(arrival.Value.ToOffset(TimeSpan.FromHours(7)).DateTime) : null);
         }).ToArray();
     }
