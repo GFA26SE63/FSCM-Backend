@@ -1,6 +1,7 @@
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Application.Features.QrLabels;
+using FSCM.Application.Features.WarehouseConfiguration;
 
 namespace FSCM.Application.Features.InventoryLocks;
 
@@ -12,7 +13,7 @@ namespace FSCM.Application.Features.InventoryLocks;
 /// (and the order is sent to "needs handling"), avoiding double-counting lock vs reserved.
 /// Physical OnHand is only reduced later by a write-off document (F47).
 /// </summary>
-public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider timeProvider)
+public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider timeProvider, InventoryReasonSettings? reasonSettings = null)
 {
     public async Task<InventoryLockResult> CreateAsync(
         Guid actorUserId, string actorRole, CreateInventoryLockData data, CancellationToken cancellationToken)
@@ -34,6 +35,9 @@ public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider
         var context = await store.FindBatchContextAsync(data.BatchId, cancellationToken)
             ?? throw InventoryLockOperationException.NotFound("Batch was not found.");
         await EnsureWarehouseAccessAsync(actorUserId, actorRole, context.Batch.WarehouseId, cancellationToken);
+        if (reasonSettings is not null && !(await reasonSettings.LockReasonsAsync(cancellationToken))
+                .Any(option => option.Code == reason && option.Enabled))
+            throw InventoryLockOperationException.Validation("Lý do khóa hàng đã ngừng sử dụng. Vui lòng chọn lý do khác.");
 
         InventoryLock primary;
         var now = timeProvider.GetUtcNow();

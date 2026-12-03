@@ -1,6 +1,7 @@
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.InventoryLocks;
 using FSCM.Application.Features.QrLabels;
+using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Persistence.DbContexts;
 using FSCM.Persistence.Inventory;
 using FSCM.Persistence.WarehouseWork;
@@ -10,6 +11,14 @@ namespace FSCM.API.GraphQL;
 
 public sealed partial class SystemQuery
 {
+    [Authorize(Policy = "operation:InventoryLocks.Create")]
+    public Task<IReadOnlyList<StockLockReasonOption>> InventoryLockReasonOptions(
+        [Service] InventoryReasonSettings settings, CancellationToken ct) => settings.LockReasonsAsync(ct);
+
+    [Authorize(Policy = "operation:Disposals.Create")]
+    public Task<IReadOnlyList<string>> DisposalReasonOptions(
+        [Service] InventoryReasonSettings settings, CancellationToken ct) => settings.DisposalReasonsAsync(ct);
+
     [Authorize(Policy = "operation:Inventory.List")]
     public Task<IReadOnlyCollection<BatchInventoryResult>> BatchInventoryReads(
         Guid? warehouseId, Guid? productId, bool includeExpired, [Service] InventoryService service,

@@ -439,6 +439,12 @@ public sealed partial class WarehouseConfigurationService(
 
         switch (key)
         {
+            case InventoryReasonSettings.LockKey:
+                InventoryReasonSettings.ParseLockReasons(value);
+                break;
+            case InventoryReasonSettings.DisposalKey:
+                InventoryReasonSettings.ParseDisposalReasons(value);
+                break;
             case RetailerOtpPolicy.Key:
                 RetailerOtpPolicy.Parse(value);
                 break;
