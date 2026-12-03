@@ -165,6 +165,9 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [HttpGet("picking-shortages")]
     public Task<PickingShortageQueueRow[]> ListPickingShortages(CancellationToken ct) =>
         service.ListOpenPickingShortagesAsync(Role, ct);
+    [HttpPost("{id:guid}/picking-shortages/{shortageId:guid}/lot-price-preview")]
+    public Task<PickingLotPrice?> PreviewPickingLotPrice(Guid id, Guid shortageId, ProposePickingLotRequest request, CancellationToken ct) =>
+        service.PreviewPickingLotPriceAsync(id, shortageId, request, Actor, Role, ct);
     [HttpPost("{id:guid}/picking-shortages/{shortageId:guid}/lot-offer")]
     public Task<PickingLotOffer> ProposePickingLot(Guid id, Guid shortageId, ProposePickingLotRequest request, CancellationToken ct) =>
         service.ProposePickingLotAsync(id, shortageId, request, Actor, Role, ct);

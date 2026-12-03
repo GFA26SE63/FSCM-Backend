@@ -34,7 +34,7 @@ public sealed record WarehouseWorkResult(WarehouseDocument Document,
 /// <summary>Document orchestration shares the allocation/picking stock ledger and QR event history.</summary>
 public sealed partial class WarehouseWorkService(AppDbContext db, InventoryService inventory,
     CurrentPickingService picking, ShipmentService shipments, QrLabelService qrLabels, TimeProvider clock, FactoryTraceabilityService factory,
-    AllocationDeliveryGuard? deliveryGuard = null)
+    AllocationDeliveryGuard? deliveryGuard = null, AllocationPricingService? allocationPricing = null)
 {
     private DbSet<WarehouseDocument> Documents => db.Set<WarehouseDocument>();
     private DbSet<WarehouseDocumentLine> Lines => db.Set<WarehouseDocumentLine>();
