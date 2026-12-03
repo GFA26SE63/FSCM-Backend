@@ -1,0 +1,56 @@
+name: Verify return flow test rollout
+
+on:
+  push:
+    branches: [test/verify-return-flow-deploy-20261204]
+    paths: [.github/workflows/verify-return-flow-test.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    steps:
+      - name: Observe Azure test migration and deployment
+        shell: bash
+        env:
+          AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+          SOURCE_SHA: 49e77389150010a0ff6830ef66db4d2caa45771e
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && -n "$AZURE_DEVOPS_PAT" ]]
+          base=https://dev.azure.com/workinghaidoan2901/FSCM/_apis/build
+          list="$base/builds?branchName=refs%2Fheads%2Fdevelop&queryOrder=queueTimeDescending&%24top=25&api-version=7.1"
+          query() { curl --fail --silent --show-error --retry 2 --max-time 25 --user ":$AZURE_DEVOPS_PAT" "$1"; }
+          previous=
+          for ((attempt=1; attempt<=110; attempt++)); do
+            build=$(query "$list" | jq -c --arg sha "$SOURCE_SHA" '[.value[]|select(.sourceVersion==$sha and .repository.name=="FSCM-Backend")]|first // empty')
+            if [[ -n "$build" ]]; then
+              id=$(jq -r .id <<<"$build")
+              status=$(jq -r .status <<<"$build")
+              result=$(jq -r '.result // "pending"' <<<"$build")
+              url="https://dev.azure.com/workinghaidoan2901/FSCM/_build/results?buildId=$id"
+              timeline=$(query "$base/builds/$id/timeline?api-version=7.1")
+              stages=$(jq -r '.records[]|select(.type=="Stage")|[.name,.state,(.result // "-")]|@tsv' <<<"$timeline")
+              progress=$(printf '%s\n%s' "$id $status $result" "$stages")
+              if [[ "$progress" != "$previous" ]]; then
+                printf '%s\n%s\n' "$url" "$progress"
+                previous=$progress
+              fi
+              if [[ "$status" == completed ]]; then
+                printf 'Azure test deployment %s at %s\n' "$result" "$url" >> "$GITHUB_STEP_SUMMARY"
+                jq -r '.records[]|select((.name|startswith("Apply pending migrations")) or .name=="Deploy API package (clean)")|[.name,.state,.result]|@tsv' <<<"$timeline"
+                [[ "$result" == succeeded ]]
+                jq -e '.records|any(.name=="Deploy API package (clean)" and .result=="succeeded")' <<<"$timeline" >/dev/null
+                curl --fail --silent --show-error --retry 4 --max-time 20 'https://app-fmcg-api-dev-e4f6bdg2h2bfehbq.southeastasia-01.azurewebsites.net/health'
+                exit 0
+              fi
+            elif [[ -z "$previous" ]]; then
+              echo 'Waiting for the develop commit to reach Azure.'
+              previous=waiting
+            fi
+            sleep 22
+          done
+          exit 2
