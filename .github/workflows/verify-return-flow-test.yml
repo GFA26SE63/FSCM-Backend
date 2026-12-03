@@ -17,7 +17,7 @@ jobs:
         shell: bash
         env:
           AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
-          SOURCE_SHA: 49e77389150010a0ff6830ef66db4d2caa45771e
+          SOURCE_SHA: 15695cc686910de9dec24b794d65c687df989edd
         run: |
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && -n "$AZURE_DEVOPS_PAT" ]]
