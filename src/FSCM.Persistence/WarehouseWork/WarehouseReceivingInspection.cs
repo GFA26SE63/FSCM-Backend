@@ -8,7 +8,8 @@ namespace FSCM.Persistence.WarehouseWork;
 public sealed record InspectedPalletRequest(string PalletCode, int ExpectedVersion, ReceiptCartonInspection[] Cartons, Guid? ScanId = null, FactorySupplementRequest? Supplement = null);
 public sealed record PalletReceiptReport(string PalletCode, ReceiptCartonInspection[] Cartons,
     string[]? MissingCartonCodes = null, FactorySupplementHistory[]? Supplements = null,
-    string? ReceiptCode = null, string? ReceiptStatus = null, FactoryReplacementDispatch[]? ReplacementDispatches = null);
+    string? ReceiptCode = null, string? ReceiptStatus = null, FactoryReplacementDispatch[]? ReplacementDispatches = null,
+    string[]? ReplacementCartonCodes = null, string[]? OutstandingReplacementCartonCodes = null);
 
 public sealed partial class WarehouseWorkService
 {
@@ -53,9 +54,12 @@ public sealed partial class WarehouseWorkService
         var d = await Find(id, ct);
         await Access(d.WarehouseId, actor, role, ct);
         var pallets = await db.Set<FactoryPallet>().AsNoTracking().Where(x => x.ReceiptDocumentId == id && x.ReceiptInspectionJson != null).ToArrayAsync(ct);
+        var canReplace = d.Kind == "Receipt" && d.Reason == "Factory" && d.Status is "Open" or "Posted" &&
+            !d.OperationKey.StartsWith("factory-supplement:") && d.GoodsReceiptId is null;
+        var disposedCodes = canReplace && d.Status == "Posted" ? await FactoryDisposedCartonsAsync(pallets, ct) : [];
         var supplements = await FactorySupplementHistoryAsync(id, ct);
-        var dispatches = includeReplacementDispatches && pallets.Any(pallet =>
-            ReceiptInspection.Read(pallet.ReceiptInspectionJson!).Any(row => row.Disposition == "Missing"))
+        var dispatches = canReplace && includeReplacementDispatches && pallets.Any(pallet =>
+            ReplacementCartonCodes(ReceiptInspection.Read(pallet.ReceiptInspectionJson!), disposedCodes).Any())
             ? await factory.ReplacementDispatchesAsync(id, ct) : [];
         var syncStates = await db.Set<FactoryReceiptSupplementSync>().AsNoTracking()
             .Where(row => row.OriginalReceiptDocumentId == id)
@@ -71,8 +75,10 @@ public sealed partial class WarehouseWorkService
             }).ToArray();
             var missing = cartons.Where(row => row.Disposition == "Missing").Select(row => row.CartonCode)
                 .Except(received.SelectMany(row => row.CoveredCodes)).ToArray();
+            var replacement = canReplace ? ReplacementCartonCodes(cartons, disposedCodes).ToArray() : [];
             return new PalletReceiptReport(pallet.Code, cartons, missing, received, d.Code, d.Status,
-                dispatches.Where(row => row.OriginalPalletId == pallet.Id).ToArray());
+                dispatches.Where(row => row.OriginalPalletId == pallet.Id).ToArray(), replacement,
+                replacement.Except(received.SelectMany(row => row.CoveredCodes)).ToArray());
         }).ToArray();
     }
 }

@@ -207,6 +207,50 @@ public sealed class WarehousePalletTests
         Assert.Empty(await db.RolePermissionRecords.Where(p => p.RoleId == ordinary.Id && p.PermissionKey.StartsWith("api:WarehousePallets.")).ToArrayAsync());
     }
 
+    [PalletPostgresFact]
+    public async Task Factory_replacement_counts_missing_and_disposed_cartons_but_never_released_or_pending_damage()
+    {
+        await using var f = await Fixture.Create();
+        var receipt = Guid.NewGuid();
+        var productionId = Guid.NewGuid();
+        var palletId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var date = DateOnly.FromDateTime(now.AddHours(7).DateTime);
+        var codes = new[] { "CID-MISSING", "CID-DISPOSED", "CID-RELEASED", "CID-PENDING" };
+        var cartons = codes.Select((code, index) => new FactoryCarton
+            { Id = Guid.NewGuid(), PalletId = palletId, Code = code, Sequence = index + 1 }).ToArray();
+        await using (var db = f.Open())
+        {
+            var batch = await db.BatchRecords.SingleAsync();
+            batch.FactoryProductionBatchId = productionId;
+            batch.WarehouseReceiptDate = date;
+            db.AddRange(
+                new WarehouseDocument { Id = receipt, WarehouseId = f.Warehouse, Code = "PNK-FACTORY", Kind = "Receipt",
+                    Reason = "Factory", CreatedByUserId = f.Actor, OperationKey = "factory-test", Status = "Posted", CreatedAt = now, PostedAt = now },
+                new FactoryProductionBatch { Id = productionId, Code = "BID-FACTORY", FactoryCode = "F1", ProductionLine = "A",
+                    DailySequence = 1, ProductId = batch.ProductId, Sku = "SKU1", ProductName = "Milk", UnitsPerCarton = 2,
+                    ProductionDate = date.AddDays(-1), ExpirationDate = date.AddDays(30), OperationKey = "bid-test", CreatedByUserId = f.Actor, CreatedAt = now },
+                new WarehouseDocumentLine { Id = Guid.NewGuid(), DocumentId = receipt, BatchId = batch.Id, BatchCode = batch.BatchCode,
+                    ProductId = batch.ProductId, Sku = "SKU1" },
+                new FactoryPallet { Id = palletId, ProductionBatchId = productionId, Code = "PID-FACTORY", Status = "Received",
+                    DestinationWarehouseId = f.Warehouse, ReceiptDocumentId = receipt, ReceivedAt = now,
+                    ReceiptInspectionJson = System.Text.Json.JsonSerializer.Serialize(codes.Select((code, index) =>
+                        new ReceiptCartonInspection(code, index == 0 ? "Missing" : "Damaged", "Kiểm đếm", index == 0 ? null : "Q01"))) });
+            db.AddRange(cartons);
+            await db.SaveChangesAsync();
+        }
+
+        Task<PalletReceiptReport[]> Report() => f.Call(s => s.ReceiptReportsAsync(receipt, f.Actor, SystemRoles.Admin, default));
+        Assert.Equal(new[] { codes[0] }, Assert.Single(await Report()).OutstandingReplacementCartonCodes);
+        await f.Call(s => s.ResolveDocumentQuarantineAsync(receipt, new(1, cartons[1].Id, false, "Tiêu hủy"), f.Actor, SystemRoles.Admin, default));
+        await f.Call(s => s.ResolveDocumentQuarantineAsync(receipt, new(2, cartons[2].Id, true, "Đạt kiểm định"), f.Actor, SystemRoles.Admin, default));
+
+        var report = Assert.Single(await Report());
+        Assert.Equal(new[] { codes[0] }, report.MissingCartonCodes);
+        Assert.Equal(codes[..2], report.ReplacementCartonCodes);
+        Assert.Equal(codes[..2], report.OutstandingReplacementCartonCodes);
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         public Guid Actor = Guid.NewGuid(), Warehouse = Guid.NewGuid(), OtherWarehouse = Guid.NewGuid(), Document = Guid.NewGuid();
