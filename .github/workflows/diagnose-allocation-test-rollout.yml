@@ -15,7 +15,7 @@ jobs:
         run: |
           set -euo pipefail
           base='https://dev.azure.com/workinghaidoan2901/FSCM/_apis/build'
-          sha='d53160cb484713ff4f1aebff0f60466763812937'
+          sha='49e77389150010a0ff6830ef66db4d2caa45771e'
           api() { curl --fail --silent --show-error --max-time 25 --retry 2 --user ":$AZURE_DEVOPS_PAT" "$1"; }
           previous=''
           for attempt in $(seq 1 100); do
@@ -42,4 +42,5 @@ jobs:
           done
           echo 'Timed out waiting for the deployment.'
           exit 1
+
 
