@@ -10,6 +10,7 @@ using FSCM.Application.Features.Quotes;
 using FSCM.Application.Features.Reports;
 using FSCM.Application.Features.Refunds;
 using FSCM.Application.Features.Shipments;
+using FSCM.Application.Features.Storage;
 using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
@@ -38,6 +39,23 @@ public sealed class PostgresWorkflowFactAttribute : FactAttribute
 
 public sealed class RealTimePostgresWorkflowTests
 {
+    private sealed class CollectionPhotoStorage : IImageStorage
+    {
+        public const string Key = "claim/collection-proof.jpg";
+        public bool IsConfigured { get; set; }
+        public int UploadCount { get; private set; }
+
+        public Task<StoredImage> UploadAsync(ImageCategory category, ImageUpload upload, CancellationToken ct)
+        {
+            Assert.Equal(ImageCategory.ClaimEvidence, category);
+            UploadCount++;
+            return Task.FromResult(new StoredImage(Key, upload.FileName, upload.ContentType, upload.SizeBytes));
+        }
+
+        public Task DeleteAsync(ImageCategory category, string blobKey, CancellationToken ct) => throw new NotSupportedException();
+        public string GetReadUrl(ImageCategory category, string blobKey) => throw new NotSupportedException();
+    }
+
     private sealed class CrashAllocator : IRealTimeAllocationService
     {
         public Task AllocateAsync(Guid order, Guid actor, CancellationToken ct) => throw new InvalidOperationException("Simulated process interruption after SO commit.");
@@ -912,10 +930,31 @@ public sealed class RealTimePostgresWorkflowTests
             replacementVehicle = (await db.VehicleRecords.FirstAsync(row => row.WarehouseId == batch.WarehouseId && row.IsActive)).Id;
             await db.SaveChangesAsync();
         });
+        async Task<ShipmentResult> PickReplacement(Guid claimId, int version, string code)
+        {
+            var waiting = Assert.Single(await Call<WarehouseWorkService, ReplacementIssueCandidate[]>(s =>
+                s.ListReplacementIssuesAsync(op, SystemRoles.Admin, default)), row => row.ClaimId == claimId);
+            Assert.Empty(waiting.PickedCartons);
+            await Assert.ThrowsAsync<PickingOperationException>(() =>
+                Call<WarehouseWorkService, ShipmentResult>(s => s.IssueReplacementAsync(claimId,
+                    new(version, [code]), op, SystemRoles.Admin, default)));
+            var saved = await Call<WarehouseWorkService, ReplacementPickingResult>(s => s.SaveReplacementPickingAsync(claimId,
+                new(waiting.PickingVersion, [code]), op, SystemRoles.Admin, default));
+            Assert.Equal(code, Assert.Single(saved.PickedCartons).QrCode);
+            Assert.True(saved.PickingVersion > waiting.PickingVersion);
+            var resumed = Assert.Single(await Call<WarehouseWorkService, ReplacementIssueCandidate[]>(s =>
+                s.ListReplacementIssuesAsync(op, SystemRoles.Admin, default)), row => row.ClaimId == claimId);
+            Assert.Equal(saved.PickingVersion, resumed.PickingVersion);
+            Assert.Equal(code, Assert.Single(resumed.PickedCartons).QrCode);
+            await Assert.ThrowsAsync<PickingOperationException>(() =>
+                Call<WarehouseWorkService, ReplacementPickingResult>(s => s.SaveReplacementPickingAsync(claimId,
+                    new(waiting.PickingVersion, []), op, SystemRoles.Admin, default)));
+            return await Call<WarehouseWorkService, ShipmentResult>(s => s.IssueReplacementAsync(claimId,
+                new(version, [code]), op, SystemRoles.Admin, default));
+        }
         async Task<ShipmentResult> DispatchReplacement(int version, string code)
         {
-            var issued = await Call<WarehouseWorkService, ShipmentResult>(s => s.IssueReplacementAsync(replace.Id,
-                new(version, [code]), op, SystemRoles.Admin, default));
+            var issued = await PickReplacement(replace.Id, version, code);
             var assigned = await Call<ShipmentService, ShipmentResult>(s => s.AssignAsync(issued.Id,
                 new(replacementDriver, replacementVehicle, issued.Version), SystemRoles.Operator, default, op));
             return await Call<ShipmentService, ShipmentResult>(s => s.DispatchAsync(issued.Id, new(assigned.Version), op, SystemRoles.Operator, default));
@@ -986,9 +1025,28 @@ public sealed class RealTimePostgresWorkflowTests
             new("Đồng ý thu hồi hai thùng", true, 2, ExpectedVersion: creditReturn.Version), default));
         var toReceive = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.OpenReturnAsync(new("Claim", creditReturn.Id),
             op, SystemRoles.Operator, default));
-        var pickedUp = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.CollectReturnAsync(toReceive.Id,
-            new(toReceive.Version, "POD đã thu hồi"), op, SystemRoles.Operator, default));
+        var collectionStorage = new CollectionPhotoStorage();
+        var collectionImages = new ImageUploadService(collectionStorage);
+        await using var collectionPhotoStream = new MemoryStream([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00]);
+        var collectionPhoto = new ImageUpload(collectionPhotoStream, "pickup.jpg", "image/jpeg", collectionPhotoStream.Length);
+        Task<WarehouseReturnResult> CollectPhoto(int version, string role) =>
+            Call<WarehouseWorkService, WarehouseReturnResult>(s => s.CollectReturnWithPhotoAsync(
+                toReceive.Id, version, op, role, collectionPhoto, collectionImages, default));
+        Task<string?> CollectionPhotoKey() => Call<WarehouseWorkService, string?>(s =>
+            s.GetReturnCollectionPhotoAsync(toReceive.Id, op, SystemRoles.Operator, default));
+        await Assert.ThrowsAsync<ImageStorageException>(() => CollectPhoto(toReceive.Version, SystemRoles.Operator));
+        Assert.Null(await CollectionPhotoKey());
+        await Db(async db => Assert.Equal("Open", (await db.Set<WarehouseReturnReceipt>().SingleAsync(row => row.Id == toReceive.Id)).Status));
+        collectionStorage.IsConfigured = true;
+        await Assert.ThrowsAsync<PickingOperationException>(() => CollectPhoto(toReceive.Version, SystemRoles.WarehouseKeeper));
+        await Assert.ThrowsAsync<PickingOperationException>(() => CollectPhoto(toReceive.Version + 1, SystemRoles.Operator));
+        Assert.Equal(0, collectionStorage.UploadCount);
+
+        var pickedUp = await CollectPhoto(toReceive.Version, SystemRoles.Operator);
         Assert.Equal("Collected", pickedUp.Status);
+        Assert.Equal(CollectionPhotoStorage.Key, await CollectionPhotoKey());
+        Assert.Equal(pickedUp.Version, (await CollectPhoto(toReceive.Version, SystemRoles.Operator)).Version);
+        Assert.Equal(1, collectionStorage.UploadCount);
         var isolated = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.InspectReturnAsync(toReceive.Id,
             new(pickedUp.Version, returnedCartonCode, "Quarantined", "Bao bì hỏng", "KHU-CACH-LY", Quantity: 1), op, SystemRoles.Admin, default));
         var incompleteReturn = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.PostReturnAsync(toReceive.Id,
@@ -1109,8 +1167,7 @@ public sealed class RealTimePostgresWorkflowTests
             partialClaim.ApprovedQuantity = 2;
             await db.SaveChangesAsync();
         });
-        var waivedIssue = await Call<WarehouseWorkService, ShipmentResult>(s => s.IssueReplacementAsync(waivedClaim.Id,
-            new(waivedClaim.Version, [waivedStock]), op, SystemRoles.Admin, default));
+        var waivedIssue = await PickReplacement(waivedClaim.Id, waivedClaim.Version, waivedStock);
         Assert.Equal(1m, waivedIssue.TotalQuantity);
         async Task ReceiveWaived(ShipmentResult issued, string code)
         {
@@ -1127,8 +1184,7 @@ public sealed class RealTimePostgresWorkflowTests
         var partialReplacement = Assert.Single(await Call<WarehouseWorkService, ReplacementIssueCandidate[]>(s =>
             s.ListReplacementIssuesAsync(op, SystemRoles.Admin, default)), row => row.ClaimId == waived.Claim.Id);
         Assert.Equal(1m, partialReplacement.OutstandingQuantity);
-        var nextWaivedIssue = await Call<WarehouseWorkService, ShipmentResult>(s => s.IssueReplacementAsync(waived.Claim.Id,
-            new(partialReplacement.Version, [nextWaivedStock]), op, SystemRoles.Admin, default));
+        var nextWaivedIssue = await PickReplacement(waived.Claim.Id, partialReplacement.Version, nextWaivedStock);
         await ReceiveWaived(nextWaivedIssue, nextWaivedStock);
         var completedWaiver = await Call<ComplaintService, ComplaintResult>(s => s.GetAsync(waived.Claim.Id, retailerUser, SystemRoles.Retailer, default));
         Assert.Equal("Resolved", completedWaiver.Status);

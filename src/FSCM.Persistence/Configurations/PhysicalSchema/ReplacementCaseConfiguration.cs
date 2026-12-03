@@ -19,6 +19,7 @@ public sealed class ReplacementCaseConfiguration : IEntityTypeConfiguration<Repl
         builder.Property(entity => entity.ShippedAt).HasColumnType("timestamp with time zone");
         builder.Property(entity => entity.ReceivedAt).HasColumnType("timestamp with time zone");
         builder.Property(entity => entity.Version).IsConcurrencyToken().IsRequired();
+        builder.Property(entity => entity.PickedCartonsJson).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();
         builder.Property(entity => entity.CreatedAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.Property(entity => entity.UpdatedAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.HasIndex(entity => entity.ReceiptDiscrepancyId).IsUnique();

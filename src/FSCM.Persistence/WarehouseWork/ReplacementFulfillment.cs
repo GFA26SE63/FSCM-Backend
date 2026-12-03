@@ -11,7 +11,11 @@ using FSCM.Persistence.Shipments;
 namespace FSCM.Persistence.WarehouseWork;
 
 public sealed record IssueReplacementRequest(int ExpectedVersion, string[] QrCodes);
-public sealed record ReplacementIssueCandidate(Guid ClaimId, string OrderCode, string Sku, decimal OutstandingQuantity, int Version);
+public sealed record SaveReplacementPickingRequest(int ExpectedVersion, string[] QrCodes);
+public sealed record ReplacementPickedCarton(string QrCode, decimal Quantity);
+public sealed record ReplacementPickingResult(int PickingVersion, ReplacementPickedCarton[] PickedCartons);
+public sealed record ReplacementIssueCandidate(Guid ClaimId, string OrderCode, string Sku, decimal OutstandingQuantity,
+    int Version, Guid WarehouseId, int PickingVersion, ReplacementPickedCarton[] PickedCartons);
 
 public sealed partial class WarehouseWorkService
 {
@@ -27,41 +31,55 @@ public sealed partial class WarehouseWorkService
                     select new { replacement, claim, order.OrderCode, product.Sku };
         if (role is not (SystemRoles.Admin or SystemRoles.Operator))
             query = query.Where(row => ReportingScopeQueries.ManagedWarehouses(db, actor).Any(wh => wh.Id == row.replacement.WarehouseId));
-        return await query.Select(row => new
+        var open = await query.Select(row => new
         {
             row.claim.Id, row.OrderCode, row.Sku, row.claim.Version,
+            row.replacement.WarehouseId, PickingVersion = row.replacement.Version, row.replacement.PickedCartonsJson,
             Outstanding = (row.claim.ZeroCollectionWaived ? row.claim.ApprovedQuantity ?? 0 : row.claim.HandledQuantity ?? row.claim.ApprovedQuantity ?? 0) - db.ShipmentRecords
                 .Where(part => part.ReplacementCaseId == row.replacement.Id).Sum(part => part.ReceivedQuantity)
-        }).Where(row => row.Outstanding > 0)
-            .Select(row => new ReplacementIssueCandidate(row.Id, row.OrderCode, row.Sku, row.Outstanding, row.Version)).ToArrayAsync(ct);
+        }).Where(row => row.Outstanding > 0).OrderBy(row => row.OrderCode).ThenBy(row => row.Id).ToArrayAsync(ct);
+        return open.Select(row => new ReplacementIssueCandidate(row.Id, row.OrderCode, row.Sku, row.Outstanding,
+            row.Version, row.WarehouseId, row.PickingVersion, ReadReplacementPicking(row.PickedCartonsJson))).ToArray();
     }
+
+    public Task<ReplacementPickingResult> SaveReplacementPickingAsync(Guid claimId, SaveReplacementPickingRequest request,
+        Guid actor, string role, CancellationToken ct) => Atomic(async () =>
+    {
+        var source = await FindReplacementForPickingAsync(claimId, actor, role, ct);
+        if (source.Case.Version != request.ExpectedVersion)
+            throw PickingOperationException.Conflict("Phiếu soạn đã thay đổi. Hãy tải lại trước khi quét tiếp.");
+        if (request.QrCodes is null)
+            throw PickingOperationException.Validation("Cần gửi danh sách tem đã soạn.");
+
+        var cartons = request.QrCodes.Length == 0 ? [] :
+            (await ValidateReplacementLabelsAsync(request.QrCodes, source, ct))
+                .Select(label => new ReplacementPickedCarton(label.QrCode, label.Quantity))
+                .OrderBy(label => label.QrCode, StringComparer.Ordinal).ToArray();
+        if (!cartons.SequenceEqual(ReadReplacementPicking(source.Case.PickedCartonsJson)))
+        {
+            source.Case.PickedCartonsJson = JsonSerializer.Serialize(cartons);
+            source.Case.Version++;
+            source.Case.UpdatedAt = clock.GetUtcNow();
+            await db.SaveChangesAsync(ct);
+        }
+        return new ReplacementPickingResult(source.Case.Version, cartons);
+    }, ct);
 
     public Task<ShipmentResult> IssueReplacementAsync(Guid claimId, IssueReplacementRequest request, Guid actor, string role, CancellationToken ct) =>
         Atomic(async () =>
         {
-            var source = await (from claim in db.ReceiptDiscrepancyRecords
-                                join replacement in db.Set<ReplacementCase>() on claim.Id equals replacement.ReceiptDiscrepancyId
-                                join item in db.ReceiptDiscrepancyItemRecords on claim.Id equals item.ReceiptDiscrepancyId
-                                join batch in db.BatchRecords on item.BatchId equals batch.Id
-                                where claim.Id == claimId
-                                select new { Claim = claim, Case = replacement, batch.ProductId }).SingleOrDefaultAsync(ct)
-                ?? throw PickingOperationException.NotFound("Không tìm thấy yêu cầu giao bù hoặc đổi hàng.");
-            await Access(source.Case.WarehouseId, actor, role, ct);
-            var history = await db.ShipmentRecords.Where(row => row.ReplacementCaseId == source.Case.Id).ToArrayAsync(ct);
-            if (source.Claim.Status != "Approved" || !source.Claim.PhysicalHandlingCompleted ||
-                source.Claim.Version != request.ExpectedVersion || source.Case.Status != "Approved" ||
-                history.Any(row => row.Status is not (ShipmentStatuses.Received or ShipmentStatuses.ClosedUndelivered)))
-                throw PickingOperationException.Conflict("Cần duyệt giao bù/đổi và hoàn tất xử lý hàng cũ trước khi xuất.");
-            var target = source.Claim.ZeroCollectionWaived ? source.Claim.ApprovedQuantity ?? 0
-                : source.Claim.HandledQuantity ?? source.Claim.ApprovedQuantity ?? 0;
-            var outstanding = target - history.Sum(row => row.ReceivedQuantity);
-            var labels = await EligibleIssueLabelsAsync(request.QrCodes, source.Case.WarehouseId, ct);
+            var source = await FindReplacementForPickingAsync(claimId, actor, role, ct);
+            if (source.Claim.Version != request.ExpectedVersion)
+                throw PickingOperationException.Conflict("Hồ sơ giao bù hoặc đổi hàng đã thay đổi. Hãy tải lại phiếu.");
+            var saved = ReadReplacementPicking(source.Case.PickedCartonsJson);
+            if (saved.Length == 0 || request.QrCodes is null || request.QrCodes.Length != saved.Length ||
+                !saved.Select(carton => carton.QrCode).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                    .SetEquals(request.QrCodes.Select(code => code?.Trim() ?? "")))
+                throw PickingOperationException.Conflict("Cần lưu đúng danh sách tem đã soạn trước khi xuất.");
+            var labels = await ValidateReplacementLabelsAsync(request.QrCodes, source, ct);
             var quantity = labels.Sum(row => row.Quantity);
-            if (outstanding <= 0 || quantity > outstanding)
-                throw PickingOperationException.Conflict("Số thùng quét vượt phần cần giao bù hoặc đổi.");
-            var batchIds = labels.Select(row => row.BatchId).Distinct().ToArray();
-            if (await db.BatchRecords.AnyAsync(batch => batchIds.Contains(batch.Id) && batch.ProductId != source.ProductId, ct))
-                throw PickingOperationException.Conflict("Tem hàng đổi không khớp sản phẩm gốc.");
+            if (labels.Any(label => !saved.Any(carton => carton.QrCode == label.QrCode && carton.Quantity == label.Quantity)))
+                throw PickingOperationException.Conflict("Số thùng trên tem đã thay đổi. Hãy kiểm tra và lưu lại tem.");
             var now = clock.GetUtcNow();
             var id = Guid.NewGuid();
             var part = new Shipment
@@ -72,6 +90,7 @@ public sealed partial class WarehouseWorkService
             };
             await IssueShipmentLabelsAsync(part, labels, actor, now, ct);
             source.Case.Status = "Preparing";
+            source.Case.PickedCartonsJson = "[]";
             source.Case.Version++;
             source.Case.UpdatedAt = now;
             source.Claim.Version++;
@@ -79,6 +98,41 @@ public sealed partial class WarehouseWorkService
             await db.SaveChangesAsync(ct);
             return await shipments.GetAsync(part.Id, actor, role, ct);
         }, ct);
+
+    private sealed record ReplacementPickingSource(ReceiptDiscrepancy Claim, ReplacementCase Case, Guid ProductId, decimal Outstanding);
+
+    private async Task<ReplacementPickingSource> FindReplacementForPickingAsync(Guid claimId, Guid actor, string role, CancellationToken ct)
+    {
+        var source = await (from claim in db.ReceiptDiscrepancyRecords
+                            join replacement in db.Set<ReplacementCase>() on claim.Id equals replacement.ReceiptDiscrepancyId
+                            join item in db.ReceiptDiscrepancyItemRecords on claim.Id equals item.ReceiptDiscrepancyId
+                            join batch in db.BatchRecords on item.BatchId equals batch.Id
+                            where claim.Id == claimId
+                            select new { Claim = claim, Case = replacement, batch.ProductId }).SingleOrDefaultAsync(ct)
+            ?? throw PickingOperationException.NotFound("Không tìm thấy yêu cầu giao bù hoặc đổi hàng.");
+        await Access(source.Case.WarehouseId, actor, role, ct);
+        var history = await db.ShipmentRecords.AsNoTracking().Where(row => row.ReplacementCaseId == source.Case.Id).ToArrayAsync(ct);
+        if (source.Claim.Status != "Approved" || !source.Claim.PhysicalHandlingCompleted || source.Case.Status != "Approved" ||
+            history.Any(row => row.Status is not (ShipmentStatuses.Received or ShipmentStatuses.ClosedUndelivered)))
+            throw PickingOperationException.Conflict("Cần duyệt giao bù/đổi và hoàn tất xử lý hàng cũ trước khi soạn hoặc xuất.");
+        var target = source.Claim.ZeroCollectionWaived ? source.Claim.ApprovedQuantity ?? 0
+            : source.Claim.HandledQuantity ?? source.Claim.ApprovedQuantity ?? 0;
+        return new(source.Claim, source.Case, source.ProductId, target - history.Sum(row => row.ReceivedQuantity));
+    }
+
+    private async Task<BatchQrLabel[]> ValidateReplacementLabelsAsync(string[] codes, ReplacementPickingSource source, CancellationToken ct)
+    {
+        var labels = await EligibleIssueLabelsAsync(codes, source.Case.WarehouseId, ct);
+        if (source.Outstanding <= 0 || labels.Sum(row => row.Quantity) > source.Outstanding)
+            throw PickingOperationException.Conflict("Số thùng quét vượt phần cần giao bù hoặc đổi.");
+        var batchIds = labels.Select(row => row.BatchId).Distinct().ToArray();
+        if (await db.BatchRecords.AnyAsync(batch => batchIds.Contains(batch.Id) && batch.ProductId != source.ProductId, ct))
+            throw PickingOperationException.Conflict("Tem hàng đổi không khớp sản phẩm gốc.");
+        return labels;
+    }
+
+    private static ReplacementPickedCarton[] ReadReplacementPicking(string json) =>
+        JsonSerializer.Deserialize<ReplacementPickedCarton[]>(json) ?? [];
 
     private async Task<BatchQrLabel[]> EligibleIssueLabelsAsync(string[]? qrCodes, Guid warehouseId, CancellationToken ct)
     {
