@@ -324,7 +324,12 @@ public sealed class EntityQuery(EntityQueryAccess access)
     public IQueryable<ExpirySweepRun> ExpirySweepRuns([Service] IEntityQueryService source) => source.Query<ExpirySweepRun>(access);
 
     [UsePaging(typeof(DomainEntityObjectType<Promotion>), ConnectionName = "EntityPromotions", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
-    public IQueryable<Promotion> Promotions([Service] IEntityQueryService source) => source.Query<Promotion>(access);
+    public IQueryable<Promotion> Promotions([Service] IEntityQueryService source, IResolverContext context, string? search = null)
+    {
+        var order = context.ArgumentLiteral<IValueNode>("order");
+        var useDefaultOrder = order is NullValueNode or ListValueNode { Items.Count: 0 };
+        return source.SearchPromotions(access, search, orderByPrimaryKey: useDefaultOrder);
+    }
     [UsePaging(typeof(DomainEntityObjectType<PromotionProduct>), ConnectionName = "EntityPromotionProducts", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<PromotionProduct> PromotionProducts([Service] IEntityQueryService source) => source.Query<PromotionProduct>(access);
     [UsePaging(typeof(DomainEntityObjectType<PromotionCategory>), ConnectionName = "EntityPromotionCategories", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
