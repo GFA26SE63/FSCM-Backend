@@ -128,7 +128,9 @@ public sealed class RealTimeAllocationService(
         var remainingByBatch = context.Candidates.ToDictionary(item => item.Batch.Id, item => item.IssuableQuantity);
         foreach (var line in context.Lines.OrderBy(item => item.LineNumber))
         {
-            var productCandidates = context.Candidates.Where(item => item.Product.Id == line.ProductId).ToArray();
+            var productCandidates = context.Candidates
+                .Where(item => item.Product.Id == line.ProductId && remainingByBatch[item.Batch.Id] > 0m)
+                .ToArray();
             if (productCandidates.Length == 0)
             {
                 trace.Add(new(line.Id, line.SkuSnapshot, [], []));
@@ -139,11 +141,16 @@ public sealed class RealTimeAllocationService(
             }
 
             var candidates = (await policy.CandidatesAsync(context.Order.RetailerId, productCandidates, now, cancellationToken))
-                    .Select(c => c with { AvailableQuantity = remainingByBatch[c.BatchId] }).ToArray();
+                .Where(c => c.EstimatedArrivalAt.HasValue && !activeEngine.IsOutsideServiceRadius(c))
+                .Select(c => c with { AvailableQuantity = remainingByBatch[c.BatchId] })
+                .ToArray();
+            var totalShelfLifeHours = productCandidates[0].Product.ShelfLifeHours;
             var result = activeEngine.Allocate(new AllocationRequest(line.SkuSnapshot, line.OrderedQuantity,
-                productCandidates[0].Product.ShelfLifeHours,
+                totalShelfLifeHours,
                 line.MlorMinimumLifeRatio, context.Order.RequestedDeliveryDate, line.MlorMinimumLifeHours), candidates);
-            trace.Add(new(line.Id, line.SkuSnapshot, result.FilterTrace, result.ScoreTrace));
+            trace.Add(new(line.Id, line.SkuSnapshot,
+                result.FilterTrace.Where(item => item.Stage == AllocationFilterStage.Delivery).ToArray(),
+                result.ScoreTrace, totalShelfLifeHours));
             run.AlgorithmSettings = JsonSerializer.Serialize(new AllocationAudit(weights, trace), AllocationAudit.JsonOptions);
             if (!result.IsFullyAllocated)
             {
@@ -286,7 +293,8 @@ public sealed class RealTimeAllocationService(
 public sealed class AllocationConcurrencyException(string message) : Exception(message);
 
 public sealed record AllocationLineAudit(Guid LineId, string Sku,
-    IReadOnlyList<AllocationFilterTrace> Filters, IReadOnlyList<AllocationScoreTrace> Scores);
+    IReadOnlyList<AllocationFilterTrace> Filters, IReadOnlyList<AllocationScoreTrace> Scores,
+    int? TotalShelfLifeHours = null);
 public sealed record AllocationAudit(AllocationWeights Weights, IReadOnlyList<AllocationLineAudit> Lines)
 {
     public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
