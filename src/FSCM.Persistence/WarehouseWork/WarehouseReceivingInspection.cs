@@ -8,7 +8,8 @@ namespace FSCM.Persistence.WarehouseWork;
 public sealed record InspectedPalletRequest(string PalletCode, int ExpectedVersion, ReceiptCartonInspection[] Cartons, Guid? ScanId = null, FactorySupplementRequest? Supplement = null);
 public sealed record PalletReceiptReport(string PalletCode, ReceiptCartonInspection[] Cartons,
     string[]? MissingCartonCodes = null, FactorySupplementHistory[]? Supplements = null,
-    string? ReceiptCode = null, string? ReceiptStatus = null, FactoryReplacementDispatch[]? ReplacementDispatches = null);
+    string? ReceiptCode = null, string? ReceiptStatus = null, FactoryReplacementDispatch[]? ReplacementDispatches = null,
+    string? BatchCode = null);
 
 public sealed partial class WarehouseWorkService
 {
@@ -52,10 +53,25 @@ public sealed partial class WarehouseWorkService
     {
         var d = await Find(id, ct);
         await Access(d.WarehouseId, actor, role, ct);
-        var pallets = await db.Set<FactoryPallet>().AsNoTracking().Where(x => x.ReceiptDocumentId == id && x.ReceiptInspectionJson != null).ToArrayAsync(ct);
+        var pallets = await db.Set<FactoryPallet>().AsNoTracking().Where(x => x.ReceiptDocumentId == id &&
+            (x.ReceiptInspectionJson != null || x.ReceivedAt.HasValue)).OrderBy(x => x.Code).ToArrayAsync(ct);
+        var legacyIds = pallets.Where(pallet => pallet.ReceiptInspectionJson is null).Select(pallet => pallet.Id).ToArray();
+        var legacyRows = legacyIds.Length == 0 ? [] : await (
+            from item in Cartons.AsNoTracking()
+            join carton in db.Set<FactoryCarton>().AsNoTracking() on item.CartonId equals carton.Code
+            where item.DocumentId == id && item.ScannedAt != null && legacyIds.Contains(carton.PalletId)
+            orderby carton.Code
+            select new { carton.PalletId, item.CartonId, item.ReceiptDisposition, item.ReceiptReason, item.QuarantineLocation }
+        ).ToArrayAsync(ct);
+        var legacyCartons = legacyRows.ToLookup(row => row.PalletId, row => new ReceiptCartonInspection(
+            row.CartonId, row.ReceiptDisposition ?? "Accepted", row.ReceiptReason, row.QuarantineLocation));
+        var batchIds = pallets.Select(pallet => pallet.ProductionBatchId).Distinct().ToArray();
+        var batchCodes = await db.Set<FactoryProductionBatch>().AsNoTracking().Where(batch => batchIds.Contains(batch.Id))
+            .ToDictionaryAsync(batch => batch.Id, batch => batch.Code, ct);
         var supplements = await FactorySupplementHistoryAsync(id, ct);
         var dispatches = includeReplacementDispatches && pallets.Any(pallet =>
-            ReceiptInspection.Read(pallet.ReceiptInspectionJson!).Any(row => row.Disposition == "Missing"))
+            pallet.ReceiptInspectionJson is not null &&
+            ReceiptInspection.Read(pallet.ReceiptInspectionJson).Any(row => row.Disposition == "Missing"))
             ? await factory.ReplacementDispatchesAsync(id, ct) : [];
         var syncStates = await db.Set<FactoryReceiptSupplementSync>().AsNoTracking()
             .Where(row => row.OriginalReceiptDocumentId == id)
@@ -63,7 +79,8 @@ public sealed partial class WarehouseWorkService
             .ToDictionaryAsync(row => row.ReceiptDocumentId, ct);
         return pallets.Select(pallet =>
         {
-            var cartons = ReceiptInspection.Read(pallet.ReceiptInspectionJson!);
+            var cartons = pallet.ReceiptInspectionJson is { } inspection
+                ? ReceiptInspection.Read(inspection) : legacyCartons[pallet.Id].ToArray();
             var received = supplements.Where(row => row.OriginalPalletCode == pallet.Code).Select(row =>
             {
                 var sync = syncStates.GetValueOrDefault(row.ReceiptId);
@@ -72,7 +89,7 @@ public sealed partial class WarehouseWorkService
             var missing = cartons.Where(row => row.Disposition == "Missing").Select(row => row.CartonCode)
                 .Except(received.SelectMany(row => row.CoveredCodes)).ToArray();
             return new PalletReceiptReport(pallet.Code, cartons, missing, received, d.Code, d.Status,
-                dispatches.Where(row => row.OriginalPalletId == pallet.Id).ToArray());
+                dispatches.Where(row => row.OriginalPalletId == pallet.Id).ToArray(), batchCodes.GetValueOrDefault(pallet.ProductionBatchId));
         }).ToArray();
     }
 }

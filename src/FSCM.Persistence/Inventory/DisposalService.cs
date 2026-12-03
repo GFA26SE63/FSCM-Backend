@@ -131,7 +131,8 @@ public sealed class DisposalService(AppDbContext db, TimeProvider clock)
                         var balance = await db.InventoryBalanceRecords.SingleOrDefaultAsync(b => b.BatchId == batch.Id, ct)
                             ?? throw InventoryOperationException.Conflict("Batch không có sổ tồn kho.");
                         var labels = await db.Set<BatchQrLabel>().Where(q => q.BatchId == batch.Id
-                            && (q.Status == QrLabelStatuses.Available || q.Status == QrLabelStatuses.Picked)).ToArrayAsync(ct);
+                            && (q.Status == QrLabelStatuses.Available || q.Status == QrLabelStatuses.Picked ||
+                                q.Status == QrLabelStatuses.Quarantined && q.InventoryLockId.HasValue)).ToArrayAsync(ct);
                         var locks = await db.Set<InventoryLock>().Where(l => l.BatchId == batch.Id
                             && l.Status == InventoryLockStatuses.Active).ToArrayAsync(ct);
                         if (batch.ExpirationDate >= today || balance.PhysicalQuantity <= 0)
@@ -158,6 +159,7 @@ public sealed class DisposalService(AppDbContext db, TimeProvider clock)
                             var from = label.Status;
                             label.Status = QrLabelStatuses.Invalidated; label.InvalidatedAt = now;
                             label.CurrentPalletId = null;
+                            label.InventoryLockId = null;
                             label.Version++; label.UpdatedAt = now;
                             db.Set<QrLabelEvent>().Add(new QrLabelEvent { Id = Guid.NewGuid(), BatchQrLabelId = label.Id,
                                 WarehouseId = group.Key, PerformedByUserId = actor, OperationKey = $"writeoff:{id:N}:{label.Id:N}",

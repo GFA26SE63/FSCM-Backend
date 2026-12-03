@@ -126,7 +126,6 @@ public static class DependencyInjection
         services.AddScoped<IOrderDeadlineStore, OrderDeadlineStore>();
         services.AddScoped<IPurchaseOrderGateStore, PurchaseOrderGateStore>();
         services.AddScoped<IPaymentStore, PaymentStore>();
-        services.AddScoped<IPaymentReceiptStore, PaymentReceiptStore>();
         services.AddScoped<IRetailerReceivableStore, RetailerReceivableStore>();
         services.AddScoped<IRetailerDebtPayOsStore, RetailerDebtPayOsStore>();
         services.AddScoped<IPayOsLinkLifetimeSource, PayOsLinkLifetimeSource>();

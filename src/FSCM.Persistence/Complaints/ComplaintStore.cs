@@ -1,5 +1,6 @@
 using FSCM.Application.Features.Complaints;
 using FSCM.Application.Features.Orders;
+using FSCM.Application.Features.Payments;
 using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
@@ -33,6 +34,7 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
         var owned = await (from o in db.SalesOrderRecords join r in db.RetailerRecords on o.RetailerId equals r.Id
             where o.Id == orderId && r.UserAccountId == actor select o.Id).AnyAsync(ct);
         if (!owned) throw ComplaintOperationException.NotFound("Không tìm thấy đơn của cửa hàng.");
+        if (await IsPaidCreditAsync(orderId, ct)) return [];
         var windowDays = await ClaimWindowDaysAsync(ct);
         var rows = await (from receipt in db.ReceiptConfirmationRecords
             join part in db.ShipmentRecords on receipt.ShipmentId equals part.Id
@@ -103,11 +105,18 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             db.ChangeTracker.Clear();
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             // Serializes complaint decisions and budgets, including the financial side effects.
-            await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(61811420261110)", ct);
+            await LockComplaintStateAsync(db, ct);
             await operation(ct);
             await tx.CommitAsync(ct);
         });
     }
+
+    internal static Task LockComplaintStateAsync(AppDbContext db, CancellationToken ct) =>
+        db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(61811420261110)", ct);
+
+    private Task<bool> IsPaidCreditAsync(Guid orderId, CancellationToken ct) =>
+        db.PaymentRecords.AnyAsync(payment => payment.SalesOrderId == orderId &&
+            payment.Method == OrderPaymentMethods.Credit && payment.Status == PaymentStatuses.Paid, ct);
 
     public async Task<ReceiptDiscrepancy> CreateAsync(Guid actor, CreateComplaintData data, DateTimeOffset now, CancellationToken ct)
     {
@@ -149,6 +158,8 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             ?? throw ComplaintOperationException.Forbidden("The account is not linked to an active retailer.");
         var order = await db.SalesOrderRecords.SingleOrDefaultAsync(x => x.OrderCode == data.OrderCode && x.RetailerId == retailer.Id, ct)
             ?? throw ComplaintOperationException.NotFound("The delivered order was not found for this retailer.");
+        if (await IsPaidCreditAsync(order.Id, ct))
+            throw ComplaintOperationException.Conflict("Đơn công nợ đã thanh toán đủ và đã đóng quyền gửi khiếu nại.");
         if (data.SettlementMethod != RequiredSettlement(order.PaymentMethod))
             throw ComplaintOperationException.Validation("Phương án bồi hoàn không đúng với phương thức thanh toán của đơn.");
         var line = await (from l in db.SalesOrderLineRecords join p in db.ProductRecords on l.ProductId equals p.Id

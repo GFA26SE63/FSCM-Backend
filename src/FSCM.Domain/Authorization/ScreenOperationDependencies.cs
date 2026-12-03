@@ -60,7 +60,7 @@ public static class ScreenOperationDependencies
         "Orders" or "Quotes" => Orders(role),
         "Allocation" => ["allocation", "orders", "warehouse-outbound", "mobile-wk-picking"],
         "Payments" when action is "ListPayOsReconciliations" or "ResolvePayOsReconciliation" => ["debts"],
-        "Payments" or "PaymentReceipts" => Payments(role),
+        "Payments" => Payments(role),
         "RetailerReceivables" => ["mobile-rt-payments"],
         "Complaints" => role == SystemRoles.Retailer ? ["mobile-rt-complaints"] : ["complaints"],
         "Refunds" => ["refunds"],

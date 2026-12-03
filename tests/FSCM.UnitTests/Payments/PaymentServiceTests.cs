@@ -172,6 +172,47 @@ public sealed class PaymentServiceTests
     }
 
     [Fact]
+    public async Task Bank_transfer_correction_rejects_a_partial_amount_without_creating_a_receipt()
+    {
+        var fixture = new Fixture();
+        var error = await Assert.ThrowsAsync<PaymentOperationException>(() => fixture.Service.CollectAsync(
+            fixture.Order.Id, new(PaymentCollectionMethods.BankTransfer, 0, null, "BANK-001", 1m),
+            "partial-amount", Guid.NewGuid(), SystemRoles.Operator, default));
+        Assert.Equal("conflict", error.Code);
+        Assert.Empty(fixture.Store.Receipts);
+        Assert.Equal(0m, fixture.Payment!.ConfirmedAmount);
+    }
+
+    [Fact]
+    public async Task Correction_of_a_paid_delivered_order_reevaluates_without_a_second_receipt()
+    {
+        var fixture = new Fixture();
+        fixture.Payment!.Status = PaymentStatuses.Paid;
+        fixture.Payment.ConfirmedAmount = fixture.Payment.AdjustedAmount;
+        fixture.CompletionStore.Views[fixture.Order.Id] = new(
+            fixture.Order.Id, OrderStatuses.Delivered, PaymentSettled: true, HasOpenComplaint: false,
+            DeliveredAt: Now.AddHours(-1), CompletionGraceDays: 3, HasCollectedCreditPayment: true);
+        await fixture.CollectAsync(Guid.NewGuid(), SystemRoles.Operator, PaymentCollectionMethods.BankTransfer);
+        Assert.Equal(OrderStatuses.Completed, fixture.Order.Status);
+        Assert.Empty(fixture.Store.Receipts);
+    }
+
+    [Fact]
+    public async Task Increasing_a_settled_credit_obligation_cannot_reopen_its_balance()
+    {
+        var fixture = new Fixture();
+        fixture.Payment!.Status = PaymentStatuses.Paid;
+        fixture.Payment.AdjustedAmount -= 100_000m;
+        fixture.Payment.ConfirmedAmount = fixture.Payment.AdjustedAmount;
+        var error = await Assert.ThrowsAsync<PaymentOperationException>(() => fixture.Service.AdjustReceivableAsync(
+            fixture.Order.Id, new(-100_000m, "Khôi phục nghĩa vụ cũ", 0),
+            "restore-paid", Guid.NewGuid(), SystemRoles.Operator, default));
+        Assert.Equal("conflict", error.Code);
+        Assert.Equal(PaymentStatuses.Paid, fixture.Payment.Status);
+        Assert.Equal(fixture.Payment.ConfirmedAmount, fixture.Payment.AdjustedAmount);
+    }
+
+    [Fact]
     public async Task Operator_records_bank_transfer_collection()
     {
         var fixture = new Fixture();
@@ -236,7 +277,7 @@ public sealed class PaymentServiceTests
         Assert.Equal(first.Id, repeated.Id);
         var exception = await Assert.ThrowsAsync<PaymentOperationException>(() =>
             fixture.Service.CollectAsync(fixture.Order.Id,
-                new(PaymentCollectionMethods.BankTransfer, 1, "Nội dung khác"),
+                new(PaymentCollectionMethods.BankTransfer, 1, "Nội dung khác", "BANK-001", fixture.Order.FinalAmount),
                 "payment-test-001", operatorUserId, SystemRoles.Operator, default));
         Assert.Equal("conflict", exception.Code);
     }
@@ -640,7 +681,7 @@ public sealed class PaymentServiceTests
             string role,
             string collectionMethod,
             int expectedVersion = 0) => Service.CollectAsync(Order.Id,
-            new(collectionMethod, expectedVersion, "Thu đủ công nợ"),
+            new(collectionMethod, expectedVersion, "Thu đủ công nợ", "BANK-001", Payment!.AdjustedAmount),
             "payment-test-001", actorUserId, role, default);
     }
 

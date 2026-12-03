@@ -35,6 +35,8 @@ public sealed record RetailerDebtPayOsCheckoutResult(
     DateTimeOffset UpdatedAt,
     IReadOnlyCollection<RetailerDebtCheckoutAllocationResult> Allocations);
 
+public sealed record ReceiptPaymentView(Payment Payment, SalesOrder Order, bool HasOpenDispute = false);
+
 public sealed record RetailerDebtCheckoutView(
     RetailerDebtPayOsCheckout Checkout,
     Retailer Retailer,
@@ -43,6 +45,7 @@ public sealed record RetailerDebtCheckoutView(
 
 public interface IRetailerDebtPayOsStore
 {
+    Task LockComplaintStateAsync(CancellationToken ct) => Task.CompletedTask;
     Task<Retailer?> FindRetailerByUserAsync(Guid userId, CancellationToken cancellationToken);
     Task<Retailer?> FindRetailerByIdAsync(Guid retailerId, CancellationToken cancellationToken);
     Task<IReadOnlyCollection<ReceiptPaymentView>> ListCollectibleForUpdateAsync(

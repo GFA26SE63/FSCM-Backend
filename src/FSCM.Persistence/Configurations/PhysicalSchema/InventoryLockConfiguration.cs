@@ -14,6 +14,7 @@ public sealed class InventoryLockConfiguration : IEntityTypeConfiguration<Invent
         builder.Property(entity => entity.BatchId).HasColumnType("uuid").IsRequired();
         builder.Property(entity => entity.WarehouseId).HasColumnType("uuid").IsRequired();
         builder.Property(entity => entity.ProductId).HasColumnType("uuid").IsRequired();
+        builder.Property(entity => entity.TargetCode).HasMaxLength(100);
         builder.Property(entity => entity.LockedQuantity).HasPrecision(18, 3).IsRequired();
         builder.Property(entity => entity.Status).HasMaxLength(30).IsRequired();
         builder.Property(entity => entity.Reason).HasMaxLength(30).IsRequired();
@@ -28,6 +29,8 @@ public sealed class InventoryLockConfiguration : IEntityTypeConfiguration<Invent
         builder.HasIndex(entity => entity.BatchId);
         builder.HasIndex(entity => new { entity.WarehouseId, entity.Status });
         builder.HasIndex(entity => new { entity.BatchId, entity.Status });
+        builder.HasIndex(entity => entity.PalletLockGroupId);
+        builder.HasOne<WarehousePallet>().WithMany().HasForeignKey(entity => entity.PalletId).OnDelete(DeleteBehavior.Restrict);
         builder.ToTable(table => table.HasCheckConstraint(
             "CK_INVENTORY_LOCK_LockedQuantity", "\"LockedQuantity\" > 0 AND TRUNC(\"LockedQuantity\") = \"LockedQuantity\""));
         builder.HasOne<Batch>()

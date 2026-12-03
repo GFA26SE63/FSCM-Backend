@@ -103,8 +103,10 @@ public sealed partial class StocktakeService(AppDbContext db, TimeProvider clock
             if (!await db.WarehouseRecords.AnyAsync(w => w.Id == data.WarehouseId && w.IsActive, ct))
                 throw InventoryOperationException.Conflict("Kho đã ngừng hoạt động.");
             var now = clock.GetUtcNow();
+            var businessDate = DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(7)).DateTime);
+            var number = await BusinessDocumentNumbers.NextAsync(db, "KK", businessDate, ct);
             var document = new Stocktake { Id = id, OperationId = data.OperationId, RequestHash = requestHash,
-                Code = $"KK-{id:N}", WarehouseId = data.WarehouseId, CreatedByUserId = actor,
+                Code = FormattableString.Invariant($"KK-{businessDate:yyyyMMdd}-{number:D4}"), WarehouseId = data.WarehouseId, CreatedByUserId = actor,
                 Note = note, CreatedAt = now, UpdatedAt = now, SnapshotAt = now };
             foreach (var batchId in data.BatchIds)
                 document.Lines.Add(await SnapshotAsync(batchId, document.WarehouseId, ct));

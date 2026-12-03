@@ -40,7 +40,8 @@ public sealed partial class StocktakeService
             select inspection.BatchQrLabelId;
         var current = await labels.Where(l => l.BatchId == batchId && l.CurrentWarehouseId == warehouseId
             && (l.Status == QrLabelStatuses.Available || l.Status == QrLabelStatuses.Picked && !issuedLabels.Contains(l.Id) ||
-                l.Status == QrLabelStatuses.Quarantined && heldPickingLabels.Contains(l.Id) || recoverableIds.Contains(l.Id)))
+                l.Status == QrLabelStatuses.Quarantined && (l.InventoryLockId.HasValue || heldPickingLabels.Contains(l.Id)) ||
+                recoverableIds.Contains(l.Id)))
             .ToArrayAsync(ct);
         var locks = await db.InventoryLockRecords.AsNoTracking().Where(l => l.BatchId == batchId
             && l.Status == InventoryLockStatuses.Active).ToArrayAsync(ct);

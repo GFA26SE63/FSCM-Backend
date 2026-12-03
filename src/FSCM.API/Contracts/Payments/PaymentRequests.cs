@@ -3,7 +3,9 @@ namespace FSCM.API.Contracts.Payments;
 public sealed record CollectPaymentRequest(
     string CollectionMethod,
     int ExpectedVersion,
-    string? Note);
+    string? Note,
+    string Reference,
+    decimal ReceivedAmount);
 
 public sealed record CreatePayOsCheckoutRequest(int ExpectedVersion);
 
