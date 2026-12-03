@@ -263,8 +263,12 @@ public sealed class EntityQuery(EntityQueryAccess access)
     [UsePaging(typeof(DomainEntityObjectType<SalesGroupMember>), ConnectionName = "EntitySalesGroupMembers", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<SalesGroupMember> SalesGroupMembers([Service] IEntityQueryService source) => source.Query<SalesGroupMember>(access);
     [UsePaging(typeof(DomainEntityObjectType<Retailer>), ConnectionName = "EntityRetailers", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
-    public IQueryable<Retailer> Retailers([Service] IEntityQueryService source, string? search = null) =>
-        source.SearchRetailers(access, search);
+    public IQueryable<Retailer> Retailers([Service] IEntityQueryService source, IResolverContext context, string? search = null)
+    {
+        var order = context.ArgumentLiteral<IValueNode>("order");
+        var useDefaultOrder = order is NullValueNode or ListValueNode { Items.Count: 0 };
+        return source.SearchRetailers(access, search, orderByPrimaryKey: useDefaultOrder);
+    }
     [UsePaging(typeof(DomainEntityObjectType<RetailerSalesAssignment>), ConnectionName = "EntityRetailerSalesAssignments", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<RetailerSalesAssignment> RetailerSalesAssignments([Service] IEntityQueryService source) => source.Query<RetailerSalesAssignment>(access);
     [UsePaging(typeof(DomainEntityObjectType<RetailerProductMlor>), ConnectionName = "EntityRetailerProductMlors", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]

@@ -13,8 +13,8 @@ public interface IEntityQueryService
     /// Callers supplying an explicit sort may disable the default ordering.</summary>
     IQueryable<TEntity> Query<TEntity>(EntityQueryAccess access, bool orderByPrimaryKey = true) where TEntity : class;
 
-    IQueryable<Retailer> SearchRetailers(EntityQueryAccess access, string? search) =>
-        RetailerSearch.Apply(Query<Retailer>(access), Query<UserAccount>(access), search);
+    IQueryable<Retailer> SearchRetailers(EntityQueryAccess access, string? search, bool orderByPrimaryKey = true) =>
+        RetailerSearch.Apply(Query<Retailer>(access, orderByPrimaryKey), Query<UserAccount>(access), search);
 }
 
 public sealed record EntityQueryAccess(Guid UserId, string Role, IdentityScope Scope,
