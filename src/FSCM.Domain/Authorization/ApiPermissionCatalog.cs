@@ -302,6 +302,7 @@ public static class ApiPermissionCatalog
         new("WarehouseDocuments", "ResolveZeroCollection", "Admin", "Operator"),
         new("WarehouseDocuments", "IssueReplacement", "Admin", "WarehouseKeeper"),
         new("WarehouseDocuments", "ListReplacementIssues", "Admin", "WarehouseKeeper"),
+        new("WarehouseDocuments", "SaveReplacementPicking", "Admin", "WarehouseKeeper"),
         new("WarehouseDocuments", "InspectReturn", "Admin", "WarehouseKeeper"),
         new("WarehouseDocuments", "PostReturn", "Admin", "WarehouseKeeper"),
         new("WarehouseDocuments", "DisposeReturn", "Admin"),

@@ -53,6 +53,9 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [HttpGet("replacement-issues")]
     public Task<ReplacementIssueCandidate[]> ListReplacementIssues(CancellationToken ct) =>
         service.ListReplacementIssuesAsync(Actor, Role, ct);
+    [HttpPut("replacement-issues/{id:guid}/picking")]
+    public Task<ReplacementPickingResult> SaveReplacementPicking(Guid id, SaveReplacementPickingRequest request, CancellationToken ct) =>
+        service.SaveReplacementPickingAsync(id, request, Actor, Role, ct);
     [HttpPost("returns/{id:guid}/inspect")]
     public Task<WarehouseReturnResult> InspectReturn(Guid id, InspectWarehouseReturnRequest request, CancellationToken ct) =>
         service.InspectReturnAsync(id, request, Actor, Role, ct);
