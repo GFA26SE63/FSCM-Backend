@@ -65,7 +65,7 @@ public static class EntityScreenResources
         "SystemConfigurations" => "BusinessConfigurations",
         "WarehouseDocuments" or "WarehouseDocumentLines" or "WarehouseDocumentCartons" => "WarehouseDocuments",
         "BatchPromotions" => "BatchDiscounts",
-        "WarehouseTransfers" or "WarehouseTransferItems" or "WarehouseTransferEvents" or "WarehouseTransferLabels" => "InternalTransfers",
+        "WarehouseTransfers" or "WarehouseTransferItems" or "WarehouseTransferEvents" or "WarehouseTransferLabels" or "TransferDispatchGoodsRead" => "InternalTransfers",
         "Allocations" or "Reservations" or "StockHolds" or "AllocationRuns" or "AllocationRunOrders" or "AllocationRunLines" or "AllocationRunStocks" or "AllocationRunAllocations" or "AllocationPlanPrices" or "AllocationPlanVersions" or "AllocationLineTraces" or "AllocationTraceCandidates" or "AllocationTraceScores" => "Allocation",
         _ => "Unmapped"
     };

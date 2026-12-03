@@ -183,6 +183,13 @@ public sealed partial class DisposalService(AppDbContext db, TimeProvider clock)
         });
     }
 
+    private static void EnsureBatchQuantityMatchesBalance(Batch batch, InventoryBalance balance)
+    {
+        if (batch.Quantity != balance.PhysicalQuantity)
+            throw InventoryOperationException.Conflict(
+                $"Lô {batch.BatchCode}: số lượng trên lô {batch.Quantity:0.###} thùng, sổ tồn {balance.PhysicalQuantity:0.###} thùng. Cần duyệt kiểm kê trước khi hủy.");
+    }
+
     private async Task DisposeExpiredBatchAsync(WriteOff document, Batch batch, string method, Guid actor,
         DateOnly today, DateTimeOffset now, CancellationToken ct)
     {
@@ -198,8 +205,7 @@ public sealed partial class DisposalService(AppDbContext db, TimeProvider clock)
         if (balance.ReservedQuantity != 0 || labels.Any(q => q.Status == QrLabelStatuses.Picked)
             || locks.Any(l => l.RequiresResolution))
             throw InventoryOperationException.Conflict("Batch còn giữ chỗ, đang soạn hoặc có khóa cần xử lý trước khi hủy.");
-        if (batch.Quantity != balance.PhysicalQuantity)
-            throw InventoryOperationException.Conflict("Số lượng batch và sổ tồn không khớp; cần đối soát trước khi hủy.");
+        EnsureBatchQuantityMatchesBalance(batch, balance);
         var quantity = balance.PhysicalQuantity;
         db.WriteOffItemRecords.Add(new WriteOffItem { Id = Guid.NewGuid(), WriteOffId = document.Id,
             BatchId = batch.Id, Quantity = quantity, Reason = method, CreatedAt = now });

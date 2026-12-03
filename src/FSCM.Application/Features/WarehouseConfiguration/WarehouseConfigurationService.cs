@@ -615,7 +615,8 @@ public sealed partial class WarehouseConfigurationService(
         view.Warehouse.Address, view.Location?.Latitude ?? 0, view.Location?.Longitude ?? 0,
         view.Location?.ProviderPlaceId, view.Warehouse.MinimumStockThresholdCartons,
         keepers.Select(item => new WarehouseKeeperResult(item.UserId, item.FullName, item.Email)).ToArray(),
-        view.Warehouse.IsActive, view.Warehouse.CreatedAt, view.Warehouse.UpdatedAt);
+        view.Warehouse.IsActive, view.Warehouse.CreatedAt, view.Warehouse.UpdatedAt)
+        { RegionName = view.RegionName };
 
     private static TransitTimeRuleResult ToTransitResult(TransitTimeRule rule) => new(
         rule.Id, rule.WarehouseId, rule.MinDistanceMeters, rule.MaxDistanceMeters,

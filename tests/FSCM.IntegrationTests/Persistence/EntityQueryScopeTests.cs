@@ -58,6 +58,23 @@ public sealed class EntityQueryScopeTests
         Assert.True(order.IndexOf("Name", StringComparison.Ordinal) < order.IndexOf("Id", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("asc")]
+    [InlineData("desc")]
+    public void Product_price_sort_uses_the_active_price_before_applying_paging(string direction)
+    {
+        using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql("Host=127.0.0.1;Database=unused;Username=unused").Options);
+        var query = new FSCM.API.GraphQL.EntityQuery(new EntityQueryAccess(Guid.NewGuid(), SystemRoles.Admin, IdentityScope.Empty));
+        var sql = query.Products(new EntityQueryService(db), db, null!, direction).Skip(20).Take(20).ToQueryString();
+
+        Assert.Contains("UnitPrice", sql);
+        Assert.Contains("IsActive", sql);
+        Assert.Contains("IS NULL", sql);
+        Assert.Contains("OFFSET", sql);
+        Assert.Contains("\"Sku\"", sql);
+    }
+
     [Fact]
     public void Admin_notification_query_is_always_limited_to_the_current_recipient()
     {

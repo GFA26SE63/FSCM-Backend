@@ -1,5 +1,6 @@
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.InventoryLocks;
+using FSCM.Application.Features.Picking;
 using FSCM.Application.Features.QrLabels;
 using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Persistence.DbContexts;
@@ -86,7 +87,19 @@ public sealed partial class SystemQuery
     [Authorize(Policy = "operation:WarehouseDocuments.FactoryPendingDispatches")]
     public Task<FactoryInboundDispatch[]> FactoryPendingDispatches([Service] WarehouseWorkService service,
         [Service] IHttpContextAccessor http, CancellationToken ct) =>
-        service.PendingFactoryDispatchesAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
+        ReadFactoryAsync(() => service.PendingFactoryDispatchesAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct));
+
+    private static async Task<T> ReadFactoryAsync<T>(Func<Task<T>> read)
+    {
+        try
+        {
+            return await read();
+        }
+        catch (PickingOperationException error) when (error.Code is "service_unavailable" or "bad_gateway")
+        {
+            throw new GraphQLException(ErrorBuilder.New().SetMessage(error.Message).SetCode(error.Code).Build());
+        }
+    }
 
     [Authorize(Policy = "operation:WarehouseDocuments.ExpectedPallets")]
     public Task<FactoryReceiptExpectation?> WarehouseExpectedPallets(Guid id, [Service] WarehouseWorkService service,
@@ -96,7 +109,7 @@ public sealed partial class SystemQuery
     [Authorize(Policy = "operation:WarehouseDocuments.ReceiptReports")]
     public Task<PalletReceiptReport[]> WarehouseReceiptReports(Guid id, [Service] WarehouseWorkService service,
         [Service] IHttpContextAccessor http, CancellationToken ct, bool includeReplacementDispatches = false) =>
-        service.ReceiptReportsAsync(id, CurrentUser.Id(http), CurrentUser.Role(http), ct, includeReplacementDispatches);
+        ReadFactoryAsync(() => service.ReceiptReportsAsync(id, CurrentUser.Id(http), CurrentUser.Role(http), ct, includeReplacementDispatches));
 
     [Authorize(Policy = "operation:WarehouseDocuments.PalletScans")]
     public Task<ReceiptPalletScan[]> WarehousePalletScans(Guid id, [Service] WarehouseWorkService service,

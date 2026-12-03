@@ -15,7 +15,10 @@ public sealed record WarehouseResult(
     IReadOnlyCollection<WarehouseKeeperResult> Keepers,
     bool IsActive,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt)
+{
+    public string? RegionName { get; init; }
+}
 
 public sealed record WarehouseKeeperResult(
     Guid UserId,

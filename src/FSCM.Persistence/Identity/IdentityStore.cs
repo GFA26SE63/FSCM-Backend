@@ -88,7 +88,8 @@ public sealed class IdentityStore(AppDbContext dbContext) : IIdentityStore
             var pattern = $"%{query.Search.Trim()}%";
             users = users.Where(user =>
                 EF.Functions.ILike(user.Email, pattern) ||
-                EF.Functions.ILike(user.FullName, pattern));
+                EF.Functions.ILike(user.FullName, pattern) ||
+                (user.Phone != null && EF.Functions.ILike(user.Phone, pattern)));
         }
         if (!string.IsNullOrWhiteSpace(query.Role))
             users = users.Where(user => user.RoleDefinition != null
