@@ -9,12 +9,16 @@ using Microsoft.EntityFrameworkCore;
 
 namespace FSCM.Persistence.WarehouseWork;
 
-public sealed record ProposePickingLotRequest(string BatchCode, int ExpectedVersion);
+public sealed record ProposePickingLotRequest(string BatchCode, int ExpectedVersion, decimal? ApprovedCompanyDifference = null);
 public sealed record DecidePickingLotRequest(bool Accepted);
 
 public sealed record PickingLotOffer(Guid Id, Guid DocumentId, Guid LineId, Guid OrderId, Guid OriginalBatchId,
     Guid BatchId, string BatchCode, DateOnly ExpirationDate, string Sku, decimal Quantity, decimal LockedAmount,
-    int Revision, Guid ShortageId);
+    int Revision, Guid ShortageId)
+{
+    public PickingLotPrice? InternalPrice { get; init; }
+    public Guid? CompanyDifferenceApprovedBy { get; init; }
+}
 
 public sealed partial class WarehouseWorkService
 {
@@ -28,20 +32,25 @@ public sealed partial class WarehouseWorkService
         if (role is not (SystemRoles.Admin or SystemRoles.Operator))
             throw PickingOperationException.Forbidden("Chỉ điều phối được đề xuất đổi lô.");
         var document = await Find(id, ct);
+        await Access(document.WarehouseId, actor, role, ct);
         Version(document, request.ExpectedVersion);
         EnsureOpenOrderPicking(document);
-        var report = await db.AuditLogRecords.AsNoTracking().SingleOrDefaultAsync(row =>
-            row.Id == shortageId && row.EntityId == id && row.Action == ShortageReported, ct)
-            ?? throw PickingOperationException.NotFound("Không tìm thấy báo thiếu.");
-        var details = JsonSerializer.Deserialize<ShortageDetails>(report.NewValues!)!;
-        var batchCode = request.BatchCode?.Trim();
-        var batchId = await db.BatchRecords.Where(row => row.WarehouseId == document.WarehouseId && row.BatchCode == batchCode)
-            .Select(row => (Guid?)row.Id).SingleOrDefaultAsync(ct)
-            ?? throw PickingOperationException.NotFound("Không tìm thấy mã lô tại kho này.");
-        var source = await LoadLotSourceAsync(id, details.LineId, batchId, ct);
-        var offer = new PickingLotOffer(Guid.NewGuid(), id, details.LineId, source.Order.Id, source.Item.SourceBatchId,
+        var source = await LoadProposedLotAsync(document, shortageId, request.BatchCode, ct);
+        var price = await PriceReplacementLotAsync(source, ct);
+        if (price?.CompanyDifference > 0)
+        {
+            if (role != SystemRoles.Admin)
+                throw PickingOperationException.Forbidden("Cần Admin duyệt khoản công ty bù trước khi gửi đề xuất đổi lô.");
+            if (request.ApprovedCompanyDifference != price.CompanyDifference)
+                throw PickingOperationException.Conflict("Chênh lệch giá cần được xác nhận theo số tiền mới nhất. Hãy kiểm tra lại giá.");
+        }
+        var offer = new PickingLotOffer(Guid.NewGuid(), id, source.Line.Id, source.Order.Id, source.Item.SourceBatchId,
             source.Batch.Id, source.Batch.BatchCode, source.Batch.ExpirationDate, source.Line.Sku,
-            source.Line.Quantity, source.Allocation.NetAmount, document.Version, shortageId);
+            source.Line.Quantity, source.Allocation.NetAmount, document.Version, shortageId)
+        {
+            InternalPrice = price,
+            CompanyDifferenceApprovedBy = price?.CompanyDifference > 0 ? actor : null
+        };
         db.AuditLogRecords.Add(new AuditLog { Id = offer.Id, EntityName = nameof(SalesOrder), EntityId = offer.OrderId,
             Action = LotOffered, Reason = "Đề xuất đổi lô theo báo thiếu", NewValues = JsonSerializer.Serialize(offer),
             UserAccountId = actor, CreatedAt = clock.GetUtcNow() });
@@ -64,7 +73,7 @@ public sealed partial class WarehouseWorkService
                        where line.Id == offer.LineId && doc.Status == "Open" && item.PickedQuantity == 0 &&
                            item.SourceBatchId == offer.OriginalBatchId
                        select line.Id).AnyAsync(ct))
-                visible.Add(offer);
+                visible.Add(offer with { InternalPrice = null, CompanyDifferenceApprovedBy = null });
         }
         return visible.ToArray();
     }
@@ -93,6 +102,13 @@ public sealed partial class WarehouseWorkService
             if (source.Item.SourceBatchId != offer.OriginalBatchId || source.Line.Quantity != offer.Quantity ||
                 source.Batch.ExpirationDate != offer.ExpirationDate || source.Allocation.NetAmount != offer.LockedAmount)
                 throw PickingOperationException.Conflict("Lô hoặc điều kiện đã thay đổi. Cần gửi lại đề xuất.");
+            var price = offer.InternalPrice ?? await PriceReplacementLotAsync(source, ct);
+            if (price?.CompanyDifference > 0)
+            {
+                if (offer.CompanyDifferenceApprovedBy is not { } approver)
+                    throw PickingOperationException.Conflict("Đề xuất chưa được duyệt khoản công ty bù. Cần gửi lại đề xuất.");
+                await RecordCompanyDifferenceAsync(document, source, offer, price, approver, ct);
+            }
             var hold = await db.ReservationRecords.SingleOrDefaultAsync(row =>
                 row.AllocationId == source.Allocation.Id && row.Status == ReservationStatuses.Active, ct);
             if (hold is null || hold.BatchId != source.Item.SourceBatchId || hold.Quantity != offer.Quantity)
