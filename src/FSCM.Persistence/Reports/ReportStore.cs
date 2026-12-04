@@ -59,15 +59,19 @@ public sealed class ReportStore(AppDbContext dbContext) : IReportStore
             join payment in dbContext.PaymentRecords.AsNoTracking()
                 on order.Id equals payment.SalesOrderId into payments
             from payment in payments.DefaultIfEmpty()
+            join creator in dbContext.UserAccountRecords.AsNoTracking()
+                on order.CreatedByUserId equals creator.Id
+            let salesId = order.ResponsibleSalesUserIdAtOrder ??
+                (creator.Role == SystemRoles.Sales ? (Guid?)creator.Id : null)
+            where salesId != null
             join user in dbContext.UserAccountRecords.AsNoTracking()
-                on order.CreatedByUserId equals user.Id
-            where user.Role == SystemRoles.Sales
+                on salesId equals (Guid?)user.Id
             join salesGroup in dbContext.SalesGroupRecords.AsNoTracking()
                 on order.SalesGroupId equals salesGroup.Id
             select new
             {
                 OrderId = order.Id,
-                order.CreatedByUserId,
+                SalesUserId = user.Id,
                 UserName = user.FullName,
                 order.SalesGroupId,
                 GroupCode = salesGroup.Code,
@@ -94,11 +98,11 @@ public sealed class ReportStore(AppDbContext dbContext) : IReportStore
         return filtered
             .GroupBy(row => new
             {
-                row.CreatedByUserId, row.UserName, row.SalesGroupId,
+                row.SalesUserId, row.UserName, row.SalesGroupId,
                 row.GroupCode, row.GroupName, row.RegionId
             })
             .Select(group => new SalesRevenueRow(
-                group.Key.CreatedByUserId,
+                group.Key.SalesUserId,
                 group.Key.UserName,
                 group.Key.SalesGroupId,
                 group.Key.GroupCode,
