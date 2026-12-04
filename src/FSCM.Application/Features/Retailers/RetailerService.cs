@@ -85,7 +85,7 @@ public sealed class RetailerService(
         var view = visible.SingleOrDefault(item => item.Retailer.Id == retailerId)
             ?? throw RetailerOperationException.NotFound("Retailer was not found.");
         var mlors = await store.ListMlorDeclarationsAsync([retailerId], false, false, cancellationToken);
-        return ToDetails(view, mlors);
+        return ToDetails(view, mlors) with { SalesHistory = await store.ListSalesHistoryAsync(retailerId, cancellationToken) };
     }
 
     public async Task<RetailerDetails> DeclareAsync(
@@ -655,7 +655,8 @@ public sealed class RetailerService(
             item.AssessmentNote, item.DeclaredByUserId,
             item.UserAccountId,
             item.ReviewedByUserId, item.ReviewedAt, item.ReviewReason, item.CreatedAt, item.UpdatedAt,
-            storefrontImageUrl, generalInformation, declarations, declarations.Length > 0);
+            storefrontImageUrl, generalInformation, declarations, declarations.Length > 0,
+            view.DeclaredByName, view.ResponsibleSalesName);
     }
 
     /// <summary>

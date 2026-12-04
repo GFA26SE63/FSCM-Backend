@@ -195,7 +195,7 @@ public sealed class S1BMasterDataApiTests
 
         var retailerGraphQlResponse = await client.PostAsJsonAsync("/graphql", new
         {
-            query = "query($retailerId: UUID!, $productId: UUID!) { entities { retailerProfile(retailerId: $retailerId) { id generalInformation { name } mlorDeclarations { scope productId minimumLifeRatio } } retailerMlorResolution(retailerId: $retailerId, productId: $productId) { sourceScope minimumLifeRatio } } }",
+            query = "query($retailerId: UUID!, $productId: UUID!) { entities { retailerProfile(retailerId: $retailerId) { id declaredByName responsibleSalesName salesHistory { salesUserId salesName isActive } generalInformation { name } mlorDeclarations { scope productId minimumLifeRatio } } retailerMlorResolution(retailerId: $retailerId, productId: $productId) { sourceScope minimumLifeRatio } } }",
             variables = new { retailerId = store.Retailer.Id, productId = store.Product.Id }
         });
         var retailerGraphQlBody = await retailerGraphQlResponse.Content.ReadAsStringAsync();
@@ -205,6 +205,7 @@ public sealed class S1BMasterDataApiTests
         var retailerProfile = retailerGraphQl.GetProperty("data").GetProperty("entities");
         Assert.Equal("Cửa hàng An Phú", retailerProfile.GetProperty("retailerProfile")
             .GetProperty("generalInformation").GetProperty("name").GetString());
+        Assert.Equal(0, retailerProfile.GetProperty("retailerProfile").GetProperty("salesHistory").GetArrayLength());
         Assert.Equal("Sku", retailerProfile.GetProperty("retailerMlorResolution")
             .GetProperty("sourceScope").GetString());
 
