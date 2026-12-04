@@ -17,7 +17,7 @@ jobs:
         run: |
           set -euo pipefail
           base='https://dev.azure.com/workinghaidoan2901/FSCM/_apis/build'
-          sha='74b91534bd1f75a13153cef5ddbb1f21f77621bf'
+          sha='a7abdbf5ae8f1c913807834f1e26ae736bb65bd5'
           api() { curl --fail --silent --show-error --max-time 20 --user ":$AZURE_DEVOPS_PAT" "$1"; }
           builds="$(api "$base/builds?branchName=refs%2Fheads%2Fdevelop&queryOrder=queueTimeDescending&%24top=25&api-version=7.1")"
           printf 'Recent backend develop runs\n'
