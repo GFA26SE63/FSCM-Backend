@@ -1,0 +1,32 @@
+name: Check monthly Sales KPI dev rollout
+on:
+  push:
+    branches: [test/verify-monthly-sales-kpi-20261204]
+permissions:
+  contents: read
+jobs:
+  observe:
+    name: Read Azure Test deployment status
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Read matching Azure build and stage results
+        env:
+          AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base='https://dev.azure.com/workinghaidoan2901/FSCM/_apis/build'
+          sha='6ee2a63a6287ff7dedcfd02f64fab4abcead9c71'
+          api() { curl --fail --silent --show-error --max-time 20 --user ":$AZURE_DEVOPS_PAT" "$1"; }
+          builds="$(api "$base/builds?branchName=refs%2Fheads%2Fdevelop&queryOrder=queueTimeDescending&%24top=25&api-version=7.1")"
+          printf 'Recent backend develop runs\n'
+          jq -c '[.value[] | select(.repository.name == "FSCM-Backend") | {id,sourceVersion,status,result,queueTime,finishTime}][0:5]' <<< "$builds"
+          match="$(jq -r --arg sha "$sha" '[.value[] | select(.repository.name == "FSCM-Backend" and .sourceVersion == $sha)][0].id // empty' <<< "$builds")"
+          if [[ -z "$match" ]]; then
+            echo 'No Azure develop build found for this commit.'
+            exit 0
+          fi
+          printf 'Azure build: https://dev.azure.com/workinghaidoan2901/FSCM/_build/results?buildId=%s\n' "$match"
+          timeline="$(api "$base/builds/$match/timeline?api-version=7.1")"
+          jq -c '[.records[] | select(.type == "Stage" or .result == "failed" or (.type == "Task" and .state == "inProgress")) | {name,type,state,result,logId:.log.id}]' <<< "$timeline"
