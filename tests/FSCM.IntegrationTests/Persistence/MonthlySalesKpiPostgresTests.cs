@@ -49,6 +49,12 @@ public sealed class MonthlySalesKpiPostgresTests
         var month = new DateOnly(2030, 2, 1);
         var placedAt = new DateTimeOffset(2030, 1, 31, 16, 0, 0, TimeSpan.Zero);
         var completedAt = new DateTimeOffset(2030, 1, 31, 17, 15, 0, TimeSpan.Zero);
+        var otherGroup = new SalesGroup
+        {
+            Id = Guid.NewGuid(), RegionId = retailer.RegionId, Code = "MONTHLY-OTHER",
+            Name = "Other group", IsActive = true, CreatedAt = placedAt, UpdatedAt = placedAt
+        };
+        db.Add(otherGroup);
         var b = new UserAccount
         {
             Id = Guid.NewGuid(), Email = "b@monthly.test", FullName = "Sales B", Role = SystemRoles.Sales,
@@ -86,8 +92,10 @@ public sealed class MonthlySalesKpiPostgresTests
             {
                 Id = Guid.NewGuid(), OrderCode = code, RetailerId = retailer.Id,
                 RetailerCodeSnapshot = retailer.Code, RetailerNameSnapshot = retailer.Name,
-                SalesGroupId = assignment.SalesGroupId, CreatedByUserId = creator,
-                ResponsibleSalesUserIdAtOrder = snapshot, ClientOrderKey = Guid.NewGuid(),
+                SalesGroupId = code == "MONTHLY-AFTER" ? otherGroup.Id : assignment.SalesGroupId, CreatedByUserId = creator,
+                ResponsibleSalesUserIdAtOrder = snapshot,
+                ResponsibleSalesGroupIdAtOrder = snapshot.HasValue ? assignment.SalesGroupId : null,
+                ClientOrderKey = Guid.NewGuid(),
                 RequestHash = code, Source = "Online", Status = status, PaymentMethod = "Credit",
                 DeliveryAddress = "Test", FinalAmount = amount, SubtotalAmount = amount,
                 ServerReceivedAt = placedAt, CreatedAt = placedAt, UpdatedAt = completedAt, Version = 1
@@ -123,6 +131,12 @@ public sealed class MonthlySalesKpiPostgresTests
         var ranking = await new ReportStore(db).AggregateSalesRevenueAsync(month, month.AddMonths(1).AddDays(-1), [assignment.SalesGroupId], ct);
         Assert.Equal(firstSales.Revenue, Assert.Single(ranking, row => row.SalesUserId == a.Id).RecognizedRevenue);
         Assert.Equal(secondSales.Revenue, Assert.Single(ranking, row => row.SalesUserId == b.Id).RecognizedRevenue);
+        var detail = await new ReportStore(db).ListRecognizedOrdersAsync(month, month.AddMonths(1).AddDays(-1), [assignment.SalesGroupId], b.Id, ct);
+        var creditedOrder = Assert.Single(detail);
+        Assert.Equal("MONTHLY-AFTER", creditedOrder.OrderCode);
+        Assert.Equal(b.Id, creditedOrder.SalesUserId);
+        Assert.Equal(assignment.SalesGroupId, creditedOrder.SalesGroupId);
+        Assert.Equal(300m, creditedOrder.RecognizedRevenue);
         Assert.Equal(300m, secondSales.Revenue);
         Assert.Equal(0, secondSales.ApprovedRetailers);
         Assert.All(await monthly.ListAsync(month, b.Id, b.Role, ct), row => Assert.Equal(b.Id, row.SalesUserId));
