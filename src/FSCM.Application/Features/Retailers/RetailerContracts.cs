@@ -13,7 +13,10 @@ public sealed record RetailerDetails(
     string? StorefrontImageUrl,
     RetailerGeneralInformation GeneralInformation,
     IReadOnlyCollection<RetailerMlorDeclarationResult> MlorDeclarations,
-    bool CanSubmitForReview);
+    bool CanSubmitForReview,
+    string? DeclaredByName = null,
+    string? ResponsibleSalesName = null,
+    IReadOnlyCollection<RetailerSalesHistoryItem>? SalesHistory = null);
 
 public sealed record RetailerGeneralInformation(
     string Name, string? ContactName, string? Phone, string? Email, string? Address,

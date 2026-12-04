@@ -9,7 +9,9 @@ public sealed record RetailerView(
     string Email,
     Guid SalesGroupId,
     string SalesGroupCode,
-    MapLocation? Location);
+    MapLocation? Location,
+    string? DeclaredByName = null,
+    string? ResponsibleSalesName = null);
 public sealed record RetailerMlorView(
     RetailerProductMlor Mlor,
     string? CategoryCode,
@@ -17,9 +19,12 @@ public sealed record RetailerMlorView(
     string? ProductSku,
     string? ProductName);
 public sealed record RetailerTerritoryAccess(Guid SalesGroupId, string SalesGroupCode);
+public sealed record RetailerSalesHistoryItem(Guid SalesUserId, string? SalesName, bool IsActive);
 
 public interface IRetailerStore
 {
+    Task<IReadOnlyCollection<RetailerSalesHistoryItem>> ListSalesHistoryAsync(Guid retailerId, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyCollection<RetailerSalesHistoryItem>>([]);
     async Task<IReadOnlyCollection<RetailerView>> ListSelectedAsync(Guid actor, string role, Guid[] ids, CancellationToken ct) =>
         (await ListAsync(actor, role, null, ct)).Where(v => ids.Contains(v.Retailer.Id)).ToArray();
     Task<IReadOnlyCollection<RetailerView>> ListAsync(Guid actorUserId, string actorRole, string? status, CancellationToken cancellationToken);
