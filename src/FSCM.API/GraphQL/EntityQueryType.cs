@@ -24,6 +24,15 @@ public sealed class EntityQueryType : ObjectType<EntityQuery>
                         operation.Value.Controller, operation.Value.Action, context.RequestAborted))))
                     throw new GraphQLException(ErrorBuilder.New().SetMessage("Access denied.")
                         .SetCode("AUTH_NOT_AUTHORIZED").Build());
+                if (method.Name == nameof(EntityQuery.DeliveryDispatchPage))
+                {
+                    var access = context.Service<OperationAccess>();
+                    if (!await access.AllowsAsync(principal!, "PickingLists", "List", context.RequestAborted) ||
+                        !await access.AllowsAsync(principal!, "Orders", "List", context.RequestAborted) ||
+                        !await access.AllowsAsync(principal!, "Shipments", "List", context.RequestAborted))
+                        throw new GraphQLException(ErrorBuilder.New().SetMessage("Access denied.")
+                            .SetCode("AUTH_NOT_AUTHORIZED").Build());
+                }
                 await next(context);
             });
         }
@@ -56,7 +65,7 @@ public static class EntityScreenResources
         "DeliveryDispatchPickingReads" or "DeliveryPickingReads" or "PickingLists" or "PickingItems" or "RunPickingLists" or "RunPickingGathers" or "RunPickingSplits" => "PickingLists",
         "Payments" or "PaymentReceipts" or "PaymentReceiptAllocations" => "Payments",
         "RetailerDebtPayOsCheckouts" or "RetailerDebtPayOsAllocations" => "RetailerReceivables",
-        "Deliveries" or "Shipments" or "ShipmentReadinessRead" or "ShipmentReadinessBatchRead" or "BusyTransportRead" or "OrderShipmentCartonsRead" => "Shipments",
+        "Deliveries" or "Shipments" or "ShipmentReadinessRead" or "ShipmentReadinessBatchRead" or "DeliveryDispatchPage" or "BusyTransportRead" or "OrderShipmentCartonsRead" => "Shipments",
         "Drivers" or "Vehicles" => "TransportDispatches",
         "Notifications" => "Notifications",
         "RetailerLoyalties" or "LoyaltyTransactions" or "LoyaltyPrograms" or "LoyaltyProgramRetailers" => "Loyalty",
@@ -65,7 +74,7 @@ public static class EntityScreenResources
         "SystemConfigurations" => "BusinessConfigurations",
         "WarehouseDocuments" or "WarehouseDocumentLines" or "WarehouseDocumentCartons" => "WarehouseDocuments",
         "BatchPromotions" => "BatchDiscounts",
-        "WarehouseTransfers" or "WarehouseTransferItems" or "WarehouseTransferEvents" or "WarehouseTransferLabels" or "TransferDispatchGoodsRead" => "InternalTransfers",
+        "WarehouseTransfers" or "WarehouseTransferItems" or "WarehouseTransferEvents" or "WarehouseTransferLabels" or "TransferDispatchGoodsRead" or "TransferDispatchPage" => "InternalTransfers",
         "Allocations" or "Reservations" or "StockHolds" or "AllocationRuns" or "AllocationRunOrders" or "AllocationRunLines" or "AllocationRunStocks" or "AllocationRunAllocations" or "AllocationPlanPrices" or "AllocationPlanVersions" or "AllocationLineTraces" or "AllocationTraceCandidates" or "AllocationTraceScores" => "Allocation",
         _ => "Unmapped"
     };
@@ -89,7 +98,7 @@ public static class EntityReadOperations
             "RetailerProfile" => ("Retailers", "Get"),
             "RetailerMlorResolution" => ("Retailers", "ResolveMlor"),
             "PricingSnapshot" => ("Pricing", "Snapshot"),
-            "ShipmentReadinessRead" or "ShipmentReadinessBatchRead" => ("Shipments", "OrderReadiness"),
+            "ShipmentReadinessRead" or "ShipmentReadinessBatchRead" or "DeliveryDispatchPage" => ("Shipments", "OrderReadiness"),
             "BusyTransportRead" => ("Shipments", "Assign"),
             "Drivers" or "Vehicles" => ("TransportDispatches", "Read"),
             _ => (resource, resource switch
