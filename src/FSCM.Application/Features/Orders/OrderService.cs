@@ -72,7 +72,8 @@ public sealed class OrderService(
 
         var orderCode = await store.NextOrderCodeAsync(cancellationToken);
         var plan = await BuildCaptureAsync(
-            normalized, retailerContext, salesUserId, orderCode, requestHash, now, cancellationToken);
+            normalized, retailerContext, salesUserId, orderCode, requestHash, now, cancellationToken,
+            actorRole == SystemRoles.Sales ? salesUserId : retailerContext.ResponsibleSalesUserId);
         try
         {
             await store.ExecuteInTransactionAsync(async transactionCancellationToken =>
@@ -149,6 +150,7 @@ public sealed class OrderService(
         var orderCode = await store.NextOrderCodeAsync(cancellationToken);
         var plan = await BuildCaptureAsync(
             normalized, retailerContext, salesUserId, orderCode, requestHash, now, cancellationToken,
+            actorRole == SystemRoles.Sales ? salesUserId : retailerContext.ResponsibleSalesUserId,
             OrderSources.Offline, data.OfflineEstimatedAmount);
         var expectedConditions = data.ExpectedConditions ?? [];
         if (expectedConditions.Any(item => item.ProductId == Guid.Empty ||
@@ -248,7 +250,7 @@ public sealed class OrderService(
             var revision = normalized with { PaymentMethod = view.Order.PaymentMethod,
                 RequestedDeliveryDate = view.Order.RequestedDeliveryDate,
                 DeliveryAddress = view.Order.DeliveryAddress, Note = view.Order.Note };
-            var plan = await BuildCaptureAsync(revision, context, actor, view.Order.OrderCode, hash, now, token);
+            var plan = await BuildCaptureAsync(revision, context, actor, view.Order.OrderCode, hash, now, token, view.Order.ResponsibleSalesUserIdAtOrder);
             var before = JsonSerializer.Serialize(view.Lines.Select(x => new {
                 x.Line.ProductId, x.Line.SkuSnapshot, x.Line.OrderedQuantity, x.Line.NetAmount
             }), TraceJsonOptions);
@@ -487,6 +489,7 @@ public sealed class OrderService(
         string requestHash,
         DateTimeOffset now,
         CancellationToken cancellationToken,
+        Guid? creditedSalesUserId,
         string source = OrderSources.Assisted,
         decimal? offlineEstimatedAmount = null)
     {
@@ -503,6 +506,8 @@ public sealed class OrderService(
             RetailerNameSnapshot = retailerContext.Retailer.Name,
             SalesGroupId = retailerContext.SalesGroupId,
             CreatedByUserId = salesUserId,
+            ResponsibleSalesUserIdAtOrder = creditedSalesUserId,
+            ResponsibleSalesGroupIdAtOrder = creditedSalesUserId.HasValue ? retailerContext.SalesGroupId : null,
             ClientOrderKey = data.ClientOrderKey,
             RequestHash = requestHash,
             Source = source,

@@ -11,6 +11,8 @@ public sealed class SalesOrder
     public string RetailerNameSnapshot { get; set; } = string.Empty;
     public Guid SalesGroupId { get; set; }
     public Guid CreatedByUserId { get; set; }
+    public Guid? ResponsibleSalesUserIdAtOrder { get; set; }
+    public Guid? ResponsibleSalesGroupIdAtOrder { get; set; }
     public Guid? ReviewedByUserId { get; set; }
     public Guid ClientOrderKey { get; set; }
     public string RequestHash { get; set; } = string.Empty;

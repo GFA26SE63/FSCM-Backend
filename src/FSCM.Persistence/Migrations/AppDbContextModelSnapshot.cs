@@ -2367,6 +2367,33 @@ namespace FSCM.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("FSCM.Domain.Entities.MonthlySalesTarget", b =>
+                {
+                    b.Property<DateOnly>("Month")
+                        .HasColumnType("date");
+
+                    b.Property<Guid>("SalesGroupId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("SalesUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ApprovedRetailerTarget")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("RevenueTarget")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.HasKey("Month", "SalesGroupId", "SalesUserId");
+
+                    b.HasIndex("SalesGroupId");
+
+                    b.HasIndex("SalesUserId");
+
+                    b.ToTable("MONTHLY_SALES_TARGET", (string)null);
+                });
+
             modelBuilder.Entity("FSCM.Domain.Entities.Notification", b =>
                 {
                     b.Property<Guid>("Id")
@@ -4559,7 +4586,12 @@ namespace FSCM.Persistence.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<bool>("IsActive")
+                        .IsConcurrencyToken()
                         .HasColumnType("boolean");
+
+                    b.Property<Guid?>("ResponsibleSalesUserId")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
 
                     b.Property<Guid>("RetailerId")
                         .HasColumnType("uuid");
@@ -4571,6 +4603,8 @@ namespace FSCM.Persistence.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ResponsibleSalesUserId");
 
                     b.HasIndex("RetailerId")
                         .IsUnique()
@@ -4940,6 +4974,12 @@ namespace FSCM.Persistence.Migrations
                     b.Property<DateOnly?>("RequestedDeliveryDate")
                         .HasColumnType("date");
 
+                    b.Property<Guid?>("ResponsibleSalesGroupIdAtOrder")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ResponsibleSalesUserIdAtOrder")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("RetailerCodeSnapshot")
                         .IsRequired()
                         .HasMaxLength(40)
@@ -4991,6 +5031,8 @@ namespace FSCM.Persistence.Migrations
 
                     b.HasIndex("OrderCode")
                         .IsUnique();
+
+                    b.HasIndex("ResponsibleSalesUserIdAtOrder");
 
                     b.HasIndex("RetailerId");
 
@@ -7444,6 +7486,21 @@ namespace FSCM.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("FSCM.Domain.Entities.MonthlySalesTarget", b =>
+                {
+                    b.HasOne("FSCM.Domain.Entities.SalesGroup", null)
+                        .WithMany()
+                        .HasForeignKey("SalesGroupId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("SalesUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("FSCM.Domain.Entities.Notification", b =>
                 {
                     b.HasOne("FSCM.Domain.Entities.OutboxMessage", null)
@@ -8051,6 +8108,11 @@ namespace FSCM.Persistence.Migrations
 
             modelBuilder.Entity("FSCM.Domain.Entities.RetailerSalesAssignment", b =>
                 {
+                    b.HasOne("FSCM.Domain.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("ResponsibleSalesUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("FSCM.Domain.Entities.Retailer", null)
                         .WithMany()
                         .HasForeignKey("RetailerId")
@@ -8146,6 +8208,11 @@ namespace FSCM.Persistence.Migrations
                         .HasForeignKey("CreatedByUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("ResponsibleSalesUserIdAtOrder")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("FSCM.Domain.Entities.Retailer", null)
                         .WithMany()

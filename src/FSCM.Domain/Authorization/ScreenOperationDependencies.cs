@@ -46,6 +46,7 @@ public static class ScreenOperationDependencies
         "Warehouses" => ["whs"],
         "Regions" or "SalesGroups" when action is "List" or "Get" => role == SystemRoles.Sales
             ? ["mobile-sales-home", "mobile-sales-declare", "mobile-sales-retailers"] : ["regions", "users", "whs"],
+        "TerritoryAssignments" when action is "GetRetailerSalesOwner" or "SetRetailerSalesOwner" => ["retailers", "regions"],
         "Regions" or "SalesGroups" or "TerritoryAssignments" => ["regions"],
         "TerritoryAccess" => ["mobile-sales-order-create"],
         "Dashboard" => ["dashboard"],

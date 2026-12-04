@@ -15,7 +15,10 @@ public sealed class RetailerSalesAssignmentConfiguration : IEntityTypeConfigurat
         builder.Property(entity => entity.SalesGroupId).HasColumnType("uuid").IsRequired();
         builder.Property(entity => entity.AssignedAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.Property(entity => entity.UnassignedAt).HasColumnType("timestamp with time zone").IsRequired(false);
-        builder.Property(entity => entity.IsActive).IsRequired();
+        builder.Property(entity => entity.IsActive).IsRequired().IsConcurrencyToken();
+        builder.Property(entity => entity.ResponsibleSalesUserId).IsConcurrencyToken();
+        builder.HasOne<UserAccount>().WithMany().HasForeignKey(entity => entity.ResponsibleSalesUserId)
+            .OnDelete(DeleteBehavior.Restrict);
         builder.HasIndex(entity => entity.RetailerId)
             .IsUnique()
             .HasFilter("\"IsActive\" = TRUE");

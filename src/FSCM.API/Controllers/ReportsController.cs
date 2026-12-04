@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using FSCM.Application.Features.Reports;
 using FSCM.Domain.Authorization;
+using FSCM.Persistence.Reports;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -45,6 +46,16 @@ public sealed class ReportsController(ReportService service) : ControllerBase
         service.GetProductRankingAsync(
             new ProductRankingQuery(fromDate, toDate, criterion, salesGroupId),
             GetActorUserId(), GetActorRole(), cancellationToken);
+
+    [HttpGet("monthly-sales-kpis")]
+    public Task<IReadOnlyCollection<MonthlySalesKpiRow>> MonthlySalesKpis(
+        [FromQuery] DateOnly month, [FromServices] MonthlySalesKpiStore store, CancellationToken ct) =>
+        store.ListAsync(month, GetActorUserId(), GetActorRole(), ct);
+
+    [HttpPut("monthly-sales-kpis/{month}")]
+    public Task SetMonthlySalesGoal(
+        DateOnly month, MonthlySalesGoal goal, [FromServices] MonthlySalesKpiStore store, CancellationToken ct) =>
+        store.SetGoalAsync(month, goal, GetActorUserId(), GetActorRole(), ct);
 
     private Guid GetActorUserId() =>
         Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)
