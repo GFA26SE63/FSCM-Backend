@@ -856,12 +856,22 @@ public sealed class RealTimePostgresWorkflowTests
         await Db(async db => { Assert.All(await db.InventoryBalanceRecords.Where(b => db.BatchRecords.Any(x => x.Id == b.BatchId && x.ProductId == product)).ToArrayAsync(), b => Assert.Equal(0m, b.ReservedQuantity)); });
         // Replay the historical data backfill over legacy-shaped records without downgrading
         // the database through newer forward-only RBAC migrations. It must never post money.
-        await Db(async db =>
+        await Db(async db => await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
+            await using var transaction = await db.Database.BeginTransactionAsync();
             var paymentBefore = await db.PaymentRecords.AsNoTracking().OrderBy(x => x.Id).Select(x => new {x.Id,x.AdjustedAmount,x.ConfirmedAmount,x.Version}).ToArrayAsync();
             var refundCount = await db.ManualRefundRecords.CountAsync();
+            // The backfill recognizes the legacy complaint code in payment audit reasons.
+            var legacyClaimCode = $"KN-{claim.Id.ToString("N")[..8].ToUpperInvariant()}";
+            var currentClaimCode = approvedClaim.Code;
+            var changedAudits = await db.AuditLogRecords
+                .Where(x => x.EntityId == afterClaim.Id && x.Action == "ReceivableAdjusted" &&
+                    x.Reason != null && x.Reason.Contains(currentClaimCode))
+                .ExecuteUpdateAsync(update => update.SetProperty(x => x.Reason,
+                    x => x.Reason!.Replace(currentClaimCode, legacyClaimCode)));
+            Assert.Equal(1, changedAudits);
             await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE "RECEIPT_DISCREPANCY" SET "FinancialAdjustmentApplied"=FALSE,
+                UPDATE "RECEIPT_DISCREPANCY" SET "Code"=NULL, "FinancialAdjustmentApplied"=FALSE,
                     "PhysicalHandlingCompleted"=FALSE, "ApprovedQuantity"=NULL, "HandledQuantity"=NULL
                 WHERE "Id" IN ({claim.Id}, {rejectedClaim.Id})
                 """);
@@ -881,7 +891,8 @@ public sealed class RealTimePostgresWorkflowTests
             Assert.Null(unposted.ResolvedAt);
             Assert.Equal(paymentBefore,await db.PaymentRecords.AsNoTracking().OrderBy(x=>x.Id).Select(x=>new {x.Id,x.AdjustedAmount,x.ConfirmedAmount,x.Version}).ToArrayAsync());
             Assert.Equal(refundCount,await db.ManualRefundRecords.CountAsync());
-        });
+            await transaction.RollbackAsync();
+        }));
         await SetClaimWindowDays(1);
         async Task SetMainPaymentStatus(string status) => await Db(async db =>
         {
