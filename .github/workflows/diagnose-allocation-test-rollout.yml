@@ -2,25 +2,32 @@ name: Verify FSCM Test allocation snapshot rollout
 on:
   push:
     branches: [test/verify-allocation-snapshot-20261204]
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  verify:
+  observe:
+    name: Observe Azure build
+    outputs:
+      superseded: ${{ steps.observe.outputs.superseded }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
       - name: Wait for the exact FSCM Test Azure deployment
+        id: observe
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
         run: |
           set -euo pipefail
           base='https://dev.azure.com/workinghaidoan2901/FSCM/_apis/build'
           sha='49e77389150010a0ff6830ef66db4d2caa45771e'
           api() { curl --fail --silent --show-error --max-time 25 --retry 2 --user ":$AZURE_DEVOPS_PAT" "$1"; }
+          list="${base}/builds?branchName=refs%2Fheads%2Fdevelop&queryOrder=queueTimeDescending&%24top=40&api-version=7.1"
           previous=''
           for attempt in $(seq 1 100); do
-            build="$(api "${base}/builds?branchName=refs%2Fheads%2Fdevelop&queryOrder=queueTimeDescending&%24top=40&api-version=7.1" |
-              jq -c --arg sha "$sha" '[.value[] | select(.sourceVersion == $sha and .repository.name == "FSCM-Backend")] | first // empty')"
+            builds="$(api "$list")"
+            build="$(jq -c --arg sha "$sha" '[.value[] | select(.sourceVersion == $sha and .repository.name == "FSCM-Backend")] | first // empty' <<< "$builds")"
             if [[ -n "$build" ]]; then
               id="$(jq -r '.id' <<< "$build")"
               status="$(jq -r '.status' <<< "$build")"
@@ -32,6 +39,31 @@ jobs:
                 previous="$stages"
               fi
               if [[ "$status" == completed ]]; then
+                if [[ "$(jq -r '.result' <<<"$build")" == canceled ]] &&
+                  jq -e '
+                    any(.records[]; .type == "Stage" and .identifier == "Deploy" and .result == "skipped") and
+                    any(.records[]; .type == "Stage" and (.identifier == "Build" or .identifier == "Test" or .identifier == "Package") and .result == "canceled") and
+                    all(.records[]; .result != "failed" and .result != "succeededWithIssues")
+                  ' <<<"$timeline" >/dev/null; then
+                  candidates=$(jq -r --argjson old "$build" '
+                    .value[]
+                    | select(.id > $old.id and .repository.id == $old.repository.id and
+                        .definition.id == $old.definition.id and .sourceBranch == $old.sourceBranch and
+                        (.reason == "individualCI" or .reason == "batchedCI") and
+                        .sourceVersion != $old.sourceVersion and
+                        (.sourceVersion | test("^[0-9a-f]{40}$")))
+                    | [.id, .sourceVersion] | @tsv
+                  ' <<<"$builds")
+                  while IFS=$'	' read -r replacement_id replacement_sha; do
+                    [[ -n "$replacement_sha" ]] || continue
+                    comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/${sha}...${replacement_sha}" --jq .status)
+                    if [[ "$comparison" == ahead ]]; then
+                      echo 'superseded=true' >> "$GITHUB_OUTPUT"
+                      printf 'Skipped Azure build #%s because build #%s contains its commit.\n' "$id" "$replacement_id" >> "$GITHUB_STEP_SUMMARY"
+                      exit 0
+                    fi
+                  done <<<"$candidates"
+                fi
                 jq -e '.result == "succeeded"' <<< "$build" >/dev/null
                 jq -e 'any(.records[]; .type == "Task" and .name == "Deploy API package (clean)" and .result == "succeeded")' <<< "$timeline" >/dev/null
                 jq -r '.records[] | select(.type == "Stage" or .name == "Deploy API package (clean)") | [.name,.state,.result] | @tsv' <<< "$timeline"
@@ -43,4 +75,14 @@ jobs:
           echo 'Timed out waiting for the deployment.'
           exit 1
 
-
+  verify:
+    name: Verify FSCM Test deployment
+    needs: observe
+    if: always() && !cancelled() && needs.observe.outputs.superseded != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require a successful Azure deployment
+        if: needs.observe.result != 'success'
+        run: exit 1
+      - name: Check FSCM Test API health
+        run: curl --fail --silent --show-error --retry 4 --max-time 20 'https://app-fmcg-api-dev-e4f6bdg2h2bfehbq.southeastasia-01.azurewebsites.net/health'
