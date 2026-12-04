@@ -4,6 +4,7 @@ using FSCM.Application.Features.QrLabels;
 using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
+using FSCM.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
 
 namespace FSCM.Persistence.WarehouseWork;
@@ -45,7 +46,7 @@ public sealed partial class WarehouseWorkService
         var record = new WarehouseReturnReceipt
         {
             Id = Guid.NewGuid(), SourceKind = DeliveryLoss, SourceId = shipmentId, ShipmentId = shipmentId,
-            WarehouseId = shipment.WarehouseId, Code = $"BB-TL-{shipmentId:N}", Status = "Pending",
+            WarehouseId = shipment.WarehouseId, Code = await BusinessDocumentNumbers.NextCodeAsync(db, "BB-TL", now, ct), Status = "Pending",
             ExpectedQuantity = cartons.Sum(row => row.Quantity), CartonsJson = JsonSerializer.Serialize(cartons),
             CreatedAt = now, CreatedByUserId = actor
         };

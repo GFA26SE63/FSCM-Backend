@@ -2,6 +2,7 @@ using FSCM.Application.Features.Picking;
 using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
+using FSCM.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
 using FSCM.Persistence.Shipments;
 
@@ -10,7 +11,8 @@ namespace FSCM.Persistence.WarehouseWork;
 public sealed record IssueRedeliveryRequest(int ExpectedVersion, string[] QrCodes);
 
 public sealed record RedeliveryIssueCandidate(Guid ShipmentId, string ShipmentCode, string OrderCode,
-    string WarehouseCode, decimal OutstandingQuantity, int Version);
+    string WarehouseCode, decimal OutstandingQuantity, int Version,
+    Guid WarehouseId, DateTimeOffset CreatedAt, bool PartiallyDelivered);
 
 public sealed partial class WarehouseWorkService
 {
@@ -36,7 +38,8 @@ public sealed partial class WarehouseWorkService
         return await query.Where(row => row.root.TotalQuantity > row.root.ReceivedQuantity + row.EarlierReceived)
             .OrderBy(row => row.root.CreatedAt)
             .Select(row => new RedeliveryIssueCandidate(row.root.Id, row.root.ShipmentCode, row.OrderCode, row.Code,
-                row.root.TotalQuantity - row.root.ReceivedQuantity - row.EarlierReceived, row.root.Version)).ToArrayAsync(ct);
+                row.root.TotalQuantity - row.root.ReceivedQuantity - row.EarlierReceived, row.root.Version,
+                row.root.WarehouseId, row.root.CreatedAt, row.root.ReceivedQuantity + row.EarlierReceived > 0)).ToArrayAsync(ct);
     }
 
     public Task<ShipmentResult> IssueRedeliveryAsync(Guid id, IssueRedeliveryRequest request, Guid actor,
@@ -70,7 +73,8 @@ public sealed partial class WarehouseWorkService
         var childId = Guid.NewGuid();
         var part = new Shipment
         {
-            Id = childId, ShipmentCode = $"RG-{childId:N}", SalesOrderId = root.SalesOrderId,
+            Id = childId, ShipmentCode = await BusinessDocumentNumbers.NextCodeAsync(db, "RG", now, ct),
+            SalesOrderId = root.SalesOrderId,
             RetryOfShipmentId = id, WarehouseId = root.WarehouseId, Status = ShipmentStatuses.Issued,
             TotalQuantity = labels.Sum(row => row.Quantity), IssuedAt = now, CreatedAt = now, UpdatedAt = now
         };

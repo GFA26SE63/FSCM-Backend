@@ -390,6 +390,7 @@ public sealed class DeliveryServiceTests
             CancellationToken cancellationToken) => Task.FromResult(false);
         public void Add(Payment payment) => throw new NotSupportedException();
         public void AddReceipt(PaymentReceipt receipt, PaymentReceiptAllocation allocation) => throw new NotSupportedException();
+        public Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) => throw new NotSupportedException();
         public void AddAuditLog(AuditLog auditLog) => throw new NotSupportedException();
         public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation,

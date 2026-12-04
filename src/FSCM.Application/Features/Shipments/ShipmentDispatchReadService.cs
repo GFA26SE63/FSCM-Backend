@@ -8,7 +8,7 @@ public sealed record ShipmentReadinessSnapshot(SalesOrder Order,
     IReadOnlyCollection<ShipmentReadinessPartResult> Parts,
     IReadOnlyCollection<ExpectedWarehousePart> Expected, string? PaymentStatus);
 
-public enum DeliveryDispatchFilter { Held, Ready, Left }
+public enum DeliveryDispatchFilter { Held, Ready, Left, Delivering, Received, Exception, ClosedUndelivered }
 
 public sealed record DeliveryDispatchPageInput(bool History, int Page = 1, int Size = 10,
     bool Oldest = false, string? Search = null, Guid? WarehouseId = null, Guid? RegionId = null,
@@ -19,7 +19,7 @@ public sealed record DeliveryDispatchRow(Guid ShipmentId, string ShipmentCode, G
 
 public sealed record DeliveryDispatchPage(IReadOnlyList<DeliveryDispatchRow> Rows, int TotalCount, int Page);
 
-public enum TransferDispatchFilter { Requested, Approved, Assigned, InTransit }
+public enum TransferDispatchFilter { Requested, Approved, Assigned, InTransit, DeliveryFailed, Received, Rejected }
 
 public sealed record TransferDispatchPageInput(bool History, int Page = 1, int Size = 10,
     bool Oldest = false, string? Search = null, Guid? SourceWarehouseId = null, Guid? DestinationWarehouseId = null,

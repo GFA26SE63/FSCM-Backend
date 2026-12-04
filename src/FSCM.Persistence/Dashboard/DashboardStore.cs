@@ -283,16 +283,20 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
             work.AddRange(failures.Select(o => new DashboardWorkItem("allocation", o.Id, o.OrderCode, "Phân bổ cần xử lý", o.Status,
                 o.RejectionReason ?? "Đang phân bổ quá 2 phút", o.UpdatedAt, 1, manager ? null : $"/orders/{o.Id}")));
             var complaints = await requests.OrderBy(c => c.ReportedAt).Take(WorkItemLimit)
-                .Select(c => new { c.Id, c.ReportedAt, c.SalesOrderId, c.Status, c.RequestType }).ToArrayAsync(ct);
-            work.AddRange(complaints.Select(c => new DashboardWorkItem("complaint", c.Id, $"KN-{c.Id.ToString("N")[..8].ToUpperInvariant()}",
-                c.RequestType == "Return" ? "Yêu cầu trả hàng" : c.RequestType == "DamagedCollection" ? "Thu hồi hàng hỏng" : "Khiếu nại đang chờ",
-                c.Status, "Cần đối chiếu phần giao, thu hồi và xử lý tài chính", c.ReportedAt, 2,
-                manager ? null : $"/complaints/KN-{c.Id.ToString("N")[..8].ToUpperInvariant()}")));
+                .Select(c => new { c.Id, c.Code, c.ReportedAt, c.SalesOrderId, c.Status, c.RequestType }).ToArrayAsync(ct);
+            work.AddRange(complaints.Select(c =>
+            {
+                var code = BusinessDocumentNumbers.DisplayCode(c.Code, "KN", c.Id);
+                return new DashboardWorkItem("complaint", c.Id, code,
+                    c.RequestType == "Return" ? "Yêu cầu trả hàng" : c.RequestType == "DamagedCollection" ? "Thu hồi hàng hỏng" : "Khiếu nại đang chờ",
+                    c.Status, "Cần đối chiếu phần giao, thu hồi và xử lý tài chính", c.ReportedAt, 2,
+                    manager ? null : $"/complaints/{code}");
+            }));
             if (global)
             {
                 var refunds = await db.ManualRefundRecords.AsNoTracking().Where(r => orderIds.Contains(r.SalesOrderId) && r.Status != "Refunded")
-                    .OrderBy(r => r.CreatedAt).Take(WorkItemLimit).Select(r => new { r.Id, r.SalesOrderId, r.Status, r.Amount, r.CreatedAt }).ToArrayAsync(ct);
-                work.AddRange(refunds.Select(r => new DashboardWorkItem("refund", r.Id, $"HT-{r.Id.ToString("N")[..8].ToUpperInvariant()}",
+                    .OrderBy(r => r.CreatedAt).Take(WorkItemLimit).Select(r => new { r.Id, r.Code, r.SalesOrderId, r.Status, r.Amount, r.CreatedAt }).ToArrayAsync(ct);
+                work.AddRange(refunds.Select(r => new DashboardWorkItem("refund", r.Id, BusinessDocumentNumbers.DisplayCode(r.Code, "HT", r.Id),
                     r.Status == "AwaitingVerification" ? "Hoàn tiền chờ xác minh" : "Hoàn tiền cần xử lý", r.Status,
                     "Chỉ trạng thái Refunded mới tính là đã hoàn", r.CreatedAt, r.Status == "AwaitingVerification" ? 1 : 2, $"/refunds/{r.Id}", r.Amount)));
             }

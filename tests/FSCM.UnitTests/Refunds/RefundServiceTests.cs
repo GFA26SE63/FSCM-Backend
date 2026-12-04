@@ -246,6 +246,8 @@ public sealed class RefundServiceTests
             Task.FromResult((Refunds.Where(x => x.Status is RefundStatuses.PendingRefund or RefundStatuses.AwaitingVerification or RefundStatuses.EvidenceRejected).Sum(x => x.Amount),
                 Refunds.Where(x => x.Status == RefundStatuses.Refunded).Sum(x => x.Amount)));
         public void Add(ManualRefund refund) => Refunds.Add(refund);
+        public Task<string> NextRefundCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) =>
+            Task.FromResult($"HT-{issuedAt:yyyyMMdd}-{Refunds.Count + 1:D4}");
         public void AddAuditLog(AuditLog audit) => Audits.Add(audit);
         public Task SaveChangesAsync(CancellationToken ct) => Task.CompletedTask;
 
@@ -257,6 +259,7 @@ public sealed class RefundServiceTests
         public Task<bool> CanViewAsync(PaymentView view, Guid actor, string role, CancellationToken ct) => Task.FromResult(true);
         public void Add(Payment payment) { }
         public void AddReceipt(PaymentReceipt receipt, PaymentReceiptAllocation allocation) { }
+        public Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) => throw new NotSupportedException();
         public Task ExecuteInTransactionAsync(Func<CancellationToken, Task> action, CancellationToken ct) => action(ct);
         public void ClearTracking() { }
 

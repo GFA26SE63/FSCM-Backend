@@ -46,6 +46,7 @@ public interface IPaymentStore
     Task<bool> CanViewAsync(
         PaymentView view, Guid actorUserId, string actorRole, CancellationToken cancellationToken);
     void Add(Payment payment);
+    Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken cancellationToken);
     void AddReceipt(PaymentReceipt receipt, PaymentReceiptAllocation allocation);
     void AddAuditLog(AuditLog auditLog);
     Task SaveChangesAsync(CancellationToken cancellationToken);

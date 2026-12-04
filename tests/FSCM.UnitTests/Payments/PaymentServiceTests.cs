@@ -169,6 +169,7 @@ public sealed class PaymentServiceTests
 
         Assert.Equal(OrderStatuses.Completed, fixture.Order.Status);
         Assert.Contains(fixture.Order.Id, fixture.CompletionStore.Completed);
+        Assert.Matches(@"^PT-\d{8}-0001$", Assert.Single(fixture.Store.Receipts).ReceiptCode);
     }
 
     [Fact]
@@ -773,6 +774,8 @@ public sealed class PaymentServiceTests
         public void Add(Payment payment) => Payments.Add(payment);
         public List<PaymentReceipt> Receipts { get; } = [];
         public List<PaymentReceiptAllocation> ReceiptAllocations { get; } = [];
+        public Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) =>
+            Task.FromResult($"PT-{issuedAt:yyyyMMdd}-{Receipts.Count + 1:D4}");
         public void AddReceipt(PaymentReceipt receipt, PaymentReceiptAllocation allocation) { Receipts.Add(receipt); ReceiptAllocations.Add(allocation); }
         public void AddAuditLog(AuditLog auditLog) => Audits.Add(auditLog);
         public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;

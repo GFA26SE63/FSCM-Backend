@@ -2,6 +2,7 @@ namespace FSCM.Application.Features.InternalTransfers;
 
 public static class InternalTransferStatuses
 {
+    public const string DeliveryFailed = "DeliveryFailed";
     public const string Requested = "Requested";
     public const string Approved = "Approved";
     public const string Rejected = "Rejected";

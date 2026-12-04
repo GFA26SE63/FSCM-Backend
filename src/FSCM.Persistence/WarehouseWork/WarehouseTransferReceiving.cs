@@ -2,6 +2,7 @@ using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Picking;
 using FSCM.Application.Features.QrLabels;
 using FSCM.Domain.Entities;
+using FSCM.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
 
 namespace FSCM.Persistence.WarehouseWork;
@@ -165,7 +166,7 @@ public sealed partial class WarehouseWorkService
                 b.ProductionDate == source.ProductionDate && b.ExpirationDate == source.ExpirationDate, ct);
         if (destination is null)
         {
-            var code = $"TR-{Guid.NewGuid():N}";
+            string code;
             if (source.FactoryProductionBatchId.HasValue)
             {
                 var warehouse = await db.WarehouseRecords.SingleAsync(w => w.Id == receipt.WarehouseId, ct);
@@ -173,6 +174,8 @@ public sealed partial class WarehouseWorkService
                 var production = await db.Set<FactoryProductionBatch>().SingleAsync(b => b.Id == source.FactoryProductionBatchId, ct);
                 code = FactoryTraceabilityService.StockCode(warehouse.Code, product.Sku, production.Code, date, source.ExpirationDate);
             }
+            else
+                code = await BusinessDocumentNumbers.NextCodeAsync(db, "TR", now, ct);
             destination = new()
             {
                 Id = Guid.NewGuid(), ParentBatchId = source.Id, RootBatchId = source.RootBatchId ?? source.Id,

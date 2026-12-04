@@ -9,6 +9,7 @@ using FSCM.Application.Features.QrLabels;
 using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
+using FSCM.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
 using FSCM.Persistence.Shipments;
 
@@ -25,7 +26,8 @@ public sealed record WarehouseReturnCarton(Guid LabelId, Guid BatchId, string Qr
     decimal? InspectedQuantity = null, decimal? QuarantineQuantity = null, bool Posted = false, string? SourceQrCode = null);
 public sealed record WarehouseReturnResult(Guid Id, string Code, string SourceKind, Guid SourceId, Guid ShipmentId, Guid WarehouseId,
     string Status, decimal ExpectedQuantity, decimal ReceivedQuantity, int Version, DateTimeOffset? PostedAt, WarehouseReturnCarton[] Cartons,
-    DateTimeOffset? SettlementAt, decimal DebtOffsetAmount, decimal RefundAmount, Guid? RefundId, DateTimeOffset? CollectionRetryAt = null);
+    DateTimeOffset? SettlementAt, decimal DebtOffsetAmount, decimal RefundAmount, Guid? RefundId,
+    DateTimeOffset? CollectionRetryAt = null, DateTimeOffset? CreatedAt = null);
 
 public sealed partial class WarehouseWorkService
 {
@@ -108,7 +110,8 @@ public sealed partial class WarehouseWorkService
         var receipt = new WarehouseReturnReceipt
         {
             Id = Guid.NewGuid(), SourceKind = request.SourceKind, SourceId = request.SourceId, ShipmentId = shipment.Id,
-            WarehouseId = shipment.WarehouseId, Code = $"PNK-TRA-{request.SourceId:N}", ExpectedQuantity = expected,
+            WarehouseId = shipment.WarehouseId, Code = await BusinessDocumentNumbers.NextCodeAsync(db, "PNK-TRA", now, ct),
+            ExpectedQuantity = expected,
             CartonsJson = JsonSerializer.Serialize(cartons), CreatedAt = now, CreatedByUserId = actor
         };
         ReturnReceipts.Add(receipt);
@@ -442,5 +445,5 @@ public sealed partial class WarehouseWorkService
     private static WarehouseReturnResult ReturnResult(WarehouseReturnReceipt receipt) =>
         new(receipt.Id, receipt.Code, receipt.SourceKind, receipt.SourceId, receipt.ShipmentId, receipt.WarehouseId,
             receipt.Status, receipt.ExpectedQuantity, receipt.ReceivedQuantity, receipt.Version, receipt.PostedAt, ReadReturnCartons(receipt),
-            receipt.SettlementAt, receipt.DebtOffsetAmount, receipt.RefundAmount, receipt.RefundId, receipt.CollectionRetryAt);
+            receipt.SettlementAt, receipt.DebtOffsetAmount, receipt.RefundAmount, receipt.RefundId, receipt.CollectionRetryAt, receipt.CreatedAt);
 }

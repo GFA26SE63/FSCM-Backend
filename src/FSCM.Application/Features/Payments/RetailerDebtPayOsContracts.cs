@@ -62,6 +62,7 @@ public interface IRetailerDebtPayOsStore
         Guid checkoutId, CancellationToken cancellationToken);
     void AddCheckout(RetailerDebtPayOsCheckout checkout);
     void AddAllocations(IEnumerable<RetailerDebtPayOsAllocation> allocations);
+    Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken cancellationToken);
     void AddReceipt(PaymentReceipt receipt, IEnumerable<PaymentReceiptAllocation> allocations);
     void AddAuditLog(AuditLog auditLog);
     Task SaveChangesAsync(CancellationToken cancellationToken);

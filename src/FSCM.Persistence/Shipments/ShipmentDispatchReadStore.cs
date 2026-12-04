@@ -55,12 +55,12 @@ public sealed class ShipmentDispatchReadStore(AppDbContext db) : IShipmentDispat
                      let history = !uncovered && !parts.Any(s => s.SalesOrderId == order.Id &&
                          s.Status != ShipmentStatuses.Received && s.Status != ShipmentStatuses.ClosedUndelivered &&
                          !(s.Status == ShipmentStatuses.Exception && (!s.DispatchedAt.HasValue || s.ReceivedAt.HasValue)))
-                     where history == input.History
-                     select new { Order = order, Uncovered = uncovered };
+                     select new { Order = order, Uncovered = uncovered, History = history };
 
         var query = from order in orders
                     join part in parts on order.Order.Id equals part.SalesOrderId
                     join warehouse in db.WarehouseRecords on part.WarehouseId equals warehouse.Id
+                    where (order.History || part.Status == ShipmentStatuses.Received) == input.History
                     select new { order.Order, order.Uncovered, Part = part, Warehouse = warehouse };
 
         if (input.WarehouseId is { } warehouseId)
@@ -91,6 +91,11 @@ public sealed class ShipmentDispatchReadStore(AppDbContext db) : IShipmentDispat
         {
             query = query.Where(r => r.Part.Status == ShipmentStatuses.Issued ||
                 r.Part.Status == ShipmentStatuses.Delivering || r.Part.Status == ShipmentStatuses.Received);
+        }
+        else if (input.Status is { } exactStatus)
+        {
+            var status = exactStatus.ToString();
+            query = query.Where(r => r.Part.Status == status);
         }
 
         var total = await query.CountAsync(ct);

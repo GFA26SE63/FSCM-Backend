@@ -2112,6 +2112,10 @@ namespace FSCM.Persistence.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<string>("Code")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
                     b.Property<string>("CreateOperationKey")
                         .IsRequired()
                         .HasMaxLength(80)
@@ -2203,6 +2207,9 @@ namespace FSCM.Persistence.Migrations
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
 
                     b.HasIndex("CreateOperationKey")
                         .IsUnique();
@@ -3784,6 +3791,10 @@ namespace FSCM.Persistence.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("Code")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
                     b.Property<decimal>("DebtOffsetAmount")
                         .HasPrecision(18)
                         .HasColumnType("numeric(18,0)");
@@ -3876,6 +3887,9 @@ namespace FSCM.Persistence.Migrations
                         .HasColumnType("boolean");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
 
                     b.HasIndex("ReceiptConfirmationId");
 

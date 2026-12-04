@@ -426,6 +426,8 @@ public sealed class RealTimePostgresWorkflowTests
                     var repeat = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
                         s.OpenReturnAsync(new("Delivery", part.Id), op, SystemRoles.Operator, default));
                     Assert.Equal(opened.Id, repeat.Id);
+                    Assert.Matches(@"^PNK-TRA-\d{8}-\d{4,}$", opened.Code);
+                    Assert.Equal(opened.Code, repeat.Code);
                     foreach (var carton in opened.Cartons)
                         opened = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.InspectReturnAsync(opened.Id,
                             new(opened.Version, carton.QrCode, "Accepted", null, null), op, SystemRoles.Admin, default));
@@ -483,6 +485,7 @@ public sealed class RealTimePostgresWorkflowTests
                         var redelivery = await Call<WarehouseWorkService, ShipmentResult>(s => s.IssueRedeliveryAsync(origin.Id,
                             new(origin.Version, labels), keeper, SystemRoles.WarehouseKeeper, default));
                         issuedRetryIds.Add(redelivery.Id);
+                        Assert.Matches(@"^RG-\d{8}-\d{4,}$", redelivery.ShipmentCode);
                         Assert.Equal(origin.Id, redelivery.RetryOfShipmentId);
                         Assert.Equal(ShipmentStatuses.Issued, redelivery.Status);
                         var current = await Call<ShipmentService, ShipmentResult>(s => s.GetAsync(origin.Id, op, SystemRoles.Operator, default));
@@ -771,6 +774,8 @@ public sealed class RealTimePostgresWorkflowTests
         await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser,
             new(main.OrderCode, complaintTarget.Sku, complaintTarget.LabelCode, complaintTarget.ExpectedQuantity - 1, "different note", null, complaintTarget.ShipmentId, AllocationId: complaintTarget.AllocationId), default)));
         var approvedClaim = await Call<ComplaintService, ComplaintResult>(s => s.ResolveAsync(claim.Id, op, new("Approved", true), default));
+        Assert.Matches(@"^KN-\d{8}-\d{4,}$", approvedClaim.Code);
+        Assert.Equal(claim.Code, approvedClaim.Code);
         Assert.True(approvedClaim.FinancialAdjustmentApplied);
         var afterClaim = await Call<PaymentService, PaymentResult>(s => s.GetByOrderAsync(main.Id, op, SystemRoles.Operator, default));
         await Call<ComplaintService, ComplaintResult>(s => s.ResolveAsync(claim.Id, op, new("Replay with different note", true), default));
@@ -955,6 +960,7 @@ public sealed class RealTimePostgresWorkflowTests
         async Task<ShipmentResult> DispatchReplacement(int version, string code)
         {
             var issued = await PickReplacement(replace.Id, version, code);
+            Assert.Matches(@"^RPL-\d{8}-\d{4,}$", issued.ShipmentCode);
             var assigned = await Call<ShipmentService, ShipmentResult>(s => s.AssignAsync(issued.Id,
                 new(replacementDriver, replacementVehicle, issued.Version), SystemRoles.Operator, default, op));
             return await Call<ShipmentService, ShipmentResult>(s => s.DispatchAsync(issued.Id, new(assigned.Version), op, SystemRoles.Operator, default));
