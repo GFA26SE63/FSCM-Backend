@@ -4,6 +4,7 @@ using System.Text.Json;
 using FSCM.Application.Features.InventoryLocks;
 using FSCM.Application.Features.Picking;
 using FSCM.Domain.Entities;
+using FSCM.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
 
 namespace FSCM.Persistence.WarehouseWork;
@@ -45,8 +46,9 @@ public sealed partial class WarehouseWorkService
             await Access(request.WarehouseId, actor, role, ct);
             var replay = await PalletReplay(request.OperationId, "PalletCreated", actor, request, ct);
             if (replay.HasValue) return await WarehousePalletByIdAsync(replay.Value, actor, role, ct);
+            var now = clock.GetUtcNow();
             var pallet = new WarehousePallet { Id = Guid.NewGuid(), WarehouseId = request.WarehouseId,
-                Code = $"WPL-{Guid.NewGuid():N}"[..24], CreatedAt = clock.GetUtcNow() };
+                Code = await BusinessDocumentNumbers.NextCodeAsync(db, "WPL", now, ct), CreatedAt = now };
             db.Add(pallet);
             PalletAudit(request.OperationId, "PalletCreated", "WarehousePallet", pallet.Id, actor, request, new { pallet.Code });
             await db.SaveChangesAsync(ct);

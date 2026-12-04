@@ -1365,6 +1365,7 @@ public sealed class ShipmentServiceTests
             CancellationToken cancellationToken) => Task.FromResult(true);
         public void Add(FSCM.Domain.Entities.Payment payment) { }
         public void AddReceipt(PaymentReceipt receipt, PaymentReceiptAllocation allocation) { }
+        public Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) => throw new NotSupportedException();
         public void AddAuditLog(AuditLog auditLog) { }
         public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken) =>

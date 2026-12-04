@@ -49,4 +49,6 @@ public sealed record RefundResult(
 {
     /// <summary>The claim this refund resolves, when it came from an approved financial adjustment.</summary>
     public Guid? ReceiptDiscrepancyId { get; init; }
+    public string? Code { get; init; }
+    public string? ComplaintCode { get; init; }
 }

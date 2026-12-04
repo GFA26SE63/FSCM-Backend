@@ -11,6 +11,8 @@ public sealed class ReceiptDiscrepancyConfiguration : IEntityTypeConfiguration<R
     {
         builder.ToTable("RECEIPT_DISCREPANCY");
         builder.HasKey(entity => entity.Id);
+        builder.Property(entity => entity.Code).HasMaxLength(30);
+        builder.HasIndex(entity => entity.Code).IsUnique();
         builder.Property(entity => entity.Id).HasColumnType("uuid").IsRequired();
         builder.Property(entity => entity.SalesOrderId).HasColumnType("uuid").IsRequired();
         builder.Property(entity => entity.ReceiptConfirmationId).HasColumnType("uuid").IsRequired();

@@ -12,6 +12,21 @@ namespace FSCM.API.GraphQL;
 
 public sealed partial class SystemQuery
 {
+    [Authorize(Policy = "operation:WarehouseDocuments.ListReturns")]
+    public Task<WarehouseReturnResult[]> WarehouseReturnReads([Service] WarehouseWorkService service,
+        [Service] IHttpContextAccessor http, CancellationToken ct) =>
+        service.ListReturnsAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
+
+    [Authorize(Policy = "operation:WarehouseDocuments.ListRedeliveryIssues")]
+    public Task<RedeliveryIssueCandidate[]> RedeliveryIssueReads([Service] WarehouseWorkService service,
+        [Service] IHttpContextAccessor http, CancellationToken ct) =>
+        service.ListRedeliveryIssuesAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
+
+    [Authorize(Policy = "operation:WarehouseDocuments.ListReplacementIssues")]
+    public Task<ReplacementIssueCandidate[]> ReplacementIssueReads([Service] WarehouseWorkService service,
+        [Service] IHttpContextAccessor http, CancellationToken ct) =>
+        service.ListReplacementIssuesAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
+
     [Authorize(Policy = "operation:InventoryLocks.Create")]
     public Task<IReadOnlyList<StockLockReasonOption>> InventoryLockReasonOptions(
         [Service] InventoryReasonSettings settings, CancellationToken ct) => settings.LockReasonsAsync(ct);

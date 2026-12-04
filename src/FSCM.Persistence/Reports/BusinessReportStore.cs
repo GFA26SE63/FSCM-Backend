@@ -308,6 +308,7 @@ public sealed partial class BusinessReportStore(AppDbContext db, TimeProvider ti
             select new
             {
                 mr.Id,
+                mr.Code,
                 mr.SalesOrderId,
                 o.OrderCode,
                 o.SalesGroupId,
@@ -428,12 +429,13 @@ public sealed partial class BusinessReportStore(AppDbContext db, TimeProvider ti
                     || (r.VerifiedAt.HasValue && r.VerifiedAt.Value >= start && r.VerifiedAt.Value < end))
                 .Where(r => string.IsNullOrWhiteSpace(q.Status) || r.Status == q.Status)
                 .Where(r => string.IsNullOrWhiteSpace(term) ||
+                    BusinessDocumentNumbers.DisplayCode(r.Code, "HT", r.Id).ToLowerInvariant().Contains(term) ||
                     r.OrderCode.ToLowerInvariant().Contains(term) ||
                     r.RetailerCode.ToLowerInvariant().Contains(term) ||
                     r.RetailerName.ToLowerInvariant().Contains(term))
                 .OrderByDescending(r => r.CreatedAt)
                 .Select(r => new FinancialRefundItem(
-                    r.Id, $"HT-{r.Id.ToString("N")[..8].ToUpperInvariant()}", r.SalesOrderId, r.OrderCode,
+                    r.Id, BusinessDocumentNumbers.DisplayCode(r.Code, "HT", r.Id), r.SalesOrderId, r.OrderCode,
                     r.RetailerId, r.RetailerCode, r.RetailerName, r.RegionName, r.Amount, r.Status,
                     r.Recipient, r.Reason, r.CreatedAt,
                     r.SubmittedByUserId.HasValue ? refundUsers.GetValueOrDefault(r.SubmittedByUserId.Value) : null,

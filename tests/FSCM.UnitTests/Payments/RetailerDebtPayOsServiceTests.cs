@@ -73,7 +73,7 @@ public sealed class RetailerDebtPayOsServiceTests
 
         Assert.True(first.Processed);
         Assert.True(replay.Processed);
-        Assert.Single(fixture.Store.Receipts);
+        Assert.Matches(@"^PT-\d{8}-0001$", Assert.Single(fixture.Store.Receipts).ReceiptCode);
         Assert.Equal(1_000_000m, fixture.Payment.ConfirmedAmount);
         Assert.Equal(PaymentStatuses.Paid, fixture.Payment.Status);
         Assert.Equal(first.PaymentId, replay.PaymentId);
@@ -427,6 +427,8 @@ public sealed class RetailerDebtPayOsServiceTests
             Task.FromResult(View(Checkouts.SingleOrDefault(x => x.Id == checkoutId)));
         public void AddCheckout(RetailerDebtPayOsCheckout checkout) => Checkouts.Add(checkout);
         public void AddAllocations(IEnumerable<RetailerDebtPayOsAllocation> allocations) => Allocations.AddRange(allocations);
+        public Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) =>
+            Task.FromResult($"PT-{issuedAt:yyyyMMdd}-{Receipts.Count + 1:D4}");
         public void AddReceipt(PaymentReceipt receipt, IEnumerable<PaymentReceiptAllocation> allocations) => Receipts.Add(receipt);
         public void AddAuditLog(AuditLog auditLog) { }
         public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;

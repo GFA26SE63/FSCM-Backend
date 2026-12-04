@@ -5,6 +5,7 @@ namespace FSCM.Domain.Entities;
 public sealed class ManualRefund
 {
     public Guid Id { get; set; }
+    public string? Code { get; set; }
     public Guid PaymentId { get; set; }
     public Guid SalesOrderId { get; set; }
     public decimal Amount { get; set; }

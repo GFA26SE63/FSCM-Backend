@@ -426,6 +426,8 @@ public sealed class RealTimePostgresWorkflowTests
                     var repeat = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
                         s.OpenReturnAsync(new("Delivery", part.Id), op, SystemRoles.Operator, default));
                     Assert.Equal(opened.Id, repeat.Id);
+                    Assert.Matches(@"^PNK-TRA-\d{8}-\d{4,}$", opened.Code);
+                    Assert.Equal(opened.Code, repeat.Code);
                     foreach (var carton in opened.Cartons)
                         opened = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.InspectReturnAsync(opened.Id,
                             new(opened.Version, carton.QrCode, "Accepted", null, null), op, SystemRoles.Admin, default));
@@ -483,6 +485,7 @@ public sealed class RealTimePostgresWorkflowTests
                         var redelivery = await Call<WarehouseWorkService, ShipmentResult>(s => s.IssueRedeliveryAsync(origin.Id,
                             new(origin.Version, labels), keeper, SystemRoles.WarehouseKeeper, default));
                         issuedRetryIds.Add(redelivery.Id);
+                        Assert.Matches(@"^RG-\d{8}-\d{4,}$", redelivery.ShipmentCode);
                         Assert.Equal(origin.Id, redelivery.RetryOfShipmentId);
                         Assert.Equal(ShipmentStatuses.Issued, redelivery.Status);
                         var current = await Call<ShipmentService, ShipmentResult>(s => s.GetAsync(origin.Id, op, SystemRoles.Operator, default));
@@ -771,6 +774,8 @@ public sealed class RealTimePostgresWorkflowTests
         await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser,
             new(main.OrderCode, complaintTarget.Sku, complaintTarget.LabelCode, complaintTarget.ExpectedQuantity - 1, "different note", null, complaintTarget.ShipmentId, AllocationId: complaintTarget.AllocationId), default)));
         var approvedClaim = await Call<ComplaintService, ComplaintResult>(s => s.ResolveAsync(claim.Id, op, new("Approved", true), default));
+        Assert.Matches(@"^KN-\d{8}-\d{4,}$", approvedClaim.Code);
+        Assert.Equal(claim.Code, approvedClaim.Code);
         Assert.True(approvedClaim.FinancialAdjustmentApplied);
         var afterClaim = await Call<PaymentService, PaymentResult>(s => s.GetByOrderAsync(main.Id, op, SystemRoles.Operator, default));
         await Call<ComplaintService, ComplaintResult>(s => s.ResolveAsync(claim.Id, op, new("Replay with different note", true), default));
@@ -851,12 +856,22 @@ public sealed class RealTimePostgresWorkflowTests
         await Db(async db => { Assert.All(await db.InventoryBalanceRecords.Where(b => db.BatchRecords.Any(x => x.Id == b.BatchId && x.ProductId == product)).ToArrayAsync(), b => Assert.Equal(0m, b.ReservedQuantity)); });
         // Replay the historical data backfill over legacy-shaped records without downgrading
         // the database through newer forward-only RBAC migrations. It must never post money.
-        await Db(async db =>
+        await Db(async db => await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
+            await using var transaction = await db.Database.BeginTransactionAsync();
             var paymentBefore = await db.PaymentRecords.AsNoTracking().OrderBy(x => x.Id).Select(x => new {x.Id,x.AdjustedAmount,x.ConfirmedAmount,x.Version}).ToArrayAsync();
             var refundCount = await db.ManualRefundRecords.CountAsync();
+            // The backfill recognizes the legacy complaint code in payment audit reasons.
+            var legacyClaimCode = $"KN-{claim.Id.ToString("N")[..8].ToUpperInvariant()}";
+            var currentClaimCode = approvedClaim.Code;
+            var changedAudits = await db.AuditLogRecords
+                .Where(x => x.EntityId == afterClaim.Id && x.Action == "ReceivableAdjusted" &&
+                    x.Reason != null && x.Reason.Contains(currentClaimCode))
+                .ExecuteUpdateAsync(update => update.SetProperty(x => x.Reason,
+                    x => x.Reason!.Replace(currentClaimCode, legacyClaimCode)));
+            Assert.Equal(1, changedAudits);
             await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE "RECEIPT_DISCREPANCY" SET "FinancialAdjustmentApplied"=FALSE,
+                UPDATE "RECEIPT_DISCREPANCY" SET "Code"=NULL, "FinancialAdjustmentApplied"=FALSE,
                     "PhysicalHandlingCompleted"=FALSE, "ApprovedQuantity"=NULL, "HandledQuantity"=NULL
                 WHERE "Id" IN ({claim.Id}, {rejectedClaim.Id})
                 """);
@@ -876,7 +891,8 @@ public sealed class RealTimePostgresWorkflowTests
             Assert.Null(unposted.ResolvedAt);
             Assert.Equal(paymentBefore,await db.PaymentRecords.AsNoTracking().OrderBy(x=>x.Id).Select(x=>new {x.Id,x.AdjustedAmount,x.ConfirmedAmount,x.Version}).ToArrayAsync());
             Assert.Equal(refundCount,await db.ManualRefundRecords.CountAsync());
-        });
+            await transaction.RollbackAsync();
+        }));
         await SetClaimWindowDays(1);
         async Task SetMainPaymentStatus(string status) => await Db(async db =>
         {
@@ -955,6 +971,7 @@ public sealed class RealTimePostgresWorkflowTests
         async Task<ShipmentResult> DispatchReplacement(int version, string code)
         {
             var issued = await PickReplacement(replace.Id, version, code);
+            Assert.Matches(@"^RPL-\d{8}-\d{4,}$", issued.ShipmentCode);
             var assigned = await Call<ShipmentService, ShipmentResult>(s => s.AssignAsync(issued.Id,
                 new(replacementDriver, replacementVehicle, issued.Version), SystemRoles.Operator, default, op));
             return await Call<ShipmentService, ShipmentResult>(s => s.DispatchAsync(issued.Id, new(assigned.Version), op, SystemRoles.Operator, default));

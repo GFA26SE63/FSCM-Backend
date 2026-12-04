@@ -130,7 +130,7 @@ public static class ScreenOperationDependencies
             : role == SystemRoles.WarehouseKeeper ? controller == "Shipments"
                 ? ["warehouse-outbound", "mobile-wk-picking", "mobile-wk-shipped", "readiness"]
                 : ["warehouse-outbound", "mobile-wk-picking", "mobile-wk-shipped"] : ["readiness", "orders"],
-        "TransportDispatches" when action is "Read" or "AssignTransfer" => ["fleet", "readiness", "warehouse-transfers"],
+        "TransportDispatches" when action is "Read" or "AssignTransfer" or "FailTransfer" => ["fleet", "readiness", "warehouse-transfers"],
         "TransportDispatches" => ["fleet"],
         "Map" => role == SystemRoles.Sales ? ["mobile-sales-retailers", "mobile-sales-declare"] : ["regions", "whs"],
         "Mobile" => role == SystemRoles.Retailer ? ["mobile-rt-order-create"] : ["mobile-sales-sync"],

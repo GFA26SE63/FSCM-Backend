@@ -72,6 +72,9 @@ public sealed class RetailerDebtPayOsStore(AppDbContext db) : IRetailerDebtPayOs
 
     public void AddCheckout(RetailerDebtPayOsCheckout checkout) => db.RetailerDebtPayOsCheckoutRecords.Add(checkout);
     public void AddAllocations(IEnumerable<RetailerDebtPayOsAllocation> allocations) => db.RetailerDebtPayOsAllocationRecords.AddRange(allocations);
+    public Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) =>
+        BusinessDocumentNumbers.NextCodeAsync(db, "PT", issuedAt, ct);
+
     public void AddReceipt(PaymentReceipt receipt, IEnumerable<PaymentReceiptAllocation> allocations)
     {
         db.PaymentReceiptRecords.Add(receipt);

@@ -68,6 +68,37 @@ public sealed class EntityQuery(EntityQueryAccess access)
         [Service] ShipmentDispatchReadService service, CancellationToken cancellationToken = default) =>
         service.PageAsync(input, access.UserId, access.Role, cancellationToken);
 
+    [UsePaging(typeof(DomainEntityObjectType<Shipment>), ConnectionName = "EntityReplacementDispatches",
+        DefaultPageSize = 10, MaxPageSize = 50, IncludeTotalCount = true), UseProjection, UseSorting]
+    public IQueryable<Shipment> ReplacementDispatches(bool history, Guid? warehouseId, Guid? regionId, string? search, string? status,
+        [Service] IEntityQueryService source, [Service] AppDbContext db, bool issuedOnly = false)
+    {
+        if (search?.Length > 200)
+            throw ShipmentOperationException.Validation("Từ khóa không được vượt quá 200 ký tự.");
+
+        var query = source.Query<Shipment>(access, orderByPrimaryKey: false)
+            .Where(shipment => shipment.ReplacementCaseId != null);
+        query = issuedOnly
+            ? query.Where(shipment => shipment.IssuedAt != null)
+            : query.Where(shipment =>
+                (shipment.Status == ShipmentStatuses.Received || shipment.Status == ShipmentStatuses.ClosedUndelivered) == history);
+        if (warehouseId is { } warehouse)
+            query = query.Where(shipment => shipment.WarehouseId == warehouse);
+        if (regionId is { } region)
+            query = query.Where(shipment => db.WarehouseRecords.Any(row => row.Id == shipment.WarehouseId && row.RegionId == region));
+        if (!string.IsNullOrEmpty(status))
+            query = query.Where(shipment => shipment.Status == status);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var pattern = "%" + search.Trim().Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_") + "%";
+            query = query.Where(shipment => EF.Functions.ILike(shipment.ShipmentCode, pattern, @"\") ||
+                (!issuedOnly && (EF.Functions.ILike(shipment.PlateNumberSnapshot ?? "", pattern, @"\") ||
+                    EF.Functions.ILike(shipment.DriverNameSnapshot ?? "", pattern, @"\"))) ||
+                db.SalesOrderRecords.Any(order => order.Id == shipment.SalesOrderId && EF.Functions.ILike(order.OrderCode, pattern, @"\")));
+        }
+        return query;
+    }
+
     public Task<IReadOnlyCollection<FSCM.Application.Features.Shipments.OrderShipmentReadinessResult>> ShipmentReadinessBatchRead(
         Guid[] orderIds, [Service] FSCM.Application.Features.Shipments.ShipmentDispatchReadService service,
         CancellationToken cancellationToken = default) => service.ReadAsync(orderIds, access.UserId, access.Role, cancellationToken);
@@ -156,6 +187,7 @@ public sealed class EntityQuery(EntityQueryAccess access)
         var rows = await service.ListAsync(null, null, access.UserId, access.Role, cancellationToken);
         var term = search?.Trim();
         var filtered = string.IsNullOrEmpty(term) ? rows : rows.Where(row =>
+            row.Code?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
             row.OrderCode.Contains(term, StringComparison.OrdinalIgnoreCase) ||
             row.Recipient.Contains(term, StringComparison.OrdinalIgnoreCase) ||
             row.Reason.Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();

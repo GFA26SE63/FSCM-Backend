@@ -49,6 +49,7 @@ public sealed class RefundService(IRefundStore store, IPaymentStore paymentStore
             var refund = new ManualRefund
             {
                 Id = Guid.NewGuid(),
+                Code = await store.NextRefundCodeAsync(now, ct),
                 PaymentId = ledger.Payment.Id,
                 SalesOrderId = data.SalesOrderId,
                 Amount = data.Amount,
@@ -234,7 +235,9 @@ public sealed class RefundService(IRefundStore store, IPaymentStore paymentStore
             v.Payment.AdjustedAmount, v.Payment.ConfirmedAmount, v.PendingRefundAmount,
             v.RefundedAmount, due, v.Refund.CreatedAt, v.Refund.UpdatedAt)
         {
-            ReceiptDiscrepancyId = v.Refund.ReceiptDiscrepancyId
+            ReceiptDiscrepancyId = v.Refund.ReceiptDiscrepancyId,
+            Code = v.Code ?? v.Refund.Code,
+            ComplaintCode = v.ComplaintCode
         };
     }
 

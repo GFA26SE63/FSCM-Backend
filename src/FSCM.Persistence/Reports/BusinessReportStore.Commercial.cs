@@ -3,6 +3,7 @@ using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Reports;
 using Microsoft.EntityFrameworkCore;
+using FSCM.Persistence.DbContexts;
 
 namespace FSCM.Persistence.Reports;
 
@@ -496,6 +497,7 @@ public sealed partial class BusinessReportStore
             select new
             {
                 d.Id,
+                d.Code,
                 d.ReportedAt,
                 OrderId = o.Id,
                 o.OrderCode,
@@ -569,23 +571,26 @@ public sealed partial class BusinessReportStore
                 .ToDictionary(g => g.Key, g => (g.First().Code, g.First().Status));
 
         var refundIds = raw.Where(x => x.RefundId.HasValue).Select(x => x.RefundId!.Value).Distinct().ToArray();
-        var refundStatusById = refundIds.Length == 0
-            ? new Dictionary<Guid, string>()
+        var refundsById = refundIds.Length == 0
+            ? new Dictionary<Guid, (string? Code, string Status)>()
             : await db.ManualRefundRecords.AsNoTracking()
                 .Where(mr => refundIds.Contains(mr.Id))
-                .ToDictionaryAsync(mr => mr.Id, mr => mr.Status, ct);
+                .Select(mr => new { mr.Id, mr.Code, mr.Status })
+                .ToDictionaryAsync(mr => mr.Id, mr => (mr.Code, mr.Status), ct);
 
         var reviewerNames = await LoadUserNamesAsync(raw.Select(x => x.ReviewedByUserId), ct);
 
         var mapped = raw
             .Select(x =>
             {
-                var claimCode = $"KN-{x.Id.ToString("N")[..8].ToUpperInvariant()}";
+                var claimCode = BusinessDocumentNumbers.DisplayCode(x.Code, "KN", x.Id);
                 var wh = itemWh.TryGetValue(x.Id, out var w1) ? w1
                     : orderWh.TryGetValue(x.OrderId, out var w2) ? w2 : ("—", "Không xác định");
                 returnDocs.TryGetValue(x.Id, out var rd);
-                string? refundStatus = x.RefundId.HasValue ? refundStatusById.GetValueOrDefault(x.RefundId.Value) : null;
-                string? refundCode = x.RefundId.HasValue ? $"HT-{x.RefundId.Value.ToString("N")[..8].ToUpperInvariant()}" : null;
+                var (storedRefundCode, refundStatus) = x.RefundId is { } refundId
+                    ? refundsById.GetValueOrDefault(refundId) : default;
+                var refundCode = x.RefundId.HasValue
+                    ? BusinessDocumentNumbers.DisplayCode(storedRefundCode, "HT", x.RefundId.Value) : null;
                 decimal? resHours = x.ResolvedAt.HasValue
                     ? Math.Round((decimal)(x.ResolvedAt.Value - x.ReportedAt).TotalHours, 1)
                     : null;

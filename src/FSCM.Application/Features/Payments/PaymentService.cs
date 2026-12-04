@@ -179,7 +179,7 @@ public sealed class PaymentService(
             var receipt = new PaymentReceipt
             {
                 Id = Guid.NewGuid(),
-                ReceiptCode = $"PT-{now:yyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
+                ReceiptCode = await store.NextReceiptCodeAsync(now, transactionCancellationToken),
                 RetailerId = view.Order.RetailerId,
                 ReceivedAmount = outstanding,
                 UnappliedCreditAmount = 0,
