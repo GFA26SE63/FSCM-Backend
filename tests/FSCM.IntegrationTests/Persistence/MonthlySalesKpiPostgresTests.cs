@@ -120,6 +120,9 @@ public sealed class MonthlySalesKpiPostgresTests
         Assert.Equal(1, firstSales.ApprovedRetailers);
         Assert.Equal(1, firstSales.SubmittedRetailers);
         Assert.Equal(0.5m, firstSales.ReferralAttainment);
+        var ranking = await new ReportStore(db).AggregateSalesRevenueAsync(month, month.AddMonths(1).AddDays(-1), [assignment.SalesGroupId], ct);
+        Assert.Equal(firstSales.Revenue, Assert.Single(ranking, row => row.SalesUserId == a.Id).RecognizedRevenue);
+        Assert.Equal(secondSales.Revenue, Assert.Single(ranking, row => row.SalesUserId == b.Id).RecognizedRevenue);
         Assert.Equal(300m, secondSales.Revenue);
         Assert.Equal(0, secondSales.ApprovedRetailers);
         Assert.All(await monthly.ListAsync(month, b.Id, b.Role, ct), row => Assert.Equal(b.Id, row.SalesUserId));
