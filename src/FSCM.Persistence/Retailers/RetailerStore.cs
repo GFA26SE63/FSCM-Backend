@@ -16,6 +16,13 @@ public sealed class RetailerStore(AppDbContext dbContext) : IRetailerStore
             .Select(a => new { a.ResponsibleSalesUserId, a.IsActive }).ToArrayAsync(ct);
         var current = assignments.Where(a => a.IsActive).Select(a => a.ResponsibleSalesUserId).FirstOrDefault();
         var ids = assignments.Select(a => a.ResponsibleSalesUserId!.Value).ToHashSet();
+        var declarer = await (from retailer in dbContext.RetailerRecords.AsNoTracking()
+            join user in dbContext.UserAccountRecords.AsNoTracking() on retailer.DeclaredByUserId equals user.Id
+            where retailer.Id == retailerId && (user.Role == SystemRoles.Sales ||
+                dbContext.SalesGroupMemberRecords.Any(m => m.UserAccountId == user.Id &&
+                    m.AssignedAt <= retailer.CreatedAt && (m.UnassignedAt == null || m.UnassignedAt >= retailer.CreatedAt)))
+            select (Guid?)user.Id).SingleOrDefaultAsync(ct);
+        if (declarer is { } declarerId) ids.Add(declarerId);
         var logs = await dbContext.AuditLogRecords.AsNoTracking()
             .Where(a => a.EntityName == nameof(Retailer) && a.EntityId == retailerId && a.Action == "RetailerSalesOwnerChanged")
             .Select(a => new { a.OldValues, a.NewValues }).ToArrayAsync(ct);
@@ -33,7 +40,7 @@ public sealed class RetailerStore(AppDbContext dbContext) : IRetailerStore
         var names = await dbContext.UserAccountRecords.AsNoTracking().Where(u => ids.Contains(u.Id))
             .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
         return ids.Select(id => new RetailerSalesHistoryItem(id, names.GetValueOrDefault(id), id == current))
-            .OrderByDescending(x => x.IsActive).ThenBy(x => x.SalesName).ToArray();
+            .OrderByDescending(x => x.SalesUserId == declarer).ThenByDescending(x => x.IsActive).ThenBy(x => x.SalesName).ToArray();
     }
     public async Task<IReadOnlyCollection<RetailerView>> ListAsync(Guid actorUserId, string actorRole, string? status, CancellationToken cancellationToken)
         => await ListCoreAsync(actorUserId, actorRole, status, null, cancellationToken);
@@ -109,6 +116,9 @@ public sealed class RetailerStore(AppDbContext dbContext) : IRetailerStore
         return result is null ? null : new RetailerView(result.Retailer, result.ContactName,
             result.Phone, result.Email, result.SalesGroupId, result.SalesGroupCode, result.Location, result.DeclaredByName, result.ResponsibleSalesName);
     }
+
+    public Task<RetailerSalesAssignment?> FindActiveAssignmentForUpdateAsync(Guid retailerId, CancellationToken cancellationToken) =>
+        dbContext.RetailerSalesAssignmentRecords.SingleOrDefaultAsync(a => a.RetailerId == retailerId && a.IsActive, cancellationToken);
 
     public Task<Retailer?> FindForUpdateAsync(Guid retailerId, CancellationToken cancellationToken) =>
         dbContext.RetailerRecords.SingleOrDefaultAsync(item => item.Id == retailerId, cancellationToken);

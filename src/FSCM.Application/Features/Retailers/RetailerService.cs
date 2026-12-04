@@ -375,6 +375,15 @@ public sealed class RetailerService(
                 accountCreatedEmail = new RetailerAccountCreatedEmail(
                     account.Email, account.FullName, retailer.Name, string.Empty, contact.Phone);
             }
+            var assignment = await store.FindActiveAssignmentForUpdateAsync(retailerId, cancellationToken);
+            if (assignment is not null && assignment.ResponsibleSalesUserId is null &&
+                await store.CanDeclareForGroupAsync(retailer.DeclaredByUserId, retailer.RegionId, assignment.SalesGroupId, cancellationToken))
+            {
+                assignment.ResponsibleSalesUserId = retailer.DeclaredByUserId;
+                AddAudit(retailerId, reviewerUserId, "RetailerSalesOwnerChanged",
+                    JsonSerializer.Serialize(new { salesUserId = (Guid?)null }),
+                    JsonSerializer.Serialize(new { salesUserId = assignment.ResponsibleSalesUserId }), null, reviewedAt);
+            }
             retailer.Code = await store.NextBusinessCodeAsync(cancellationToken);
             retailer.CreditTermDays = creditTermDays!.Value;
             retailer.CreditLimit = creditLimit!.Value;
