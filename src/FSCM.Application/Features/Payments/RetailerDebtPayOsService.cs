@@ -310,7 +310,7 @@ public sealed class RetailerDebtPayOsService(
             }
             var receipt = new PaymentReceipt
             {
-                Id = Guid.NewGuid(), ReceiptCode = $"PT-{now:yyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
+                Id = Guid.NewGuid(), ReceiptCode = await store.NextReceiptCodeAsync(now, token),
                 RetailerId = current.Checkout.RetailerId, ReceivedAmount = current.Checkout.Amount,
                 UnappliedCreditAmount = 0, Status = PaymentReceiptStatus.Confirmed,
                 Reference = verified.Data.Reference, Note = "PayOS xác nhận thanh toán công nợ gộp",

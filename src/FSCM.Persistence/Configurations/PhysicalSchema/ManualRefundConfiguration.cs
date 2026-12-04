@@ -10,6 +10,8 @@ public sealed class ManualRefundConfiguration : IEntityTypeConfiguration<ManualR
     {
         builder.ToTable("MANUAL_REFUND");
         builder.HasKey(x => x.Id);
+        builder.Property(x => x.Code).HasMaxLength(30);
+        builder.HasIndex(x => x.Code).IsUnique();
         builder.Property(x => x.Id).HasColumnType("uuid").IsRequired();
         builder.Property(x => x.PaymentId).HasColumnType("uuid").IsRequired();
         builder.Property(x => x.SalesOrderId).HasColumnType("uuid").IsRequired();

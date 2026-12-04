@@ -4,6 +4,7 @@ using FSCM.Application.Features.Picking;
 using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
+using FSCM.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
 
 namespace FSCM.Persistence.WarehouseWork;
@@ -66,7 +67,7 @@ public sealed partial class WarehouseWorkService
             backorderList.BackorderPart = part;
             if (hasPicked)
             {
-                backorderList.PickingCode = $"PSB-{backorderList.Id:N}";
+                backorderList.PickingCode = await BusinessDocumentNumbers.NextCodeAsync(db, "PSB", now, ct);
                 db.PickingListRecords.Add(backorderList);
             }
             var backorderShipment = !hasPicked && shipment is not null ? shipment : new Shipment
@@ -79,7 +80,7 @@ public sealed partial class WarehouseWorkService
             backorderShipment.TotalQuantity = 0;
             if (!ReferenceEquals(shipment, backorderShipment))
             {
-                backorderShipment.ShipmentCode = $"SHP-BU-{backorderShipment.Id:N}";
+                backorderShipment.ShipmentCode = await BusinessDocumentNumbers.NextCodeAsync(db, "SHP-BU", now, ct);
                 db.ShipmentRecords.Add(backorderShipment);
             }
 

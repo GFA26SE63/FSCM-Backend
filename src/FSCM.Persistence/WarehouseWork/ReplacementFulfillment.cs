@@ -4,6 +4,7 @@ using FSCM.Application.Features.QrLabels;
 using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
+using FSCM.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using FSCM.Persistence.Shipments;
@@ -84,7 +85,8 @@ public sealed partial class WarehouseWorkService
             var id = Guid.NewGuid();
             var part = new Shipment
             {
-                Id = id, ShipmentCode = $"RPL-{id:N}", SalesOrderId = source.Claim.SalesOrderId, ReplacementCaseId = source.Case.Id,
+                Id = id, ShipmentCode = await BusinessDocumentNumbers.NextCodeAsync(db, "RPL", now, ct),
+                SalesOrderId = source.Claim.SalesOrderId, ReplacementCaseId = source.Case.Id,
                 WarehouseId = source.Case.WarehouseId, Status = ShipmentStatuses.Issued, TotalQuantity = quantity,
                 IssuedAt = now, CreatedAt = now, UpdatedAt = now
             };

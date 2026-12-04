@@ -167,6 +167,9 @@ public sealed class PaymentStore(AppDbContext dbContext) : IPaymentStore
         };
 
     public void Add(Payment payment) => dbContext.PaymentRecords.Add(payment);
+    public Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) =>
+        BusinessDocumentNumbers.NextCodeAsync(dbContext, "PT", issuedAt, ct);
+
     public void AddReceipt(PaymentReceipt receipt, PaymentReceiptAllocation allocation)
     {
         dbContext.PaymentReceiptRecords.Add(receipt);

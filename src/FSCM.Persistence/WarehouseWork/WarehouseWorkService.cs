@@ -192,7 +192,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
                 source.Kind is not ("Request" or "Issue"))
                 throw PickingOperationException.Conflict("Chứng từ nguồn không hợp lệ hoặc chưa được xuất.");
             if (source.Kind == "Issue" && source.Reason == "Transfer")
-                await EnsureTransferMayReceiveAsync(source, ct);
+                await EnsureTransferMayReceiveAsync(source.Id, ct);
             var wh = source.Kind == "Request" ? source.WarehouseId : source.DestinationWarehouseId!.Value;
             await Access(wh, actor, role, ct);
             if (await Documents.AnyAsync(x => x.SourceDocumentId == sourceId, ct))
@@ -255,6 +255,9 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
                 if (existing is null) throw PickingOperationException.Conflict("Carton không thuộc phiếu nhập này.");
                 if (d.Reason == "Transfer")
                 {
+                    if (d.SourceDocumentId is not Guid issueId)
+                        throw PickingOperationException.Conflict("Phiếu nhập chưa liên kết phiếu xuất luân chuyển.");
+                    await EnsureTransferMayReceiveAsync(issueId, ct);
                     var label = await db.BatchQrLabelRecords.SingleAsync(x => x.Id == existing.LabelId, ct);
                     if (label.Status != QrLabelStatuses.InTransit)
                         throw PickingOperationException.Conflict("Carton không còn ở trạng thái đang luân chuyển.");

@@ -24,6 +24,54 @@ public sealed class PalletPostgresFactAttribute : FactAttribute
 public sealed class WarehousePalletTests
 {
     [PalletPostgresFact]
+    public async Task Failed_transfer_can_be_reassigned_and_retains_the_previous_attempt()
+    {
+        await using var f = await Fixture.Create();
+        var transfer = new WarehouseTransfer
+        {
+            Id = Guid.NewGuid(), SourceIssueDocumentId = f.Document, TransferCode = "DPL-TEST",
+            SourceWarehouseId = f.Warehouse, DestinationWarehouseId = f.OtherWarehouse,
+            CreatedByUserId = f.Actor, Status = "Approved", Version = 1
+        };
+        var first = new Driver { Id = Guid.NewGuid(), WarehouseId = f.Warehouse, Code = "D1", FullName = "First driver",
+            LicenseNumber = "L1", IsActive = true };
+        var second = new Driver { Id = Guid.NewGuid(), WarehouseId = f.Warehouse, Code = "D2", FullName = "Second driver",
+            LicenseNumber = "L2", IsActive = true };
+        var firstVehicle = new Vehicle { Id = Guid.NewGuid(), WarehouseId = f.Warehouse, PlateNumber = "TEST-01",
+            VehicleType = "Truck", Capacity = 10, IsActive = true };
+        var secondVehicle = new Vehicle { Id = Guid.NewGuid(), WarehouseId = f.Warehouse, PlateNumber = "TEST-02",
+            VehicleType = "Truck", Capacity = 10, IsActive = true };
+        await using (var setup = f.Open())
+        {
+            (await setup.WarehouseDocuments.SingleAsync()).Status = "Posted";
+            setup.AddRange(transfer, first, second, firstVehicle, secondVehicle);
+            await setup.SaveChangesAsync();
+        }
+
+        await f.Call(service => service.AssignTransferTransportAsync(transfer.Id, first.Id, firstVehicle.Id, 1, f.Actor, SystemRoles.Admin, default));
+        await f.Call(service => service.FailTransferTransportAsync(transfer.Id, 2, "Xe hỏng", f.Actor, SystemRoles.Admin, default));
+        await using (var failed = f.Open())
+            Assert.Equal("DeliveryFailed", (await failed.WarehouseTransferRecords.SingleAsync()).Status);
+        await Assert.ThrowsAsync<PickingOperationException>(() => f.Call(service =>
+            service.AssignTransferTransportAsync(transfer.Id, second.Id, secondVehicle.Id, 2, f.Actor, SystemRoles.Admin, default)));
+        await f.Call(service => service.AssignTransferTransportAsync(transfer.Id, second.Id, secondVehicle.Id, 3, f.Actor, SystemRoles.Admin, default));
+
+        await using var verify = f.Open();
+        var restarted = await verify.WarehouseTransferRecords.SingleAsync();
+        Assert.Equal("InTransit", restarted.Status);
+        Assert.Equal(second.Id, restarted.DriverId);
+        Assert.Equal(secondVehicle.Id, restarted.VehicleId);
+        Assert.Equal(4, restarted.Version);
+        var events = await verify.WarehouseTransferEventRecords.OrderBy(e => e.OccurredAt).ToArrayAsync();
+        Assert.Equal(["Assigned", "DeliveryFailed", "Reassigned"], events.Select(e => e.Action));
+        Assert.Contains("First driver", events[1].Note);
+        Assert.Contains("TEST-01", events[1].Note);
+        Assert.Contains("Xe hỏng", events[1].Note);
+        Assert.Equal(5, (await verify.InventoryBalanceRecords.SingleAsync()).PhysicalQuantity);
+        Assert.Equal("Posted", (await verify.WarehouseDocuments.SingleAsync()).Status);
+    }
+
+    [PalletPostgresFact]
     public async Task Carton_hold_allows_picking_the_unlocked_remainder_then_releases_only_the_held_carton()
     {
         await using var f = await Fixture.Create();
@@ -126,6 +174,7 @@ public sealed class WarehousePalletTests
         await using var f = await Fixture.Create();
         var source = await f.Detail("P1");
         var target = await f.Call(s => s.CreateWarehousePalletAsync(new(Guid.NewGuid(), f.Warehouse), f.Actor, SystemRoles.WarehouseKeeper, default));
+        Assert.Matches(@"^WPL-\d{8}-\d{4,}$", target.Code);
         var move = new MoveWarehousePalletRequest(Guid.NewGuid(), f.Warehouse, "P1", target.Code,
             source.ContentToken, target.ContentToken, ["C1"], false);
         var moved = await f.Call(s => s.MoveWarehousePalletAsync(move, f.Actor, SystemRoles.WarehouseKeeper, default));

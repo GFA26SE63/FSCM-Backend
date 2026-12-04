@@ -266,7 +266,8 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             previous.Sum(row => row.Quantity) + affected > allocation.AllocatedQuantity ||
             previous.Sum(row => row.AdjustmentAmount) + adjustment > Money(allocation.NetAmount))
             throw ComplaintOperationException.Conflict("Tổng hàng/tiền khiếu nại vượt hạn mức của phần phân bổ gốc.");
-        var discrepancy = new ReceiptDiscrepancy { Id = Guid.NewGuid(), SalesOrderId = order.Id, ReceiptConfirmationId = receipt.Id,
+        var discrepancy = new ReceiptDiscrepancy { Id = Guid.NewGuid(), Code = await BusinessDocumentNumbers.NextCodeAsync(db, "KN", now, ct),
+            SalesOrderId = order.Id, ReceiptConfirmationId = receipt.Id,
             ReportedByRetailerUserId = actor, Status = "Submitted", Note = data.Note, ReportedAt = now,
             RequestType = data.RequestType, SettlementMethod = data.SettlementMethod, RequestedQuantity = affected,
             RequiresCollection = needsCollection, RequestId = data.RequestId, RequestHash = hash };
@@ -420,17 +421,18 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             if (row.d.PhysicalHandlingCompleted) row.d.HandledQuantity = approvedQuantity;
             if (physical)
             {
-                void AddDocument(string kind, string prefix) => db.ReturnHandlingDocumentRecords.Add(new() {
+                async Task AddDocumentAsync(string kind, string prefix) => db.ReturnHandlingDocumentRecords.Add(new() {
                     Id = Guid.NewGuid(), ReceiptDiscrepancyId = id, Kind = kind,
-                    Code = $"{prefix}-{id:N}", ApprovedQuantity = approvedQuantity, CreatedAt = now,
+                    Code = await BusinessDocumentNumbers.NextCodeAsync(db, prefix, now, ct),
+                    ApprovedQuantity = approvedQuantity, CreatedAt = now,
                     Status = data.WaivePhysicalHandling ? "Waived" : "Pending",
                     ActualQuantity = data.WaivePhysicalHandling ? approvedQuantity : null,
                     CompletedAt = data.WaivePhysicalHandling ? now : null,
                     CompletedByUserId = data.WaivePhysicalHandling ? actor : null,
                     Note = data.WaivePhysicalHandling ? data.WaiverReason?.Trim() : null
                 });
-                if (row.d.RequestType == "Return" || !replacement) AddDocument("ReturnOrder", "RT");
-                if (row.d.RequiresCollection) AddDocument("CollectionOrder", "TH");
+                if (row.d.RequestType == "Return" || !replacement) await AddDocumentAsync("ReturnOrder", "RT");
+                if (row.d.RequiresCollection) await AddDocumentAsync("CollectionOrder", "TH");
             }
             if (replacement)
             {
@@ -625,7 +627,7 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             .SingleOrDefaultAsync(x => x.Id == evidenceId && x.ReceiptDiscrepancyId == complaintId, ct);
 
     private static ComplaintResult ToResult(ReceiptDiscrepancy d, string order, string retailerCode, string retailerName, string sku, string product, ReceiptDiscrepancyItem i, string? label, string? evidence, string? evidenceRequest = null) =>
-        new ComplaintResult(d.Id, $"KN-{d.Id.ToString("N")[..8].ToUpperInvariant()}", order, retailerCode, retailerName, sku, product, i.ExpectedQuantity, i.ActualReceivedQuantity, i.IssueType, d.Status is "Submitted" or "UnderReview" ? "Open" : d.Status, label, i.Note ?? d.Note, evidence, d.ReportedAt, d.Status is "Approved" or "Rejected" or "Resolved" ? d.Note : null, i.ShipmentId, i.AllocationPlanPriceId, i.FinalUnitPrice, i.AdjustmentAmount, d.SalesOrderId, i.AllocationId, d.ResolutionType == "FinancialAdjustment",
+        new ComplaintResult(d.Id, BusinessDocumentNumbers.DisplayCode(d.Code, "KN", d.Id), order, retailerCode, retailerName, sku, product, i.ExpectedQuantity, i.ActualReceivedQuantity, i.IssueType, d.Status is "Submitted" or "UnderReview" ? "Open" : d.Status, label, i.Note ?? d.Note, evidence, d.ReportedAt, d.Status is "Approved" or "Rejected" or "Resolved" ? d.Note : null, i.ShipmentId, i.AllocationPlanPriceId, i.FinalUnitPrice, i.AdjustmentAmount, d.SalesOrderId, i.AllocationId, d.ResolutionType == "FinancialAdjustment",
             d.ResolutionType, d.Status, evidenceRequest) with {
                 FinancialAdjustmentApplied = d.FinancialAdjustmentApplied,
                 RequestType = d.RequestType, SettlementMethod = d.SettlementMethod, ApprovedSettlementMethod = d.ApprovedSettlementMethod,
