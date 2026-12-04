@@ -1,3 +1,4 @@
+using FSCM.Application.Features.Shipments;
 using FSCM.Application.Features.EntityQueries;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Complaints;
@@ -56,7 +57,16 @@ public sealed class EntityQuery(EntityQueryAccess access)
 
     public Task<IReadOnlyCollection<FSCM.Application.Features.Shipments.DispatchPickingRead>> DeliveryDispatchPickingReads(
         [Service] FSCM.Application.Features.Shipments.ShipmentDispatchReadService service,
-        CancellationToken cancellationToken = default) => service.ListPickingAsync(access.UserId, access.Role, cancellationToken);
+        Guid? orderId = null,
+        CancellationToken cancellationToken = default) => service.ListPickingAsync(access.UserId, access.Role, cancellationToken, orderId);
+
+    public Task<TransferDispatchPage> TransferDispatchPage(TransferDispatchPageInput input,
+        [Service] IEntityQueryService source, [Service] ShipmentDispatchReadService service, CancellationToken cancellationToken = default) =>
+        service.TransferPageAsync(input, source.Query<WarehouseTransfer>(access), cancellationToken);
+
+    public Task<DeliveryDispatchPage> DeliveryDispatchPage(DeliveryDispatchPageInput input,
+        [Service] ShipmentDispatchReadService service, CancellationToken cancellationToken = default) =>
+        service.PageAsync(input, access.UserId, access.Role, cancellationToken);
 
     public Task<IReadOnlyCollection<FSCM.Application.Features.Shipments.OrderShipmentReadinessResult>> ShipmentReadinessBatchRead(
         Guid[] orderIds, [Service] FSCM.Application.Features.Shipments.ShipmentDispatchReadService service,
