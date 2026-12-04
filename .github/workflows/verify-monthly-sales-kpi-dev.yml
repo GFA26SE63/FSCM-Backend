@@ -1,7 +1,7 @@
 name: Check monthly Sales KPI dev rollout
 on:
   push:
-    branches: [test/verify-monthly-sales-kpi-20261204]
+    branches: [test/retailer-sales-dev-rollout-20261204]
 permissions:
   contents: read
 jobs:
@@ -17,7 +17,7 @@ jobs:
         run: |
           set -euo pipefail
           base='https://dev.azure.com/workinghaidoan2901/FSCM/_apis/build'
-          sha='6ee2a63a6287ff7dedcfd02f64fab4abcead9c71'
+          sha='a9d5896a349e2b009d6fda8857b64acf30e902f3'
           api() { curl --fail --silent --show-error --max-time 20 --user ":$AZURE_DEVOPS_PAT" "$1"; }
           builds="$(api "$base/builds?branchName=refs%2Fheads%2Fdevelop&queryOrder=queueTimeDescending&%24top=25&api-version=7.1")"
           printf 'Recent backend develop runs\n'
