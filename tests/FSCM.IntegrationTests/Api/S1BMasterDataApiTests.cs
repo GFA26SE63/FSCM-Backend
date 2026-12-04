@@ -623,6 +623,7 @@ public sealed class S1BMasterDataApiTests
                     ? []
                     : [new(Retailer, ContactAccount.FullName, ContactAccount.Phone!, ContactAccount.Email, Guid.NewGuid(), "HCM-A", null)]);
         public Task<RetailerView?> FindViewAsync(Guid retailerId, CancellationToken cancellationToken) => Task.FromResult<RetailerView?>(new(Retailer, ContactAccount.FullName, ContactAccount.Phone!, ContactAccount.Email, Guid.NewGuid(), "HCM-A", null));
+        public Task<RetailerSalesAssignment?> FindActiveAssignmentForUpdateAsync(Guid retailerId, CancellationToken cancellationToken) => Task.FromResult<RetailerSalesAssignment?>(null);
         public Task<Retailer?> FindForUpdateAsync(Guid retailerId, CancellationToken cancellationToken) => Task.FromResult<Retailer?>(Retailer);
         public Task<UserAccount?> FindContactAccountForUpdateAsync(Guid accountId, CancellationToken cancellationToken) =>
             Task.FromResult<UserAccount?>(accountId == ContactAccount.Id ? ContactAccount : null);
