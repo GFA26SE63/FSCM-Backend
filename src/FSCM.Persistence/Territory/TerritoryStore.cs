@@ -92,6 +92,13 @@ public sealed class TerritoryStore(AppDbContext dbContext) : ITerritoryStore
 
     public void AddMembership(SalesGroupMember membership) => dbContext.SalesGroupMemberRecords.Add(membership);
 
+    public async Task<IReadOnlyCollection<RetailerSalesAssignment>> ListActiveSalesOwnershipsAsync(
+        Guid salesUserId, IReadOnlyCollection<Guid> groupIds, CancellationToken cancellationToken) =>
+        await dbContext.RetailerSalesAssignmentRecords
+            .Where(assignment => assignment.IsActive && assignment.ResponsibleSalesUserId == salesUserId &&
+                groupIds.Contains(assignment.SalesGroupId))
+            .ToArrayAsync(cancellationToken);
+
     public Task<Retailer?> FindRetailerAsync(Guid retailerId, CancellationToken cancellationToken) =>
         dbContext.RetailerRecords.AsNoTracking().SingleOrDefaultAsync(item => item.Id == retailerId, cancellationToken);
 

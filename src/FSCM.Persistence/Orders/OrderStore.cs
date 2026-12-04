@@ -48,7 +48,14 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
                 on retailer.Id equals assignment.RetailerId
             where retailer.Id == retailerId && retailer.UserAccountId == salesUserId &&
                   retailer.Status == "Active" && assignment.IsActive
-            select new OrderRetailerContext(retailer, assignment.SalesGroupId))
+            let responsibleSalesUserId = dbContext.SalesGroupMemberRecords
+                .Where(member => member.SalesGroupId == assignment.SalesGroupId && member.IsActive &&
+                    member.UserAccountId == assignment.ResponsibleSalesUserId)
+                .Where(member => dbContext.UserAccountRecords.Any(user => user.Id == member.UserAccountId &&
+                    user.IsActive && user.Role == SystemRoles.Sales))
+                .Select(member => (Guid?)member.UserAccountId)
+                .FirstOrDefault()
+            select new OrderRetailerContext(retailer, assignment.SalesGroupId, responsibleSalesUserId))
             .SingleOrDefaultAsync(cancellationToken);
     }
 

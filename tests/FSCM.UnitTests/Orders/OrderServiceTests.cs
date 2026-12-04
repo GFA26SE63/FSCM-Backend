@@ -273,8 +273,12 @@ public sealed class OrderServiceTests
         var fixture = new Fixture();
         fixture.Store.Retailer.UserAccountId = fixture.SalesUserId;
         var request = fixture.Request(10);
+        var responsibleSales = Guid.NewGuid();
+        fixture.Store.ResponsibleSalesUserId = responsibleSales;
         var result = await fixture.Service.CreateAsync(request, fixture.SalesUserId, default, SystemRoles.Retailer);
+        fixture.Store.ResponsibleSalesUserId = Guid.NewGuid();
         var replay = await fixture.Service.CreateAsync(request, fixture.SalesUserId, default, SystemRoles.Retailer);
+        Assert.Equal(responsibleSales, Assert.Single(fixture.Store.Orders).ResponsibleSalesUserIdAtOrder);
         Assert.Equal(result.Id, replay.Id);
         Assert.Equal(100m, result.DiscountAmount);
         Assert.Single(fixture.Store.Orders);
@@ -837,9 +841,11 @@ public sealed class OrderServiceTests
 
         public Task<SalesOrder?> FindByClientOrderKeyAsync(Guid clientOrderKey, CancellationToken cancellationToken) =>
             Task.FromResult(Orders.SingleOrDefault(item => item.ClientOrderKey == clientOrderKey));
+        public Guid? ResponsibleSalesUserId { get; set; }
+
         public Task<OrderRetailerContext?> FindLinkedRetailerContextAsync(Guid userId, Guid retailerId, CancellationToken cancellationToken) =>
             Task.FromResult<OrderRetailerContext?>(Retailer.UserAccountId == userId && retailerId == Retailer.Id
-                ? new(Retailer, Guid.Parse("20000000-0000-0000-0000-000000000001")) : null);
+                ? new(Retailer, Guid.Parse("20000000-0000-0000-0000-000000000001"), ResponsibleSalesUserId) : null);
         public Task<OrderRetailerContext?> FindRetailerContextAsync(Guid userId, Guid retailerId, CancellationToken cancellationToken) =>
             Task.FromResult<OrderRetailerContext?>(TerritoryAllowed && userId == salesUserId && retailerId == Retailer.Id
                 ? new(Retailer, Guid.Parse("20000000-0000-0000-0000-000000000001")) : null);

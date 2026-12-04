@@ -97,6 +97,7 @@ public static class DependencyInjection
         services.AddScoped<IShipmentStore, ShipmentStore>();
         services.AddScoped<IShipmentDispatchReadStore, ShipmentDispatchReadStore>();
         services.AddScoped<IReportStore, ReportStore>();
+        services.AddScoped<MonthlySalesKpiStore>();
         services.AddScoped<IBusinessReportStore, BusinessReportStore>();
         services.AddScoped<IWarehouseLogisticsReportStore, WarehouseLogisticsReportStore>();
         services.AddScoped<FSCM.Application.Features.Dashboard.IDashboardStore, FSCM.Persistence.Dashboard.DashboardStore>();

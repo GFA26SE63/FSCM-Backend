@@ -2,7 +2,7 @@
 
 namespace FSCM.Application.Features.Orders;
 
-public sealed record OrderRetailerContext(Retailer Retailer, Guid SalesGroupId);
+public sealed record OrderRetailerContext(Retailer Retailer, Guid SalesGroupId, Guid? ResponsibleSalesUserId = null);
 
 public sealed record OrderInventoryCandidate(
     Batch Batch,

@@ -162,6 +162,15 @@ public sealed partial class TerritoryService(ITerritoryStore store, TimeProvider
             membership.UnassignedAt = now;
         }
 
+        var formerGroupIds = current.Select(item => item.SalesGroupId)
+            .Where(groupId => groupId != destinationSalesGroupId).ToArray();
+        if (formerGroupIds.Length > 0)
+        {
+            var ownerships = await store.ListActiveSalesOwnershipsAsync(userId, formerGroupIds, cancellationToken);
+            foreach (var assignment in ownerships)
+                assignment.ResponsibleSalesUserId = null;
+        }
+
         var created = new SalesGroupMember
         {
             Id = Guid.NewGuid(),
