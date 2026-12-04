@@ -43,10 +43,29 @@ public sealed class RetailerServiceTests
         Assert.Equal("10005000", result.Code);
         Assert.Equal(RetailerStatuses.Active, result.Status);
         Assert.Equal(14, result.CreditTermDays);
+        Assert.Equal(fixture.SalesUserId, Assert.Single(fixture.Store.Assignments).ResponsibleSalesUserId);
+        Assert.Contains(fixture.Store.AuditLogs, log => log.Action == "RetailerSalesOwnerChanged");
         Assert.Single(fixture.Store.ContactAccounts);
         Assert.Empty(fixture.Store.DeclarationContacts);
         Assert.Equal(fixture.Store.ContactAccounts[0].Id, fixture.Store.Retailers[0].UserAccountId);
         Assert.Equal(fixture.Store.ContactAccounts[0].Id, result.UserAccountId);
+    }
+
+    [Fact]
+    public async Task Approval_preserves_explicit_owner_and_does_not_reassign_transferred_declarer()
+    {
+        var fixture = new Fixture();
+        var declared = await fixture.DeclareAsync(30_000_000, 20, 60);
+        var other = Guid.NewGuid();
+        fixture.Store.Assignments.Single().ResponsibleSalesUserId = other;
+        await fixture.Service.ReviewAsync(declared.Id, Guid.NewGuid(), true, 14, "Approved", default);
+        Assert.Equal(other, fixture.Store.Assignments.Single().ResponsibleSalesUserId);
+
+        var transferred = new Fixture();
+        var second = await transferred.DeclareAsync(30_000_000, 20, 60);
+        transferred.Store.DeclarerEligible = false;
+        await transferred.Service.ReviewAsync(second.Id, Guid.NewGuid(), true, 14, "Approved", default);
+        Assert.Null(transferred.Store.Assignments.Single().ResponsibleSalesUserId);
     }
 
     [Fact]
@@ -553,11 +572,14 @@ public sealed class RetailerServiceTests
         public List<SystemConfiguration> Configurations { get; } = [];
         public List<AuditLog> AuditLogs { get; } = [];
         public bool HasTerritoryAccess { get; set; }
+        public bool DeclarerEligible { get; set; } = true;
 
         public Task<IReadOnlyCollection<RetailerView>> ListAsync(Guid actorUserId, string actorRole, string? status, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyCollection<RetailerView>>(Retailers.Where(item => status is null || item.Status == status).Select(ToView).ToArray());
         public Task<RetailerView?> FindViewAsync(Guid retailerId, CancellationToken cancellationToken) =>
             Task.FromResult(Retailers.Where(item => item.Id == retailerId).Select(ToView).SingleOrDefault());
+        public Task<RetailerSalesAssignment?> FindActiveAssignmentForUpdateAsync(Guid retailerId, CancellationToken cancellationToken) =>
+            Task.FromResult(Assignments.SingleOrDefault(a => a.RetailerId == retailerId && a.IsActive));
         public Task<Retailer?> FindForUpdateAsync(Guid retailerId, CancellationToken cancellationToken) =>
             Task.FromResult(Retailers.SingleOrDefault(item => item.Id == retailerId));
         public Task<UserAccount?> FindContactAccountForUpdateAsync(Guid accountId, CancellationToken cancellationToken) =>
@@ -607,7 +629,7 @@ public sealed class RetailerServiceTests
             Task.FromResult<IReadOnlyCollection<ProductCategory>>(Categories);
         public Task<SystemConfiguration?> FindCurrentConfigurationAsync(string key, CancellationToken cancellationToken) =>
             Task.FromResult(Configurations.SingleOrDefault(item => item.ConfigKey == key && item.IsActive));
-        public Task<bool> CanDeclareForGroupAsync(Guid userId, Guid regionId, Guid salesGroupId, CancellationToken cancellationToken) => Task.FromResult(true);
+        public Task<bool> CanDeclareForGroupAsync(Guid userId, Guid regionId, Guid salesGroupId, CancellationToken cancellationToken) => Task.FromResult(DeclarerEligible);
         public bool GroupInRegion { get; set; } = true;
         public Task<bool> IsActiveSalesGroupInRegionAsync(Guid regionId, Guid salesGroupId, CancellationToken cancellationToken) => Task.FromResult(GroupInRegion);
         public Task<RetailerTerritoryAccess?> FindTerritoryAccessAsync(Guid userId, Guid retailerId, CancellationToken cancellationToken) =>

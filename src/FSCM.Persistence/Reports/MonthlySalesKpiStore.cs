@@ -13,7 +13,7 @@ public sealed record MonthlySalesKpiRow(Guid SalesUserId, string SalesName, Guid
     int? ApprovedRetailerTarget, decimal? ReferralAttainment, int SubmittedRetailers, bool CanEdit);
 
 public sealed record MonthlySalesGoal(Guid SalesUserId, Guid SalesGroupId, decimal RevenueTarget, int ApprovedRetailerTarget);
-public sealed record RetailerSalesOwner(Guid? SalesUserId, IReadOnlyCollection<RetailerSalesOption> Candidates);
+public sealed record RetailerSalesOwner(Guid? SalesUserId, IReadOnlyCollection<RetailerSalesOption> Candidates, string? SalesName);
 public sealed record RetailerSalesOption(Guid Id, string Name);
 public sealed record SetRetailerSalesOwner(Guid SalesUserId, Guid? ExpectedSalesUserId);
 
@@ -153,7 +153,11 @@ public sealed class MonthlySalesKpiStore(AppDbContext db, TimeProvider clock)
             orderby user.FullName, user.Id
             select new RetailerSalesOption(user.Id, user.FullName)).ToArrayAsync(ct);
 
-        return new(assignment.ResponsibleSalesUserId, candidates);
+        var salesName = assignment.ResponsibleSalesUserId is { } salesId
+            ? await db.UserAccountRecords.AsNoTracking().Where(user => user.Id == salesId)
+                .Select(user => user.FullName).FirstOrDefaultAsync(ct)
+            : null;
+        return new(assignment.ResponsibleSalesUserId, candidates, salesName);
     }
 
     public async Task SetOwnerAsync(Guid retailerId, SetRetailerSalesOwner request, Guid actor, string role, CancellationToken ct)

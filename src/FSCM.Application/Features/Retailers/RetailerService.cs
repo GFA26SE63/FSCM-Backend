@@ -85,7 +85,7 @@ public sealed class RetailerService(
         var view = visible.SingleOrDefault(item => item.Retailer.Id == retailerId)
             ?? throw RetailerOperationException.NotFound("Retailer was not found.");
         var mlors = await store.ListMlorDeclarationsAsync([retailerId], false, false, cancellationToken);
-        return ToDetails(view, mlors);
+        return ToDetails(view, mlors) with { SalesHistory = await store.ListSalesHistoryAsync(retailerId, cancellationToken) };
     }
 
     public async Task<RetailerDetails> DeclareAsync(
@@ -375,6 +375,15 @@ public sealed class RetailerService(
                 accountCreatedEmail = new RetailerAccountCreatedEmail(
                     account.Email, account.FullName, retailer.Name, string.Empty, contact.Phone);
             }
+            var assignment = await store.FindActiveAssignmentForUpdateAsync(retailerId, cancellationToken);
+            if (assignment is not null && assignment.ResponsibleSalesUserId is null &&
+                await store.CanDeclareForGroupAsync(retailer.DeclaredByUserId, retailer.RegionId, assignment.SalesGroupId, cancellationToken))
+            {
+                assignment.ResponsibleSalesUserId = retailer.DeclaredByUserId;
+                AddAudit(retailerId, reviewerUserId, "RetailerSalesOwnerChanged",
+                    JsonSerializer.Serialize(new { salesUserId = (Guid?)null }),
+                    JsonSerializer.Serialize(new { salesUserId = assignment.ResponsibleSalesUserId }), null, reviewedAt);
+            }
             retailer.Code = await store.NextBusinessCodeAsync(cancellationToken);
             retailer.CreditTermDays = creditTermDays!.Value;
             retailer.CreditLimit = creditLimit!.Value;
@@ -655,7 +664,8 @@ public sealed class RetailerService(
             item.AssessmentNote, item.DeclaredByUserId,
             item.UserAccountId,
             item.ReviewedByUserId, item.ReviewedAt, item.ReviewReason, item.CreatedAt, item.UpdatedAt,
-            storefrontImageUrl, generalInformation, declarations, declarations.Length > 0);
+            storefrontImageUrl, generalInformation, declarations, declarations.Length > 0,
+            view.DeclaredByName, view.ResponsibleSalesName);
     }
 
     /// <summary>
