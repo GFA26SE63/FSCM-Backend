@@ -69,6 +69,14 @@ public sealed class MonthlySalesKpiPostgresTests
         var first = await orders.FindLinkedRetailerContextAsync(retailer.UserAccountId!.Value, retailer.Id, ct);
         Assert.Equal(a.Id, first!.ResponsibleSalesUserId);
         await monthly.SetOwnerAsync(retailer.Id, new(b.Id, a.Id), manager.Id, manager.Role, ct);
+        Assert.Equal("Sales B", (await monthly.GetOwnerAsync(retailer.Id, manager.Id, manager.Role, ct)).SalesName);
+        b.IsActive = false;
+        await db.SaveChangesAsync(ct);
+        var inactiveOwner = await monthly.GetOwnerAsync(retailer.Id, manager.Id, manager.Role, ct);
+        Assert.Equal("Sales B", inactiveOwner.SalesName);
+        Assert.DoesNotContain(inactiveOwner.Candidates, candidate => candidate.Id == b.Id);
+        b.IsActive = true;
+        await db.SaveChangesAsync(ct);
         var second = await orders.FindLinkedRetailerContextAsync(retailer.UserAccountId.Value, retailer.Id, ct);
         Assert.Equal(b.Id, second!.ResponsibleSalesUserId);
 
