@@ -7,9 +7,19 @@ namespace FSCM.Application.Features.Orders;
 public sealed record OrderWarehouseAvailability(
     Guid WarehouseId, string WarehouseCode, string WarehouseName,
     decimal EligibleQuantity, decimal? DistanceMeters, string? UnavailableReason);
+public sealed record OrderAvailabilityMlorShortfall(
+    decimal RequiredShelfLifeHours, decimal BestRejectedShelfLifeHours);
+
 public sealed record OrderAvailabilityItem(Guid ProductId, string Sku, decimal EligibleQuantity)
 {
     public IReadOnlyCollection<OrderWarehouseAvailability> Warehouses { get; init; } = [];
+
+    /// <summary>
+    /// For retailer requests, the effective MLOR threshold and the highest remaining shelf life
+    /// at estimated delivery among batches rejected by the MLOR filter, in hours.
+    /// Null when there are no such batches. Compare EligibleQuantity with cart demand separately.
+    /// </summary>
+    public OrderAvailabilityMlorShortfall? MlorShortfall { get; init; }
 }
 public sealed record OrderAvailabilityResult(DateTimeOffset CheckedAt, IReadOnlyCollection<OrderAvailabilityItem> Items);
 
@@ -77,8 +87,18 @@ public sealed class OrderAvailabilityService(
                     quantity, rows.FirstOrDefault(c => c.EstimatedArrivalAt.HasValue)?.DistanceMeters, reason);
             }).OrderBy(w => w.EligibleQuantity > 0 ? 0 : 1).ThenBy(w => w.DistanceMeters ?? decimal.MaxValue)
                 .ThenBy(w => w.WarehouseCode, StringComparer.Ordinal).ToArray();
-            // Backward-compatible total for quantity validation; the UI receives each warehouse separately.
-            items.Add(new(productId, product.Sku, warehouses.Sum(w => w.EligibleQuantity)) { Warehouses = warehouses });
+            var bestRejected = role == SystemRoles.Retailer
+                ? result.FilterTrace.Where(trace => trace.Reason == AllocationFilterReason.BelowMlor)
+                    .MaxBy(trace => trace.RemainingShelfLifeHours)
+                : null;
+            items.Add(new(productId, product.Sku, warehouses.Sum(w => w.EligibleQuantity))
+            {
+                Warehouses = warehouses,
+                MlorShortfall = bestRejected is
+                    { RequiredShelfLifeHours: { } requiredHours, RemainingShelfLifeHours: { } remainingHours }
+                    ? new(requiredHours, Math.Max(0m, remainingHours))
+                    : null
+            });
         }
         return new(now, role == SystemRoles.Sales ? items :
             items.Select(item => item with { Warehouses = [] }).ToArray());
