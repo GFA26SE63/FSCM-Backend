@@ -19,7 +19,10 @@ public sealed record RetailerMlorView(
     string? ProductSku,
     string? ProductName);
 public sealed record RetailerTerritoryAccess(Guid SalesGroupId, string SalesGroupCode);
-public sealed record RetailerSalesHistoryItem(Guid SalesUserId, string? SalesName, bool IsActive);
+public sealed record RetailerSalesHistoryItem(
+    Guid SalesUserId, string? SalesName, bool IsActive,
+    string? SalesGroupCode = null, string? SalesGroupName = null,
+    string? SalesManagerName = null, string? RegionCode = null, string? RegionName = null);
 
 public interface IRetailerStore
 {

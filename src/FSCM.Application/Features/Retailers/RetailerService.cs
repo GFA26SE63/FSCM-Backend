@@ -699,7 +699,7 @@ public sealed class RetailerService(
     {
         var view = await RequireViewAsync(retailerId, cancellationToken);
         var mlors = await store.ListMlorDeclarationsAsync([retailerId], false, false, cancellationToken);
-        return ToDetails(view, mlors);
+        return ToDetails(view, mlors) with { SalesHistory = await store.ListSalesHistoryAsync(retailerId, cancellationToken) };
     }
 
     private async Task<Dictionary<Guid, IReadOnlyCollection<RetailerMlorView>>> ListMlorLookupAsync(
