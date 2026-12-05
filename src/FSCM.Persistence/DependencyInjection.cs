@@ -97,6 +97,7 @@ public static class DependencyInjection
         services.AddScoped<IShipmentStore, ShipmentStore>();
         services.AddScoped<IShipmentDispatchReadStore, ShipmentDispatchReadStore>();
         services.AddScoped<IReportStore, ReportStore>();
+        services.AddScoped<MonthlySalesKpiStore>();
         services.AddScoped<IBusinessReportStore, BusinessReportStore>();
         services.AddScoped<IWarehouseLogisticsReportStore, WarehouseLogisticsReportStore>();
         services.AddScoped<FSCM.Application.Features.Dashboard.IDashboardStore, FSCM.Persistence.Dashboard.DashboardStore>();
@@ -108,6 +109,7 @@ public static class DependencyInjection
         services.AddScoped<IBatchExpiryStore, InventoryStore>();
         services.AddScoped<IInventoryOutboxStore, InventoryOutboxStore>();
         services.AddScoped<IInventoryLockStore, InventoryLockStore>();
+        services.AddScoped<IInventoryAllocationRecovery, InventoryAllocationRecovery>();
         services.AddScoped<ILoyaltyStore, LoyaltyStore>();
         services.AddScoped<IRewardStore, RewardStore>();
         services.AddScoped<IRedemptionStore, RedemptionStore>();
@@ -126,7 +128,6 @@ public static class DependencyInjection
         services.AddScoped<IOrderDeadlineStore, OrderDeadlineStore>();
         services.AddScoped<IPurchaseOrderGateStore, PurchaseOrderGateStore>();
         services.AddScoped<IPaymentStore, PaymentStore>();
-        services.AddScoped<IPaymentReceiptStore, PaymentReceiptStore>();
         services.AddScoped<IRetailerReceivableStore, RetailerReceivableStore>();
         services.AddScoped<IRetailerDebtPayOsStore, RetailerDebtPayOsStore>();
         services.AddScoped<IPayOsLinkLifetimeSource, PayOsLinkLifetimeSource>();

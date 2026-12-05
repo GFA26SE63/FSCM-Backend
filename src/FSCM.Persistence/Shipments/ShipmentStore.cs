@@ -170,7 +170,8 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
                     on list.PurchaseOrderId equals po.Id
                 join warehouse in dbContext.WarehouseRecords.AsNoTracking()
                     on list.WarehouseId equals warehouse.Id
-                where po.SalesOrderId == orderId
+                where po.SalesOrderId == orderId && dbContext.PickingItemRecords.Any(item =>
+                    item.PickingListId == list.Id && item.Status != "Cancelled")
                 select new
                 {
                     list.WarehouseId,
@@ -327,7 +328,7 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
         var batchIds = parts.Select(item => item.BatchId).Distinct().ToArray();
         var allocationIds = parts.Select(item => item.AllocationId).Distinct().ToArray();
 
-        var batches = await dbContext.BatchRecords.AsNoTracking()
+        var batches = await dbContext.BatchRecords.AsTracking()
             .Where(item => batchIds.Contains(item.Id))
             .ToDictionaryAsync(item => item.Id, cancellationToken);
         var balances = await dbContext.InventoryBalanceRecords

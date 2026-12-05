@@ -34,7 +34,7 @@ public sealed record WarehouseWorkResult(WarehouseDocument Document,
 /// <summary>Document orchestration shares the allocation/picking stock ledger and QR event history.</summary>
 public sealed partial class WarehouseWorkService(AppDbContext db, InventoryService inventory,
     CurrentPickingService picking, ShipmentService shipments, QrLabelService qrLabels, TimeProvider clock, FactoryTraceabilityService factory,
-    AllocationDeliveryGuard? deliveryGuard = null)
+    AllocationDeliveryGuard? deliveryGuard = null, AllocationPricingService? allocationPricing = null)
 {
     private DbSet<WarehouseDocument> Documents => db.Set<WarehouseDocument>();
     private DbSet<WarehouseDocumentLine> Lines => db.Set<WarehouseDocumentLine>();
@@ -192,7 +192,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
                 source.Kind is not ("Request" or "Issue"))
                 throw PickingOperationException.Conflict("Chứng từ nguồn không hợp lệ hoặc chưa được xuất.");
             if (source.Kind == "Issue" && source.Reason == "Transfer")
-                await EnsureTransferMayReceiveAsync(source, ct);
+                await EnsureTransferMayReceiveAsync(source.Id, ct);
             var wh = source.Kind == "Request" ? source.WarehouseId : source.DestinationWarehouseId!.Value;
             await Access(wh, actor, role, ct);
             if (await Documents.AnyAsync(x => x.SourceDocumentId == sourceId, ct))
@@ -255,6 +255,9 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
                 if (existing is null) throw PickingOperationException.Conflict("Carton không thuộc phiếu nhập này.");
                 if (d.Reason == "Transfer")
                 {
+                    if (d.SourceDocumentId is not Guid issueId)
+                        throw PickingOperationException.Conflict("Phiếu nhập chưa liên kết phiếu xuất luân chuyển.");
+                    await EnsureTransferMayReceiveAsync(issueId, ct);
                     var label = await db.BatchQrLabelRecords.SingleAsync(x => x.Id == existing.LabelId, ct);
                     if (label.Status != QrLabelStatuses.InTransit)
                         throw PickingOperationException.Conflict("Carton không còn ở trạng thái đang luân chuyển.");
@@ -677,7 +680,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
 
         try
         {
-            var number = await NextWarehouseBusinessNumberAsync(prefix, today, ct);
+            var number = await BusinessDocumentNumbers.NextAsync(db, prefix, today, ct);
             var candidate = $"{prefix}-{whCode}-{today:yyyyMMdd}-{number:D4}";
             while (await Documents.AnyAsync(x => x.Code == candidate, ct))
             {
@@ -702,31 +705,6 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         }
     }
 
-    private async Task<int> NextWarehouseBusinessNumberAsync(string prefix, DateOnly today, CancellationToken ct)
-    {
-        var connection = db.Database.GetDbConnection();
-        var openedHere = connection.State != ConnectionState.Open;
-        if (openedHere) await connection.OpenAsync(ct);
-        try
-        {
-            await using var command = connection.CreateCommand();
-            command.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
-            command.CommandText = """
-                INSERT INTO "BUSINESS_DOCUMENT_SEQUENCE" ("DocumentType", "BusinessDate", "LastNumber")
-                VALUES (@docType, @businessDate, 1)
-                ON CONFLICT ("DocumentType", "BusinessDate") DO UPDATE
-                SET "LastNumber" = "BUSINESS_DOCUMENT_SEQUENCE"."LastNumber" + 1
-                RETURNING "LastNumber";
-                """;
-            command.Parameters.Add(new NpgsqlParameter<string>("docType", prefix));
-            command.Parameters.Add(new NpgsqlParameter<DateOnly>("businessDate", today));
-            return Convert.ToInt32(await command.ExecuteScalarAsync(ct));
-        }
-        finally
-        {
-            if (openedHere) await connection.CloseAsync();
-        }
-    }
     private static string Hash<T>(T request, Guid actor) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { actor, request }))));
     private async Task<Guid?> Replay<T>(string key, T request, Guid actor, CancellationToken ct)
@@ -758,7 +736,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             (!allowPickingQuarantine || x.Reason != InventoryLockReasons.PickingQuarantine));
         if (!lockByQuantity)
         {
-            if (await locks.AnyAsync(ct))
+            if (await locks.AnyAsync(item => item.TargetCode == null || item.RequiresResolution, ct))
                 throw PickingOperationException.Conflict("Batch đang bị khóa; giải quyết khóa trước khi lấy hàng.");
             return;
         }

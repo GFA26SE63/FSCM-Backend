@@ -48,7 +48,14 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
                 on retailer.Id equals assignment.RetailerId
             where retailer.Id == retailerId && retailer.UserAccountId == salesUserId &&
                   retailer.Status == "Active" && assignment.IsActive
-            select new OrderRetailerContext(retailer, assignment.SalesGroupId))
+            let responsibleSalesUserId = dbContext.SalesGroupMemberRecords
+                .Where(member => member.SalesGroupId == assignment.SalesGroupId && member.IsActive &&
+                    member.UserAccountId == assignment.ResponsibleSalesUserId)
+                .Where(member => dbContext.UserAccountRecords.Any(user => user.Id == member.UserAccountId &&
+                    user.IsActive && user.Role == SystemRoles.Sales))
+                .Select(member => (Guid?)member.UserAccountId)
+                .FirstOrDefault()
+            select new OrderRetailerContext(retailer, assignment.SalesGroupId, responsibleSalesUserId))
             .SingleOrDefaultAsync(cancellationToken);
     }
 
@@ -356,7 +363,7 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
         if (!forUpdate) lineQuery = lineQuery.AsNoTracking();
         var lines = await lineQuery.OrderBy(item => item.LineNumber).ToArrayAsync(cancellationToken);
         var lineIds = lines.Select(item => item.Id).ToArray();
-        var allocationQuery = dbContext.AllocationRecords.Where(item => lineIds.Contains(item.SalesOrderLineId));
+        var allocationQuery = dbContext.AllocationRecords.Where(item => lineIds.Contains(item.SalesOrderLineId) && item.Status != "Released");
         if (!forUpdate) allocationQuery = allocationQuery.AsNoTracking();
         var allocations = await allocationQuery.OrderBy(item => item.AllocationSequence).ToArrayAsync(cancellationToken);
         var promotionSnapshots = await dbContext.OrderPromotionRecords.AsNoTracking()
@@ -412,7 +419,7 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
         if (currentRun is not null)
         {
             var currentAllocations = await dbContext.AllocationRecords.AsNoTracking()
-                .Where(item => lineIds.Contains(item.SalesOrderLineId))
+                .Where(item => lineIds.Contains(item.SalesOrderLineId) && item.Status != "Released")
                 .OrderBy(item => item.AllocationSequence).ToArrayAsync(cancellationToken);
             var currentBatchIds = currentAllocations.Select(item => item.BatchId).Distinct().ToArray();
             var currentWarehouseIds = currentAllocations.Select(item => item.WarehouseId).Distinct().ToArray();

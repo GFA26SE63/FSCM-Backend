@@ -58,6 +58,52 @@ public sealed class EntityQueryScopeTests
         Assert.True(order.IndexOf("Name", StringComparison.Ordinal) < order.IndexOf("Id", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("asc")]
+    [InlineData("desc")]
+    public void Product_price_sort_uses_the_active_price_before_applying_paging(string direction)
+    {
+        using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql("Host=127.0.0.1;Database=unused;Username=unused").Options);
+        var query = new FSCM.API.GraphQL.EntityQuery(new EntityQueryAccess(Guid.NewGuid(), SystemRoles.Admin, IdentityScope.Empty));
+        var sql = query.Products(new EntityQueryService(db), db, null!, direction).Skip(20).Take(20).ToQueryString();
+
+        Assert.Contains("UnitPrice", sql);
+        Assert.Contains("IsActive", sql);
+        Assert.Contains("IS NULL", sql);
+        Assert.Contains("OFFSET", sql);
+        Assert.Contains("\"Sku\"", sql);
+    }
+
+    [Fact]
+    public void Replacement_dispatch_search_keeps_warehouse_scope_and_filters_before_paging()
+    {
+        using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql("Host=127.0.0.1;Database=unused;Username=unused").Options);
+        var allowedWarehouse = Guid.NewGuid();
+        var scope = IdentityScope.Empty with { WarehouseIds = [allowedWarehouse] };
+        var query = new FSCM.API.GraphQL.EntityQuery(new(Guid.NewGuid(), SystemRoles.WarehouseKeeper, scope));
+        var sql = query.ReplacementDispatches(true, allowedWarehouse, Guid.NewGuid(), "TRAN_01", "Received", new EntityQueryService(db), db)
+            .OrderBy(row => row.CreatedAt).ThenBy(row => row.Id).Take(10).ToQueryString();
+
+        Assert.Contains(allowedWarehouse.ToString(), sql);
+        Assert.Contains("RegionId", sql);
+        Assert.Contains("ReplacementCaseId", sql);
+        Assert.Contains("DriverNameSnapshot", sql);
+        Assert.Contains("PlateNumberSnapshot", sql);
+        Assert.Contains("ILIKE", sql);
+        Assert.Contains("TRAN\\_01", sql);
+        Assert.True(sql.IndexOf("ILIKE", StringComparison.Ordinal) < sql.LastIndexOf("LIMIT", StringComparison.Ordinal));
+
+        var issuedSql = query.ReplacementDispatches(true, allowedWarehouse, null, "RPL-1", "Issued",
+                new EntityQueryService(db), db, issuedOnly: true)
+            .OrderBy(row => row.IssuedAt).ThenBy(row => row.Id).Select(row => row.Id).Take(10).ToQueryString();
+        Assert.Contains("\"IssuedAt\" IS NOT NULL", issuedSql);
+        Assert.Contains("Issued", issuedSql);
+        Assert.DoesNotContain("ClosedUndelivered", issuedSql);
+        Assert.DoesNotContain("DriverNameSnapshot", issuedSql);
+    }
+
     [Fact]
     public void Admin_notification_query_is_always_limited_to_the_current_recipient()
     {

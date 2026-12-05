@@ -314,6 +314,11 @@ public sealed partial class WarehouseConfigurationService(
             results.Add(new(Guid.Empty, PasswordSecurityPolicy.Key,
                 JsonSerializer.SerializeToElement(new PasswordSecurityPolicy(), EmailTemplates.JsonOptions),
                 BusinessConfigurationKeys.Supported[PasswordSecurityPolicy.Key].Description, "object", 0, true, null, DateTimeOffset.UnixEpoch));
+        const string quoteWindowKey = BusinessConfigurationKeys.QuoteResponseWindowMinutes;
+        if (results.All(item => item.Key != quoteWindowKey))
+            results.Add(new(Guid.Empty, quoteWindowKey,
+                JsonSerializer.SerializeToElement(BusinessConfigurationKeys.DefaultQuoteResponseWindowMinutes),
+                BusinessConfigurationKeys.Supported[quoteWindowKey].Description, "integer", 0, true, null, DateTimeOffset.UnixEpoch));
         return results;
     }
 
@@ -439,6 +444,15 @@ public sealed partial class WarehouseConfigurationService(
 
         switch (key)
         {
+            case FSCM.Application.Features.Retailers.RetailerTypeSettings.Key:
+                FSCM.Application.Features.Retailers.RetailerTypeSettings.Parse(value);
+                break;
+            case InventoryReasonSettings.LockKey:
+                InventoryReasonSettings.ParseLockReasons(value);
+                break;
+            case InventoryReasonSettings.DisposalKey:
+                InventoryReasonSettings.ParseDisposalReasons(value);
+                break;
             case RetailerOtpPolicy.Key:
                 RetailerOtpPolicy.Parse(value);
                 break;
@@ -491,6 +505,12 @@ public sealed partial class WarehouseConfigurationService(
             case BusinessConfigurationKeys.OrderCompletionGraceDays:
                 if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var graceDays) || graceDays < 0)
                     throw WarehouseConfigurationOperationException.Validation("Order completion grace days must be a non-negative integer.");
+                break;
+            case BusinessConfigurationKeys.QuoteResponseWindowMinutes:
+                if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var quoteMinutes) ||
+                    quoteMinutes is < 1 or > BusinessConfigurationKeys.MaxQuoteResponseWindowMinutes)
+                    throw WarehouseConfigurationOperationException.Validation(
+                        $"Thời gian chờ phản hồi báo giá phải là số nguyên từ 1 đến {BusinessConfigurationKeys.MaxQuoteResponseWindowMinutes} phút.");
                 break;
             case BusinessConfigurationKeys.PayOsLinkLifetimeMinutes:
                 if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var linkMinutes) ||
@@ -595,7 +615,8 @@ public sealed partial class WarehouseConfigurationService(
         view.Warehouse.Address, view.Location?.Latitude ?? 0, view.Location?.Longitude ?? 0,
         view.Location?.ProviderPlaceId, view.Warehouse.MinimumStockThresholdCartons,
         keepers.Select(item => new WarehouseKeeperResult(item.UserId, item.FullName, item.Email)).ToArray(),
-        view.Warehouse.IsActive, view.Warehouse.CreatedAt, view.Warehouse.UpdatedAt);
+        view.Warehouse.IsActive, view.Warehouse.CreatedAt, view.Warehouse.UpdatedAt)
+        { RegionName = view.RegionName };
 
     private static TransitTimeRuleResult ToTransitResult(TransitTimeRule rule) => new(
         rule.Id, rule.WarehouseId, rule.MinDistanceMeters, rule.MaxDistanceMeters,

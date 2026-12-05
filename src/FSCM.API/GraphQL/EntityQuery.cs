@@ -1,3 +1,4 @@
+using FSCM.Application.Features.Shipments;
 using FSCM.Application.Features.EntityQueries;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Complaints;
@@ -56,7 +57,47 @@ public sealed class EntityQuery(EntityQueryAccess access)
 
     public Task<IReadOnlyCollection<FSCM.Application.Features.Shipments.DispatchPickingRead>> DeliveryDispatchPickingReads(
         [Service] FSCM.Application.Features.Shipments.ShipmentDispatchReadService service,
-        CancellationToken cancellationToken = default) => service.ListPickingAsync(access.UserId, access.Role, cancellationToken);
+        Guid? orderId = null,
+        CancellationToken cancellationToken = default) => service.ListPickingAsync(access.UserId, access.Role, cancellationToken, orderId);
+
+    public Task<TransferDispatchPage> TransferDispatchPage(TransferDispatchPageInput input,
+        [Service] IEntityQueryService source, [Service] ShipmentDispatchReadService service, CancellationToken cancellationToken = default) =>
+        service.TransferPageAsync(input, source.Query<WarehouseTransfer>(access), cancellationToken);
+
+    public Task<DeliveryDispatchPage> DeliveryDispatchPage(DeliveryDispatchPageInput input,
+        [Service] ShipmentDispatchReadService service, CancellationToken cancellationToken = default) =>
+        service.PageAsync(input, access.UserId, access.Role, cancellationToken);
+
+    [UsePaging(typeof(DomainEntityObjectType<Shipment>), ConnectionName = "EntityReplacementDispatches",
+        DefaultPageSize = 10, MaxPageSize = 50, IncludeTotalCount = true), UseProjection, UseSorting]
+    public IQueryable<Shipment> ReplacementDispatches(bool history, Guid? warehouseId, Guid? regionId, string? search, string? status,
+        [Service] IEntityQueryService source, [Service] AppDbContext db, bool issuedOnly = false)
+    {
+        if (search?.Length > 200)
+            throw ShipmentOperationException.Validation("Từ khóa không được vượt quá 200 ký tự.");
+
+        var query = source.Query<Shipment>(access, orderByPrimaryKey: false)
+            .Where(shipment => shipment.ReplacementCaseId != null);
+        query = issuedOnly
+            ? query.Where(shipment => shipment.IssuedAt != null)
+            : query.Where(shipment =>
+                (shipment.Status == ShipmentStatuses.Received || shipment.Status == ShipmentStatuses.ClosedUndelivered) == history);
+        if (warehouseId is { } warehouse)
+            query = query.Where(shipment => shipment.WarehouseId == warehouse);
+        if (regionId is { } region)
+            query = query.Where(shipment => db.WarehouseRecords.Any(row => row.Id == shipment.WarehouseId && row.RegionId == region));
+        if (!string.IsNullOrEmpty(status))
+            query = query.Where(shipment => shipment.Status == status);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var pattern = "%" + search.Trim().Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_") + "%";
+            query = query.Where(shipment => EF.Functions.ILike(shipment.ShipmentCode, pattern, @"\") ||
+                (!issuedOnly && (EF.Functions.ILike(shipment.PlateNumberSnapshot ?? "", pattern, @"\") ||
+                    EF.Functions.ILike(shipment.DriverNameSnapshot ?? "", pattern, @"\"))) ||
+                db.SalesOrderRecords.Any(order => order.Id == shipment.SalesOrderId && EF.Functions.ILike(order.OrderCode, pattern, @"\")));
+        }
+        return query;
+    }
 
     public Task<IReadOnlyCollection<FSCM.Application.Features.Shipments.OrderShipmentReadinessResult>> ShipmentReadinessBatchRead(
         Guid[] orderIds, [Service] FSCM.Application.Features.Shipments.ShipmentDispatchReadService service,
@@ -84,6 +125,28 @@ public sealed class EntityQuery(EntityQueryAccess access)
         if (access.Role is not (SystemRoles.Admin or SystemRoles.Operator or SystemRoles.WarehouseKeeper))
             throw new GraphQLException(ErrorBuilder.New().SetMessage("Access denied.").SetCode("AUTH_NOT_AUTHORIZED").Build());
         return ShipmentCartonReader.ReadAsync(db, store, source.Query<Shipment>(access), orderId, cancellationToken);
+    }
+
+    public async Task<TransferDispatchGoodsResult?> TransferDispatchGoodsRead(Guid transferId,
+        [Service] IEntityQueryService source, [Service] AppDbContext db, CancellationToken cancellationToken)
+    {
+        var issue = await (from transfer in source.Query<WarehouseTransfer>(access, orderByPrimaryKey: false)
+            join document in db.WarehouseDocuments.AsNoTracking() on transfer.SourceIssueDocumentId equals (Guid?)document.Id
+            where transfer.Id == transferId && document.Kind == "Issue" && document.Reason == "Transfer"
+                && document.WarehouseId == transfer.SourceWarehouseId
+                && document.DestinationWarehouseId == transfer.DestinationWarehouseId
+            select new { document.Id, document.Code, document.WarehouseId }).SingleOrDefaultAsync(cancellationToken);
+        if (issue is null) return null;
+
+        var lines = await db.WarehouseDocumentLines.AsNoTracking().Where(line => line.DocumentId == issue.Id)
+            .OrderBy(line => line.Id)
+            .Select(line => new TransferDispatchGoodsLine(line.Id, line.ProductId, line.Sku, line.ProductName, line.Quantity))
+            .ToArrayAsync(cancellationToken);
+        var cartons = await db.WarehouseDocumentCartons.AsNoTracking().Where(carton => carton.DocumentId == issue.Id)
+            .OrderBy(carton => carton.Id)
+            .Select(carton => new TransferDispatchGoodsCarton(carton.Id, carton.LineId, carton.CartonId, carton.ScannedAt))
+            .ToArrayAsync(cancellationToken);
+        return new(issue.Code, issue.WarehouseId, lines, cartons);
     }
 
     public Task<IReadOnlyList<FSCM.Application.Features.Roles.RoleSummaryDto>> RoleReads(
@@ -124,6 +187,7 @@ public sealed class EntityQuery(EntityQueryAccess access)
         var rows = await service.ListAsync(null, null, access.UserId, access.Role, cancellationToken);
         var term = search?.Trim();
         var filtered = string.IsNullOrEmpty(term) ? rows : rows.Where(row =>
+            row.Code?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
             row.OrderCode.Contains(term, StringComparison.OrdinalIgnoreCase) ||
             row.Recipient.Contains(term, StringComparison.OrdinalIgnoreCase) ||
             row.Reason.Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -263,8 +327,12 @@ public sealed class EntityQuery(EntityQueryAccess access)
     [UsePaging(typeof(DomainEntityObjectType<SalesGroupMember>), ConnectionName = "EntitySalesGroupMembers", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<SalesGroupMember> SalesGroupMembers([Service] IEntityQueryService source) => source.Query<SalesGroupMember>(access);
     [UsePaging(typeof(DomainEntityObjectType<Retailer>), ConnectionName = "EntityRetailers", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
-    public IQueryable<Retailer> Retailers([Service] IEntityQueryService source, string? search = null) =>
-        source.SearchRetailers(access, search);
+    public IQueryable<Retailer> Retailers([Service] IEntityQueryService source, IResolverContext context, string? search = null)
+    {
+        var order = context.ArgumentLiteral<IValueNode>("order");
+        var useDefaultOrder = order is NullValueNode or ListValueNode { Items.Count: 0 };
+        return source.SearchRetailers(access, search, orderByPrimaryKey: useDefaultOrder);
+    }
     [UsePaging(typeof(DomainEntityObjectType<RetailerSalesAssignment>), ConnectionName = "EntityRetailerSalesAssignments", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<RetailerSalesAssignment> RetailerSalesAssignments([Service] IEntityQueryService source) => source.Query<RetailerSalesAssignment>(access);
     [UsePaging(typeof(DomainEntityObjectType<RetailerProductMlor>), ConnectionName = "EntityRetailerProductMlors", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
@@ -272,7 +340,23 @@ public sealed class EntityQuery(EntityQueryAccess access)
     [UsePaging(typeof(DomainEntityObjectType<ProductCategory>), ConnectionName = "EntityProductCategories", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<ProductCategory> ProductCategories([Service] IEntityQueryService source) => source.Query<ProductCategory>(access);
     [UsePaging(typeof(DomainEntityObjectType<Product>), ConnectionName = "EntityProducts", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
-    public IQueryable<Product> Products([Service] IEntityQueryService source) => source.Query<Product>(access);
+    public IQueryable<Product> Products([Service] IEntityQueryService source, [Service] AppDbContext db,
+        IResolverContext context, string? priceDirection = null)
+    {
+        var sortByPrice = priceDirection is "asc" or "desc";
+        var products = source.Query<Product>(access, orderByPrimaryKey: !sortByPrice && !HasExplicitOrder(context));
+        if (!sortByPrice) return products;
+
+        var priced = products.Select(product => new
+        {
+            Product = product,
+            Price = db.ProductPriceRecords.Where(price => price.ProductId == product.Id && price.IsActive)
+                .OrderByDescending(price => price.EffectiveFrom).ThenByDescending(price => price.Id)
+                .Select(price => (decimal?)price.UnitPrice).FirstOrDefault()
+        }).OrderBy(row => row.Price == null);
+        var ordered = priceDirection == "asc" ? priced.ThenBy(row => row.Price) : priced.ThenByDescending(row => row.Price);
+        return ordered.ThenBy(row => row.Product.Sku).ThenBy(row => row.Product.Id).Select(row => row.Product);
+    }
     [UsePaging(typeof(DomainEntityObjectType<ProductPrice>), ConnectionName = "EntityProductPrices", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<ProductPrice> ProductPrices([Service] IEntityQueryService source) => source.Query<ProductPrice>(access);
 
@@ -304,6 +388,10 @@ public sealed class EntityQuery(EntityQueryAccess access)
     public IQueryable<GoodsReceiptLine> GoodsReceiptLines([Service] IEntityQueryService source) => source.Query<GoodsReceiptLine>(access);
     [UsePaging(typeof(DomainEntityObjectType<InventoryBatchEntity>), ConnectionName = "EntityBatches", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<InventoryBatchEntity> Batches([Service] IEntityQueryService source) => source.Query<InventoryBatchEntity>(access);
+    [UsePaging(ConnectionName = "EntityManagedBatches", DefaultPageSize = 20, MaxPageSize = 50, IncludeTotalCount = true), UseFiltering, UseSorting]
+    public IQueryable<ManagedBatchRead> ManagedBatches([Service] IEntityQueryService source, [Service] AppDbContext db, [Service] TimeProvider clock) =>
+        BatchManagementQuery.From(source.Query<InventoryBatchEntity>(access, orderByPrimaryKey: false), db,
+            DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromHours(7)).DateTime)).OrderBy(batch => batch.Id);
     [UsePaging(typeof(DomainEntityObjectType<BatchQrLabel>), ConnectionName = "EntityBatchQrLabels", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<BatchQrLabel> BatchQrLabels([Service] IEntityQueryService source) => source.Query<BatchQrLabel>(access);
     [UsePaging(typeof(DomainEntityObjectType<QrLabelEvent>), ConnectionName = "EntityQrLabelEvents", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
@@ -316,7 +404,12 @@ public sealed class EntityQuery(EntityQueryAccess access)
     public IQueryable<ExpirySweepRun> ExpirySweepRuns([Service] IEntityQueryService source) => source.Query<ExpirySweepRun>(access);
 
     [UsePaging(typeof(DomainEntityObjectType<Promotion>), ConnectionName = "EntityPromotions", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
-    public IQueryable<Promotion> Promotions([Service] IEntityQueryService source) => source.Query<Promotion>(access);
+    public IQueryable<Promotion> Promotions([Service] IEntityQueryService source, IResolverContext context, string? search = null)
+    {
+        var order = context.ArgumentLiteral<IValueNode>("order");
+        var useDefaultOrder = order is NullValueNode or ListValueNode { Items.Count: 0 };
+        return source.SearchPromotions(access, search, orderByPrimaryKey: useDefaultOrder);
+    }
     [UsePaging(typeof(DomainEntityObjectType<PromotionProduct>), ConnectionName = "EntityPromotionProducts", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<PromotionProduct> PromotionProducts([Service] IEntityQueryService source) => source.Query<PromotionProduct>(access);
     [UsePaging(typeof(DomainEntityObjectType<PromotionCategory>), ConnectionName = "EntityPromotionCategories", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
@@ -324,14 +417,17 @@ public sealed class EntityQuery(EntityQueryAccess access)
     [UsePaging(typeof(DomainEntityObjectType<PromotionRetailer>), ConnectionName = "EntityPromotionRetailers", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<PromotionRetailer> PromotionRetailers([Service] IEntityQueryService source) => source.Query<PromotionRetailer>(access);
     [UsePaging(typeof(DomainEntityObjectType<SalesOrder>), ConnectionName = "EntitySalesOrders", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
-    public IQueryable<SalesOrder> SalesOrders([Service] IEntityQueryService source, IResolverContext context)
+    public IQueryable<SalesOrder> SalesOrders([Service] IEntityQueryService source, IResolverContext context, string? search = null)
     {
-        // Hot Chocolate appends sorting to an already ordered query. With an explicit sort,
-        // let it add the first ordering so the selected column takes precedence over the ID.
-        var order = context.ArgumentLiteral<IValueNode>("order");
-        var useDefaultOrder = order is NullValueNode or ListValueNode { Items.Count: 0 };
-        return source.Query<SalesOrder>(access, orderByPrimaryKey: useDefaultOrder);
+        var orders = source.Query<SalesOrder>(access, orderByPrimaryKey: !HasExplicitOrder(context));
+        var term = search?.Trim().ToLowerInvariant();
+        return string.IsNullOrEmpty(term) ? orders : orders.Where(order => order.OrderCode.ToLower().Contains(term)
+            || order.RetailerCodeSnapshot.ToLower().Contains(term) || order.RetailerNameSnapshot.ToLower().Contains(term));
     }
+
+    // An existing primary-key ordering would take precedence over the requested sort.
+    private static bool HasExplicitOrder(IResolverContext context) =>
+        context.ArgumentLiteral<IValueNode>("order") is not (NullValueNode or ListValueNode { Items.Count: 0 });
     [UsePaging(typeof(DomainEntityObjectType<SalesOrderLine>), ConnectionName = "EntitySalesOrderLines", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<SalesOrderLine> SalesOrderLines([Service] IEntityQueryService source) => source.Query<SalesOrderLine>(access);
     [UsePaging(typeof(DomainEntityObjectType<OrderPromotion>), ConnectionName = "EntityOrderPromotions", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
@@ -390,7 +486,13 @@ public sealed class EntityQuery(EntityQueryAccess access)
     [UsePaging(typeof(DomainEntityObjectType<LoyaltyProgram>), ConnectionName = "EntityLoyaltyPrograms", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<LoyaltyProgram> LoyaltyPrograms([Service] IEntityQueryService source) => source.Query<LoyaltyProgram>(access);
     [UsePaging(typeof(DomainEntityObjectType<LoyaltyReward>), ConnectionName = "EntityLoyaltyRewards", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
-    public IQueryable<LoyaltyReward> LoyaltyRewards([Service] IEntityQueryService source) => source.Query<LoyaltyReward>(access);
+    public IQueryable<LoyaltyReward> LoyaltyRewards([Service] IEntityQueryService source, IResolverContext context, string? search = null)
+    {
+        var rewards = source.Query<LoyaltyReward>(access, orderByPrimaryKey: !HasExplicitOrder(context));
+        var term = search?.Trim().ToLowerInvariant();
+        return string.IsNullOrEmpty(term) ? rewards : rewards.Where(reward => reward.Code.ToLower().Contains(term)
+            || reward.Name.ToLower().Contains(term));
+    }
     [UsePaging(typeof(DomainEntityObjectType<RewardRedemption>), ConnectionName = "EntityRewardRedemptions", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<RewardRedemption> RewardRedemptions([Service] IEntityQueryService source) => source.Query<RewardRedemption>(access);
 
@@ -399,7 +501,15 @@ public sealed class EntityQuery(EntityQueryAccess access)
     [UsePaging(typeof(DomainEntityObjectType<MapDistanceCache>), ConnectionName = "EntityMapDistanceCaches", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<MapDistanceCache> MapDistanceCaches([Service] IEntityQueryService source) => source.Query<MapDistanceCache>(access);
     [UsePaging(typeof(DomainEntityObjectType<WriteOff>), ConnectionName = "EntityWriteOffs", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
-    public IQueryable<WriteOff> WriteOffs([Service] IEntityQueryService source) => source.Query<WriteOff>(access);
+    public IQueryable<WriteOff> WriteOffs([Service] IEntityQueryService source, IResolverContext context,
+        string? search = null, Guid[]? searchWarehouseIds = null)
+    {
+        var writeOffs = source.Query<WriteOff>(access, orderByPrimaryKey: !HasExplicitOrder(context));
+        var term = search?.Trim().ToLowerInvariant();
+        var warehouses = searchWarehouseIds ?? [];
+        return string.IsNullOrEmpty(term) ? writeOffs : writeOffs.Where(writeOff => writeOff.WriteOffCode.ToLower().Contains(term)
+            || warehouses.Contains(writeOff.WarehouseId));
+    }
     [UsePaging(typeof(DomainEntityObjectType<WriteOffItem>), ConnectionName = "EntityWriteOffItems", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<WriteOffItem> WriteOffItems([Service] IEntityQueryService source) => source.Query<WriteOffItem>(access);
     [UsePaging(typeof(DomainEntityObjectType<WriteOffAttachment>), ConnectionName = "EntityWriteOffAttachments", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]

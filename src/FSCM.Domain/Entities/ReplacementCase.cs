@@ -10,6 +10,7 @@ public sealed class ReplacementCase
     public DateTimeOffset? ShippedAt { get; set; }
     public DateTimeOffset? ReceivedAt { get; set; }
     public int Version { get; set; }
+    public string PickedCartonsJson { get; set; } = "[]";
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 }

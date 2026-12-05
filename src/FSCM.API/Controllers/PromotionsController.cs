@@ -54,6 +54,20 @@ public sealed class PromotionsController(PromotionService service) : ControllerB
             request.CategoryIds, request.RetailerIds), ActorId(), cancellationToken);
 
     [Authorize]
+    [ActionName(nameof(Update))]
+    [HttpPut("{id:guid}/draft")]
+    public Task<PromotionResult> UpdateDraft(Guid id, UpdateCampaignDraftRequest request, CancellationToken cancellationToken)
+    {
+        if (request.ProductRules is null || request.ProductRules.Any(rule => rule is null))
+            throw PromotionOperationException.Validation("Product rules cannot be null.");
+        return service.UpdateDraftAsync(id, new(request.CampaignMode, request.Name, request.MinimumQuantity,
+            request.DiscountPercent, request.StartAt, request.EndAt, request.ProductIds, request.CategoryIds,
+            request.RetailerIds, request.ProductRules.Select(rule => new CampaignProductRuleData(
+                rule.ProductId, rule.MinimumQuantity, rule.DiscountPercent)).ToArray(), request.ActivateOnSave,
+            request.ExpectedUpdatedAt), ActorId(), cancellationToken);
+    }
+
+    [Authorize]
     [HttpPost("{id:guid}/activate")]
     public Task<PromotionResult> Activate(Guid id, CancellationToken cancellationToken) =>
         service.ActivateAsync(id, ActorId(), cancellationToken);

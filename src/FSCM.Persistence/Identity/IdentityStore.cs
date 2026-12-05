@@ -88,7 +88,8 @@ public sealed class IdentityStore(AppDbContext dbContext) : IIdentityStore
             var pattern = $"%{query.Search.Trim()}%";
             users = users.Where(user =>
                 EF.Functions.ILike(user.Email, pattern) ||
-                EF.Functions.ILike(user.FullName, pattern));
+                EF.Functions.ILike(user.FullName, pattern) ||
+                (user.Phone != null && EF.Functions.ILike(user.Phone, pattern)));
         }
         if (!string.IsNullOrWhiteSpace(query.Role))
             users = users.Where(user => user.RoleDefinition != null
@@ -217,7 +218,7 @@ public sealed class IdentityStore(AppDbContext dbContext) : IIdentityStore
     {
         var warehouses = await dbContext.WarehouseRecords.AsNoTracking()
             .Where(item => scope.WarehouseIds.Contains(item.Id))
-            .Select(item => new ScopeLabel(item.Id, item.Code, item.Name))
+            .Select(item => new ScopeLabel(item.Id, item.Code, item.Name, item.Address))
             .ToArrayAsync(cancellationToken);
         var regions = await dbContext.RegionRecords.AsNoTracking()
             .Where(item => scope.RegionIds.Contains(item.Id))

@@ -5,6 +5,7 @@ using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
 using FSCM.Persistence.Inventory;
+using FSCM.Persistence.InventoryLocks;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -24,6 +25,19 @@ public sealed class DisposalPostgresTests
     private sealed class Clock : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => new(2026, 11, 15, 0, 0, 0, TimeSpan.Zero);
+    }
+
+    [Fact]
+    public void Batch_management_status_can_be_filtered_and_paged_on_postgres()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql("Host=localhost;Database=unused").Options;
+        using var db = new AppDbContext(options);
+        var query = BatchManagementQuery.From(db.BatchRecords, db, new DateOnly(2026, 11, 15));
+        var sql = query.Where(row => row.ExpiryStatus == BatchExpiryStatuses.Expired && row.InventoryStatus == "Locked")
+            .OrderByDescending(row => row.ExpirationDate).ThenBy(row => row.Id).Skip(20).Take(20).ToQueryString();
+        Assert.Contains("CASE", sql);
+        Assert.Contains("LIMIT", sql);
+        Assert.Contains("OFFSET", sql);
     }
 
     [DisposalPostgresFact]
@@ -70,8 +84,10 @@ public sealed class DisposalPostgresTests
         var a = AddBatch("EXPIRED-A", warehouse, today.AddDays(-1), 10);
         var b = AddBatch("EXPIRED-BB", other, today.AddDays(-1), 7);
         var reserved = AddBatch("RESERVED", warehouse, today.AddDays(-2), 5, 2);
+        var near = AddBatch("NEAR", warehouse, today.AddDays(1), 8);
+        var valid = AddBatch("VALID", warehouse, today.AddDays(10), 5);
         var future = AddBatch("FUTURE", warehouse, today.AddDays(5), 6);
-        AddBatch("TODAY", warehouse, today, 3);
+        var todayBatch = AddBatch("TODAY", warehouse, today, 3);
         var concurrent = AddBatch("CONCURRENT", warehouse, today.AddDays(-3), 20);
         var label = new BatchQrLabel { Id = Guid.NewGuid(), BatchId = a.Id, CurrentWarehouseId = warehouse.Id,
             QrCode = "CID-TEST", Quantity = 10, Status = QrLabelStatuses.Available, GeneratedAt = now, UpdatedAt = now };
@@ -96,6 +112,7 @@ public sealed class DisposalPostgresTests
         var input = new DisposalInput([a.BatchCode, b.BatchCode], "Tiêu hủy tại kho", Guid.NewGuid());
         var created = await Call(s => s.CreateAsync(input, admin.Id, admin.Role, default));
         Assert.Equal(2, created.Length);
+        Assert.All(created, document => Assert.Matches(@"^HUY-20261115-\d{4}$", document.Code));
         Assert.Equal(17, created.Sum(r => r.TotalQty));
         var replay = await Call(s => s.CreateAsync(input, admin.Id, admin.Role, default));
         Assert.Equal(created.Select(r => r.Code).Order(), replay.Select(r => r.Code).Order());
@@ -126,5 +143,78 @@ public sealed class DisposalPostgresTests
         Assert.Single(races, x => x);
         Assert.Equal(-20, await verify.Set<InventoryTransaction>().Where(x => x.BatchId == concurrent.Id)
             .SumAsync(x => x.PhysicalQuantityDelta));
+
+        var mixedExpired = AddBatch("MIXED-EXPIRED", warehouse, today.AddDays(-2), 4);
+        var overlapping = AddBatch("OVERLAPPING", warehouse, today.AddDays(-3), 5);
+        await db.SaveChangesAsync();
+        await Hold(new(overlapping.Id, 5, InventoryLockReasons.Expired, null));
+        var overlap = Assert.Single(await Call(s => s.LockedTargetsAsync(keeper.Id, keeper.Role, default)));
+        await Assert.ThrowsAsync<InventoryOperationException>(() => Call(s => s.CreateAsync(
+            new([overlapping.BatchCode], "Tiêu hủy tại kho", Guid.NewGuid(), [overlap.Id]), keeper.Id, keeper.Role, default)));
+        Assert.Equal(5, await verify.InventoryBalanceRecords.Where(row => row.BatchId == overlapping.Id)
+            .Select(row => row.PhysicalQuantity).SingleAsync());
+
+        var pallet = new WarehousePallet { Id = Guid.NewGuid(), WarehouseId = warehouse.Id, Code = "WPL-TEST", CreatedAt = now };
+        await using (var setup = Open())
+        {
+            setup.Add(pallet);
+            var balance = await setup.InventoryBalanceRecords.SingleAsync(row => row.BatchId == future.Id);
+            balance.ReservedQuantity = 2;
+            balance.AvailableQuantity = 4;
+            for (var i = 1; i <= 6; i++)
+                setup.Add(new BatchQrLabel
+                {
+                    Id = Guid.NewGuid(), BatchId = future.Id, CurrentWarehouseId = warehouse.Id,
+                    CurrentPalletId = i is 1 or 2 ? pallet.Id : null,
+                    QrCode = $"FUTURE-{i}", Quantity = 1, Status = QrLabelStatuses.Available, GeneratedAt = now, UpdatedAt = now
+                });
+            await setup.SaveChangesAsync();
+        }
+        async Task Hold(CreateInventoryLockData data)
+        {
+            await using var request = Open();
+            await new InventoryLockService(new InventoryLockStore(request), clock).CreateAsync(keeper.Id, keeper.Role, data, default);
+        }
+        await Hold(new(future.Id, 0, InventoryLockReasons.Damaged, null, PalletCode: pallet.Code));
+        await Hold(new(future.Id, 0, InventoryLockReasons.Damaged, null, CartonCode: "FUTURE-3"));
+        await Hold(new(todayBatch.Id, 2, InventoryLockReasons.Damaged, null));
+        var statuses = await BatchManagementQuery.From(verify.BatchRecords, verify, today)
+            .Where(row => row.WarehouseId == warehouse.Id).ToDictionaryAsync(row => row.Id, row => row.ManagementStatus);
+        Assert.Equal("Disposed", statuses[a.Id]);
+        Assert.Equal("Expired", statuses[overlapping.Id]);
+        Assert.Equal("Valid", statuses[valid.Id]);
+        Assert.Equal("NearExpiry", statuses[near.Id]);
+        Assert.Equal("Expired", statuses[reserved.Id]);
+        Assert.Equal("Locked", statuses[todayBatch.Id]);
+        var expiredLocked = await BatchManagementQuery.From(verify.BatchRecords, verify, today)
+            .Where(row => row.Id == overlapping.Id).SingleAsync();
+        Assert.Equal(BatchExpiryStatuses.Expired, expiredLocked.ExpiryStatus);
+        Assert.Equal("Locked", expiredLocked.InventoryStatus);
+
+        var locked = (await Call(s => s.LockedTargetsAsync(keeper.Id, keeper.Role, default)))
+            .Where(row => row.Id != overlap.Id).ToArray();
+        Assert.Equal(new[] { "Batch", "Carton", "Pallet" }, locked.Select(row => row.Kind).Order());
+        var lockedInput = new DisposalInput([mixedExpired.BatchCode], "Tiêu hủy tại kho", Guid.NewGuid(), locked.Select(row => row.Id).ToArray(), "Kiểm tra chất lượng");
+        var lockedDocument = Assert.Single(await Call(s => s.CreateAsync(lockedInput, keeper.Id, keeper.Role, default)));
+        Assert.Equal(9, lockedDocument.TotalQty);
+        Assert.Equal(3, lockedDocument.BatchCount);
+        Assert.Equal("Kiểm tra chất lượng", lockedDocument.Reason);
+        Assert.Equal(4, Assert.Single(lockedDocument.Lines, row => row.BatchCode == mixedExpired.BatchCode).Qty);
+        Assert.Matches(@"^HUY-20261115-\d{4}$", lockedDocument.Code);
+        var palletLine = Assert.Single(lockedDocument.Lines, row => row.TargetCode == pallet.Code);
+        Assert.Equal(new[] { "FUTURE-1", "FUTURE-2" }, palletLine.CartonCodes);
+        Assert.Equal(lockedDocument.Code, Assert.Single(await Call(s => s.CreateAsync(lockedInput, keeper.Id, keeper.Role, default))).Code);
+        await Assert.ThrowsAsync<InventoryOperationException>(() => Call(s =>
+            s.CreateAsync(lockedInput with { Reason = "Lý do khác" }, keeper.Id, keeper.Role, default)));
+        Assert.Equal(overlap.Id, Assert.Single(await Call(s => s.LockedTargetsAsync(keeper.Id, keeper.Role, default))).Id);
+        var remaining = await verify.InventoryBalanceRecords.SingleAsync(row => row.BatchId == future.Id);
+        Assert.Equal(3, remaining.PhysicalQuantity);
+        Assert.Equal(2, remaining.ReservedQuantity);
+        Assert.Equal(1, remaining.AvailableQuantity);
+        Assert.Equal(new[] { "FUTURE-4", "FUTURE-5", "FUTURE-6" }, await verify.BatchQrLabelRecords
+            .Where(row => row.BatchId == future.Id && row.Status == QrLabelStatuses.Available).OrderBy(row => row.QrCode)
+            .Select(row => row.QrCode).ToArrayAsync());
+        Assert.Equal(1, await verify.InventoryBalanceRecords.Where(row => row.BatchId == todayBatch.Id)
+            .Select(row => row.PhysicalQuantity).SingleAsync());
     }
 }

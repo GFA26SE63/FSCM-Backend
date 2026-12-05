@@ -2,6 +2,7 @@
 using FSCM.Application.Features.Notifications;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Quotes;
+using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Allocation;
 using FSCM.Domain.Entities;
 using System.Text.Json;
@@ -20,6 +21,9 @@ public sealed record RealTimeInventoryCandidate(Batch Batch, InventoryBalance Ba
     /// the portion that overlaps reserved stock; the result is floored at zero.
     /// </summary>
     public decimal IssuableQuantity => Math.Max(0m, Balance.AvailableQuantity - ActiveLockedQuantity);
+
+    public decimal IssuableQuantityAt(DateTimeOffset at) =>
+        BatchExpiration.ExclusiveEnd(Batch.ExpirationDate) <= at ? 0m : IssuableQuantity;
 }
 public sealed record RealTimeAllocationContext(SalesOrder Order, IReadOnlyCollection<SalesOrderLine> Lines,
     MapLocation? RetailerLocation, IReadOnlyCollection<RealTimeInventoryCandidate> Candidates, int NextAttemptNumber);
@@ -54,7 +58,8 @@ public sealed class RealTimeAllocationService(
     TimeProvider timeProvider,
     AllocationPolicyService policy,
     OrderNotificationService? notifications = null,
-    ILogger<RealTimeAllocationService>? logger = null)
+    ILogger<RealTimeAllocationService>? logger = null,
+    IWarehouseConfigurationStore? configurations = null)
     : IRealTimeAllocationService
 {
     public async Task AllocateAsync(Guid orderId, Guid actorUserId, CancellationToken cancellationToken)
@@ -124,11 +129,13 @@ public sealed class RealTimeAllocationService(
         store.AddRun(run);
 
         var selected = new List<(SalesOrderLine Line, AllocationDecision Decision)>();
-        // F100: the planner works off issuable stock (available minus active locks), not raw available.
-        var remainingByBatch = context.Candidates.ToDictionary(item => item.Batch.Id, item => item.IssuableQuantity);
+        // Capture the same issuable quantity shown on the batch before this run reserves any stock.
+        var remainingByBatch = context.Candidates.ToDictionary(item => item.Batch.Id, item => item.IssuableQuantityAt(now));
         foreach (var line in context.Lines.OrderBy(item => item.LineNumber))
         {
-            var productCandidates = context.Candidates.Where(item => item.Product.Id == line.ProductId).ToArray();
+            var productCandidates = context.Candidates
+                .Where(item => item.Product.Id == line.ProductId && remainingByBatch[item.Batch.Id] > 0m)
+                .ToArray();
             if (productCandidates.Length == 0)
             {
                 trace.Add(new(line.Id, line.SkuSnapshot, [], []));
@@ -139,11 +146,17 @@ public sealed class RealTimeAllocationService(
             }
 
             var candidates = (await policy.CandidatesAsync(context.Order.RetailerId, productCandidates, now, cancellationToken))
-                    .Select(c => c with { AvailableQuantity = remainingByBatch[c.BatchId] }).ToArray();
+                .Where(c => c.EstimatedArrivalAt.HasValue && !activeEngine.IsOutsideServiceRadius(c))
+                .Select(c => c with { AvailableQuantity = remainingByBatch[c.BatchId] })
+                .ToArray();
+            var totalShelfLifeHours = productCandidates[0].Product.ShelfLifeHours;
             var result = activeEngine.Allocate(new AllocationRequest(line.SkuSnapshot, line.OrderedQuantity,
-                productCandidates[0].Product.ShelfLifeHours,
+                totalShelfLifeHours,
                 line.MlorMinimumLifeRatio, context.Order.RequestedDeliveryDate, line.MlorMinimumLifeHours), candidates);
-            trace.Add(new(line.Id, line.SkuSnapshot, result.FilterTrace, result.ScoreTrace));
+            // Each Delivery row holds the quantity used for this line before any of its reservations.
+            trace.Add(new(line.Id, line.SkuSnapshot,
+                result.FilterTrace.Where(item => item.Stage == AllocationFilterStage.Delivery).ToArray(),
+                result.ScoreTrace, totalShelfLifeHours));
             run.AlgorithmSettings = JsonSerializer.Serialize(new AllocationAudit(weights, trace), AllocationAudit.JsonOptions);
             if (!result.IsFullyAllocated)
             {
@@ -260,7 +273,18 @@ public sealed class RealTimeAllocationService(
         context.Order.Status = OrderStatuses.Quoted; context.Order.FinalPricePendingAllocation = false;
         context.Order.Version++; context.Order.UpdatedAt = now;
         run.Status = AllocationRunStatuses.Succeeded; run.CompletedAt = now; run.SnapshotCompletedAt = now; run.UpdatedAt = now;
-        store.AddQuote(new SalesOrderQuote { Id = Guid.NewGuid(), SalesOrderId = context.Order.Id, AllocationRunId = run.Id, RevisionNumber = 1, Status = SalesOrderQuoteStatuses.Issued, TotalAmount = pricedOrder.FinalAmount, IssuedAt = now, ExpiresAt = now.AddHours(24), Version = 1, CreatedAt = now, UpdatedAt = now });
+        var quoteWindow = configurations is null ? null : await configurations.FindCurrentConfigurationAsync(
+            BusinessConfigurationKeys.QuoteResponseWindowMinutes, cancellationToken);
+        var responseMinutes = quoteWindow is null
+            ? BusinessConfigurationKeys.DefaultQuoteResponseWindowMinutes
+            : JsonSerializer.Deserialize<int>(quoteWindow.ConfigValue);
+        var issuedAt = timeProvider.GetUtcNow();
+        store.AddQuote(new SalesOrderQuote
+        {
+            Id = Guid.NewGuid(), SalesOrderId = context.Order.Id, AllocationRunId = run.Id, RevisionNumber = 1,
+            Status = SalesOrderQuoteStatuses.Issued, TotalAmount = pricedOrder.FinalAmount, IssuedAt = issuedAt,
+            ExpiresAt = issuedAt.AddMinutes(responseMinutes), Version = 1, CreatedAt = issuedAt, UpdatedAt = issuedAt
+        });
         store.AddHistory(History(context.Order.Id, OrderStatuses.Allocating, OrderStatuses.Quoted, actorUserId, "Phân bổ real-time thành công", now));
         await store.SaveChangesAsync(cancellationToken);
     }
@@ -286,7 +310,8 @@ public sealed class RealTimeAllocationService(
 public sealed class AllocationConcurrencyException(string message) : Exception(message);
 
 public sealed record AllocationLineAudit(Guid LineId, string Sku,
-    IReadOnlyList<AllocationFilterTrace> Filters, IReadOnlyList<AllocationScoreTrace> Scores);
+    IReadOnlyList<AllocationFilterTrace> Filters, IReadOnlyList<AllocationScoreTrace> Scores,
+    int? TotalShelfLifeHours = null);
 public sealed record AllocationAudit(AllocationWeights Weights, IReadOnlyList<AllocationLineAudit> Lines)
 {
     public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)

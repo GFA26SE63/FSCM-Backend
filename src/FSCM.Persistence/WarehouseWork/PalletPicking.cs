@@ -30,10 +30,10 @@ public sealed partial class WarehouseWorkService
             RequirePalletToken(view, request.ContentToken);
             var selected = PalletPickSelection.Select(view.Cartons.Select(c => c.Code).ToArray(), request.Mode, request.Quantity, request.ExcludedCartonCodes);
             var members = await db.BatchQrLabelRecords.AsNoTracking().Where(l => l.CurrentPalletId == pallet.Id).ToArrayAsync(ct);
-            if (members.Any(l => l.CurrentWarehouseId != document.WarehouseId ||
-                l.CurrentPalletId != pallet.Id || l.Status != "Available" || l.Quantity != 1))
-                throw PickingOperationException.Conflict("Pallet chứa carton không khả dụng hoặc sai kho.");
             var labels = members.Where(l => selected.Contains(l.QrCode)).ToArray();
+            if (labels.Length != selected.Length || labels.Any(l => l.CurrentWarehouseId != document.WarehouseId ||
+                l.Status != "Available" || l.Quantity != 1))
+                throw PickingOperationException.Conflict("Có thùng được chọn không khả dụng. Để lại thùng bị khóa khi soạn một phần pallet.");
             var lines = await Lines.AsNoTracking().Where(l => l.DocumentId == documentId).ToArrayAsync(ct);
             var already = await Cartons.AsNoTracking().Where(c => c.DocumentId == documentId).ToArrayAsync(ct);
             foreach (var group in labels.GroupBy(l => l.BatchId))

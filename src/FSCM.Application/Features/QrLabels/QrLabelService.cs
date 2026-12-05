@@ -277,7 +277,8 @@ public sealed class QrLabelService(IQrLabelStore store, IQrCodeRenderer qrCodeRe
         return new(ToResult(view), lineage.Select(ToResult).ToArray(), events.Select(item => new QrLabelEventResult(
             item.Event.Id, item.Event.OperationKey, item.Event.EventType, item.Event.WarehouseId,
             item.WarehouseCode, item.Event.FromStatus, item.Event.ToStatus, item.Event.Quantity,
-            item.Event.ReferenceCode, item.Event.Note, item.Event.PerformedByUserId, item.Event.OccurredAt)).ToArray());
+            item.Event.ReferenceCode, item.Event.Note, item.Event.PerformedByUserId, item.Event.OccurredAt,
+            item.Event.BatchQrLabelId)).ToArray());
     }
 
     private async Task<QrLabelEvent?> FindIdempotentAsync(string key, string eventType, CancellationToken cancellationToken)
@@ -318,7 +319,8 @@ public sealed class QrLabelService(IQrLabelStore store, IQrCodeRenderer qrCodeRe
         view.Label.GoodsReceiptId, view.ReceiptCode,
         view.Label.Quantity, view.Label.Status, view.Label.ParentLabelId, view.ParentQrCode,
         view.Label.RootLabelId ?? view.Label.Id, view.RootQrCode, view.Label.BlobUrl,
-        view.Label.Version, view.Label.GeneratedAt, view.Label.UpdatedAt, view.Label.InvalidatedAt);
+        view.Label.Version, view.Label.GeneratedAt, view.Label.UpdatedAt, view.Label.InvalidatedAt,
+        view.CurrentPalletCode, view.OriginalPalletCode);
 
     private static string NormalizeAction(string action)
     {

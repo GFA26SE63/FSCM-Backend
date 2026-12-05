@@ -88,7 +88,6 @@ public static class DependencyInjection
         services.AddScoped<IOrderPricingService, OrderPricingService>();
         services.AddScoped<PaymentService>();
         services.AddScoped<RetailerCreditPolicy>();
-        services.AddScoped<PaymentReceiptService>();
         services.AddScoped<RetailerReceivableService>();
         services.AddScoped<RetailerDebtPayOsService>();
         services.AddScoped<PaymentPlanService>();
@@ -106,6 +105,7 @@ public static class DependencyInjection
         services.AddScoped<TransitTableService>();
         services.AddScoped<DeliveryEtaService>();
         services.AddScoped<WarehouseConfigurationService>();
+        services.AddScoped<InventoryReasonSettings>();
         services.AddScoped<BackgroundJobSettings>();
 
         return services;

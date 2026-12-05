@@ -19,6 +19,12 @@ public sealed record UpdatePromotionRequest(
     IReadOnlyCollection<Guid> ProductIds, IReadOnlyCollection<Guid> CategoryIds,
     IReadOnlyCollection<Guid> RetailerIds);
 
+public sealed record UpdateCampaignDraftRequest(
+    string CampaignMode, string Name, decimal MinimumQuantity, decimal DiscountPercent,
+    DateTimeOffset StartAt, DateTimeOffset EndAt, IReadOnlyCollection<Guid> ProductIds,
+    IReadOnlyCollection<Guid> CategoryIds, IReadOnlyCollection<Guid> RetailerIds,
+    IReadOnlyCollection<CampaignProductRuleRequest> ProductRules, bool ActivateOnSave, DateTimeOffset ExpectedUpdatedAt);
+
 public sealed record ApplyBatchDiscountRequest(
     decimal DiscountPercent, DateTimeOffset StartAt, DateTimeOffset EndAt);
 

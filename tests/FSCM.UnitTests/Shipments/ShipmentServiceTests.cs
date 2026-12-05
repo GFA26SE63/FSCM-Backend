@@ -642,20 +642,27 @@ public sealed class ShipmentServiceTests
         Assert.Equal(PaymentStatuses.Unpaid, fixture.PaymentStore.Payment.Status);
     }
 
-    [Fact]
-    public async Task Issuing_a_part_takes_the_goods_and_the_hold_down_together()
+    [Theory]
+    [InlineData(50, 38, BatchStockStatuses.InStock)]
+    [InlineData(12, 0, BatchStockStatuses.Depleted)]
+    public async Task Issuing_a_part_updates_the_batch_balance_and_hold_together(
+        int onHand, int expectedQuantity, string expectedStockStatus)
     {
         var fixture = new Fixture();
-        var (shipment, balance, hold) = fixture.AddReadyShipment(fixture.WarehouseA, 12m, onHand: 50m);
+        var (shipment, balance, hold) = fixture.AddReadyShipment(fixture.WarehouseA, 12m, onHand);
+        var batch = Assert.Single(fixture.Store.Issuable[shipment.Id]).Batch;
 
         await fixture.Service.ConfirmIssueAsync(
             shipment.Id, new ConfirmShipmentIssueData(shipment.Version),
             Guid.NewGuid(), SystemRoles.WarehouseKeeper, CancellationToken.None);
 
         // Approval raised Reserved and left OnHand alone; issuing is where both fall.
-        Assert.Equal(38m, balance.PhysicalQuantity);
+        Assert.Equal(expectedQuantity, balance.PhysicalQuantity);
         Assert.Equal(0m, balance.ReservedQuantity);
-        Assert.Equal(38m, balance.AvailableQuantity);
+        Assert.Equal(expectedQuantity, balance.AvailableQuantity);
+        Assert.Equal(balance.PhysicalQuantity, batch.Quantity);
+        Assert.Equal(expectedStockStatus, batch.StockStatus);
+        Assert.Equal(2, batch.Version);
         Assert.Equal(ReservationStatuses.Consumed, hold.Status);
         Assert.Equal(ShipmentStatuses.Issued, shipment.Status);
     }
@@ -1134,7 +1141,8 @@ public sealed class ShipmentServiceTests
             var batchId = Guid.NewGuid();
             var batch = new Batch
             {
-                Id = batchId, WarehouseId = warehouseId, ProductId = Guid.NewGuid(), BatchCode = "LO-900"
+                Id = batchId, WarehouseId = warehouseId, ProductId = Guid.NewGuid(), BatchCode = "LO-900",
+                Quantity = onHand, StockStatus = BatchStockStatuses.InStock, Version = 1
             };
             var balance = new InventoryBalance
             {
@@ -1357,6 +1365,7 @@ public sealed class ShipmentServiceTests
             CancellationToken cancellationToken) => Task.FromResult(true);
         public void Add(FSCM.Domain.Entities.Payment payment) { }
         public void AddReceipt(PaymentReceipt receipt, PaymentReceiptAllocation allocation) { }
+        public Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) => throw new NotSupportedException();
         public void AddAuditLog(AuditLog auditLog) { }
         public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken) =>

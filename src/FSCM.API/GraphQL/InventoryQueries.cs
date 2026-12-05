@@ -1,6 +1,8 @@
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.InventoryLocks;
+using FSCM.Application.Features.Picking;
 using FSCM.Application.Features.QrLabels;
+using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Persistence.DbContexts;
 using FSCM.Persistence.Inventory;
 using FSCM.Persistence.WarehouseWork;
@@ -10,6 +12,29 @@ namespace FSCM.API.GraphQL;
 
 public sealed partial class SystemQuery
 {
+    [Authorize(Policy = "operation:WarehouseDocuments.ListReturns")]
+    public Task<WarehouseReturnResult[]> WarehouseReturnReads([Service] WarehouseWorkService service,
+        [Service] IHttpContextAccessor http, CancellationToken ct) =>
+        service.ListReturnsAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
+
+    [Authorize(Policy = "operation:WarehouseDocuments.ListRedeliveryIssues")]
+    public Task<RedeliveryIssueCandidate[]> RedeliveryIssueReads([Service] WarehouseWorkService service,
+        [Service] IHttpContextAccessor http, CancellationToken ct) =>
+        service.ListRedeliveryIssuesAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
+
+    [Authorize(Policy = "operation:WarehouseDocuments.ListReplacementIssues")]
+    public Task<ReplacementIssueCandidate[]> ReplacementIssueReads([Service] WarehouseWorkService service,
+        [Service] IHttpContextAccessor http, CancellationToken ct) =>
+        service.ListReplacementIssuesAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
+
+    [Authorize(Policy = "operation:InventoryLocks.Create")]
+    public Task<IReadOnlyList<StockLockReasonOption>> InventoryLockReasonOptions(
+        [Service] InventoryReasonSettings settings, CancellationToken ct) => settings.LockReasonsAsync(ct);
+
+    [Authorize(Policy = "operation:Disposals.Create")]
+    public Task<IReadOnlyList<string>> DisposalReasonOptions(
+        [Service] InventoryReasonSettings settings, CancellationToken ct) => settings.DisposalReasonsAsync(ct);
+
     [Authorize(Policy = "operation:Inventory.List")]
     public Task<IReadOnlyCollection<BatchInventoryResult>> BatchInventoryReads(
         Guid? warehouseId, Guid? productId, bool includeExpired, [Service] InventoryService service,
@@ -38,10 +63,20 @@ public sealed partial class SystemQuery
         [Service] IHttpContextAccessor http, CancellationToken ct) =>
         service.GetAsync(id, CurrentUser.Id(http), CurrentUser.Role(http), ct);
 
+    [Authorize(Policy = "operation:InventoryLocks.AllocationHistory")]
+    public Task<IReadOnlyList<AllocationRecoveryResult>> InventoryAllocationHistory(Guid lockId,
+        [Service] IInventoryAllocationRecovery recovery, [Service] IHttpContextAccessor http, CancellationToken ct) =>
+        recovery.ListAsync(lockId, CurrentUser.Id(http), CurrentUser.Role(http), ct);
+
     [Authorize(Policy = "operation:Disposals.Candidates")]
     public Task<DisposalCandidate[]> DisposalCandidates([Service] AppDbContext db, [Service] TimeProvider clock,
         [Service] IHttpContextAccessor http, CancellationToken ct) =>
         new DisposalService(db, clock).CandidatesAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
+
+    [Authorize(Policy = "operation:Disposals.Candidates")]
+    public Task<LockedDisposalTarget[]> LockedDisposalTargets([Service] AppDbContext db, [Service] TimeProvider clock,
+        [Service] IHttpContextAccessor http, CancellationToken ct) =>
+        new DisposalService(db, clock).LockedTargetsAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
 
     [Authorize(Policy = "operation:Disposals.Get")]
     public async Task<DisposalResult> DisposalRead(string code, [Service] AppDbContext db, [Service] TimeProvider clock,
@@ -72,7 +107,19 @@ public sealed partial class SystemQuery
     [Authorize(Policy = "operation:WarehouseDocuments.FactoryPendingDispatches")]
     public Task<FactoryInboundDispatch[]> FactoryPendingDispatches([Service] WarehouseWorkService service,
         [Service] IHttpContextAccessor http, CancellationToken ct) =>
-        service.PendingFactoryDispatchesAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct);
+        ReadFactoryAsync(() => service.PendingFactoryDispatchesAsync(CurrentUser.Id(http), CurrentUser.Role(http), ct));
+
+    private static async Task<T> ReadFactoryAsync<T>(Func<Task<T>> read)
+    {
+        try
+        {
+            return await read();
+        }
+        catch (PickingOperationException error) when (error.Code is "service_unavailable" or "bad_gateway")
+        {
+            throw new GraphQLException(ErrorBuilder.New().SetMessage(error.Message).SetCode(error.Code).Build());
+        }
+    }
 
     [Authorize(Policy = "operation:WarehouseDocuments.ExpectedPallets")]
     public Task<FactoryReceiptExpectation?> WarehouseExpectedPallets(Guid id, [Service] WarehouseWorkService service,
@@ -81,8 +128,8 @@ public sealed partial class SystemQuery
 
     [Authorize(Policy = "operation:WarehouseDocuments.ReceiptReports")]
     public Task<PalletReceiptReport[]> WarehouseReceiptReports(Guid id, [Service] WarehouseWorkService service,
-        [Service] IHttpContextAccessor http, CancellationToken ct) =>
-        service.ReceiptReportsAsync(id, CurrentUser.Id(http), CurrentUser.Role(http), ct);
+        [Service] IHttpContextAccessor http, CancellationToken ct, bool includeReplacementDispatches = false) =>
+        ReadFactoryAsync(() => service.ReceiptReportsAsync(id, CurrentUser.Id(http), CurrentUser.Role(http), ct, includeReplacementDispatches));
 
     [Authorize(Policy = "operation:WarehouseDocuments.PalletScans")]
     public Task<ReceiptPalletScan[]> WarehousePalletScans(Guid id, [Service] WarehouseWorkService service,

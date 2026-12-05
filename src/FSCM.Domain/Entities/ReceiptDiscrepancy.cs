@@ -5,6 +5,7 @@ namespace FSCM.Domain.Entities;
 public sealed class ReceiptDiscrepancy
 {
     public Guid Id { get; set; }
+    public string? Code { get; set; }
     public Guid SalesOrderId { get; set; }
     public Guid ReceiptConfirmationId { get; set; }
     public Guid ReportedByRetailerUserId { get; set; }

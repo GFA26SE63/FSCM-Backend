@@ -27,13 +27,18 @@ namespace FSCM.API.GraphQL;
 public sealed partial class SystemQuery
 {
     [Authorize]
+    public Task<IReadOnlyList<FSCM.Application.Features.Retailers.RetailerModelOption>> RetailerModelTypes(
+        [Service] FSCM.Application.Features.Retailers.RetailerService service, CancellationToken ct) =>
+        service.ModelTypesAsync(ct);
+
+    [Authorize]
     public Task<int[]> RetailerCreditTermDays(
         [Service] FSCM.Application.Features.Retailers.RetailerService service, CancellationToken ct) =>
         service.CreditTermDaysAsync(ct);
 
     [Authorize(Policy = "operation:Payments.List")]
     public async Task<ReceivablesPortalPage> ReceivablesPage(
-        int page, int pageSize, string? status, string? search, bool oldestFirst,
+        int page, int pageSize, string? status, string? search, bool oldestFirst, string? sortField,
         [Service] PaymentService service, [Service] AppDbContext db, [Service] OperationAccess operations,
         [Service] IHttpContextAccessor accessor, CancellationToken ct)
     {
@@ -68,9 +73,14 @@ public sealed partial class SystemQuery
                 r.RetailerName.Contains(term, StringComparison.OrdinalIgnoreCase) || matchingSalesIds.Contains(r.SalesUserId));
         }
 
-        var ordered = oldestFirst
-            ? matches.OrderBy(r => r.DueDate ?? r.DeliveredDate ?? DateOnly.MaxValue)
-            : matches.OrderByDescending(r => r.DueDate ?? r.DeliveredDate ?? DateOnly.MinValue);
+        Func<PaymentResult, DateOnly?> date = sortField switch
+        {
+            "delivered" => row => row.DeliveredDate,
+            "due" => row => row.DueDate,
+            _ => row => row.DueDate ?? row.DeliveredDate
+        };
+        var datedFirst = matches.OrderBy(row => date(row) is null);
+        var ordered = oldestFirst ? datedFirst.ThenBy(date) : datedFirst.ThenByDescending(date);
         var filtered = ordered.ThenBy(r => r.OrderCode, StringComparer.Ordinal).ToArray();
         var currentPage = Math.Min(page, Math.Max(1, (int)Math.Ceiling(filtered.Length / (double)pageSize)));
         return new(filtered.Skip((currentPage - 1) * pageSize).Take(pageSize).ToArray(),
@@ -98,10 +108,10 @@ public sealed partial class SystemQuery
     }
 
     [Authorize(Policy = "operation:Stocktakes.List")]
-    public Task<StocktakePage> Stocktakes(Guid? warehouseId, string? status, int page, int pageSize,
+    public Task<StocktakePage> Stocktakes(Guid? warehouseId, string? status, int page, int pageSize, Guid? regionId, string? search,
         [Service] AppDbContext db, [Service] TimeProvider clock, [Service] IHttpContextAccessor accessor, CancellationToken ct) =>
         new StocktakeService(db, clock).ListAsync(CurrentUser.Id(accessor), CurrentUser.Role(accessor),
-            warehouseId, status, page, pageSize, ct);
+            warehouseId, status, page, pageSize, ct, regionId, search);
 
     [Authorize(Policy = "operation:Stocktakes.Warehouses")]
     public Task<StocktakeWarehouse[]> StocktakeWarehouses(
@@ -136,10 +146,10 @@ public sealed partial class SystemQuery
 
     [Authorize(Policy = "operation:Inventory.QrCodes")]
     public Task<FactoryQrInventoryPage> FactoryQrInventory(
-        Guid? warehouseId, string? search, string? status, string? syncStatus, int page, int pageSize,
+        Guid? warehouseId, string? search, string? status, string? syncStatus, int page, int pageSize, Guid? regionId,
         [Service] FactoryQrInventoryService service, [Service] IHttpContextAccessor accessor, CancellationToken ct) =>
         service.ListAsync(CurrentUser.Id(accessor), CurrentUser.Role(accessor), warehouseId, search, status,
-            syncStatus, page, pageSize, ct);
+            syncStatus, page, pageSize, ct, regionId);
 
     [Authorize(Policy = "operation:Inventory.PalletCount")]
     public Task<WarehousePalletCount> WarehousePalletCount(Guid warehouseId, [Service] FactoryQrInventoryService service,

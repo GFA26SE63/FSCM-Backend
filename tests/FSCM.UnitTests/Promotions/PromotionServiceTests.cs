@@ -188,11 +188,22 @@ public sealed class PromotionServiceTests
         var f = new Fixture();
         var input = Group(f);
         var result = (await f.Service.CreateCampaignGroupAsync(input, f.ActorId, default)).ToArray();
-        Assert.Equal(2, result.Length);
-        Assert.Equal(2, result.Select(p => p.Code).Distinct().Count());
-        Assert.Equal(10, result[0].MinimumQuantity); Assert.Equal(5, result[0].DiscountPercent);
-        Assert.Equal(30, result[1].MinimumQuantity); Assert.Equal(7, result[1].DiscountPercent);
-        Assert.All(result, p => { Assert.True(p.IsActive); Assert.Equal(Now, p.StartAt); Assert.Single(p.ProductIds); });
+        var promotion = Assert.Single(result);
+        Assert.Equal(promotion.Id, Assert.Single(f.Store.Promotions).Id);
+        Assert.Equal("PerSku", promotion.CampaignMode);
+        Assert.Equal(input.ProductRules.ToArray(), promotion.ProductRules!.ToArray());
+        Assert.Equal(input.ProductIds.ToArray(), promotion.ProductIds.ToArray());
+        Assert.True(promotion.IsActive);
+        Assert.Equal(Now, promotion.StartAt);
+        Assert.Equal(input.ProductRules.ToArray(), f.Store.ProductLinks.Where(link => link.PromotionId == promotion.Id)
+            .Select(link => new CampaignProductRuleData(link.ProductId, link.MinimumQuantity!.Value, link.DiscountPercent!.Value)).ToArray());
+        var quote = await f.Service.CalculateIndicativePricesAsync(
+            [new(f.Store.Product.Id, 10), new(f.Store.Product2.Id, 20)], f.Store.Retailer.Id, Now, default);
+        Assert.Equal(5, quote[f.Store.Product.Id].DiscountPercent);
+        Assert.Equal(0, quote[f.Store.Product2.Id].DiscountPercent);
+        var eligible = await f.Service.CalculateIndicativePriceAsync(f.Store.Product2.Id, 30, f.Store.Retailer.Id, Now, default);
+        Assert.Equal(7, eligible.DiscountPercent);
+        Assert.Equal(promotion.Id, eligible.AppliedPromotion!.PromotionId);
         Assert.Equal(1, f.Store.SaveCount);
         var replay = await f.Service.CreateCampaignGroupAsync(input, f.ActorId, default);
         Assert.Equal(result.Select(p => p.Id), replay.Select(p => p.Id));
@@ -219,6 +230,27 @@ public sealed class PromotionServiceTests
         var result = await f.Service.CreateCampaignGroupAsync(input with { CampaignMode = "ProductGroup", ProductRules = [], MinimumQuantity = 25, DiscountPercent = 9, ActivateOnSave = false }, f.ActorId, default);
         var promotion = Assert.Single(result);
         Assert.Equal(2, promotion.ProductIds.Count); Assert.Equal(25, promotion.MinimumQuantity); Assert.False(promotion.IsActive);
+        Assert.True(promotion.IsDraft);
+        var edit = new UpdateCampaignDraftData("PerSku", "Bản nháp đã sửa", 10, 7,
+            input.StartAt, input.EndAt, input.ProductIds, [], input.RetailerIds, input.ProductRules, false, promotion.UpdatedAt);
+        var draft = await f.Service.UpdateDraftAsync(promotion.Id, edit, f.ActorId, default);
+        Assert.Equal(promotion.Id, draft.Id);
+        Assert.Equal(promotion.Code, draft.Code);
+        Assert.Equal(edit.Name, draft.Name);
+        Assert.True(draft.IsDraft);
+        Assert.Equal(input.ProductRules.ToArray(), draft.ProductRules!.ToArray());
+        await Assert.ThrowsAsync<PromotionOperationException>(() =>
+            f.Service.UpdateDraftAsync(promotion.Id, edit with { ExpectedUpdatedAt = Now.AddMinutes(-1) }, f.ActorId, default));
+        var activated = await f.Service.UpdateDraftAsync(promotion.Id, edit with {
+            ActivateOnSave = true, ExpectedUpdatedAt = draft.UpdatedAt }, f.ActorId, default);
+        Assert.True(activated.IsActive);
+        Assert.False(activated.IsDraft);
+        var paused = await f.Service.DeactivateAsync(activated.Id, f.ActorId, default);
+        Assert.False(paused.IsActive);
+        Assert.False(paused.IsDraft);
+        await Assert.ThrowsAsync<PromotionOperationException>(() =>
+            f.Service.UpdateDraftAsync(promotion.Id, edit, f.ActorId, default));
+        Assert.Single(f.Store.Promotions);
     }
 
     private static CreateCampaignGroupData Group(Fixture f) => new(Guid.NewGuid(), "PerSku", "Ưu đãi theo sản phẩm", 10, 7, Now, Now.AddDays(5),
@@ -346,7 +378,9 @@ public sealed class PromotionServiceTests
         private PromotionView View(Promotion promotion) => new(promotion,
             ProductLinks.Where(item => item.PromotionId == promotion.Id).Select(item => item.ProductId).ToArray(),
             CategoryLinks.Where(item => item.PromotionId == promotion.Id).Select(item => item.ProductCategoryId).ToArray(),
-            RetailerLinks.Where(item => item.PromotionId == promotion.Id).Select(item => item.RetailerId).ToArray());
+            RetailerLinks.Where(item => item.PromotionId == promotion.Id).Select(item => item.RetailerId).ToArray(),
+            ProductLinks.Where(item => item.PromotionId == promotion.Id && item.MinimumQuantity.HasValue && item.DiscountPercent.HasValue)
+                .Select(item => new CampaignProductRuleData(item.ProductId, item.MinimumQuantity!.Value, item.DiscountPercent!.Value)).ToArray());
 
         private static Promotion NewPromotion(string type, decimal percent, DateTimeOffset start, DateTimeOffset end) => new()
         {

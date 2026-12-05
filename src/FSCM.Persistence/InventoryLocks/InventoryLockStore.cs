@@ -43,6 +43,27 @@ public sealed class InventoryLockStore(AppDbContext dbContext) : IInventoryLockS
     public Task<InventoryLock?> FindForUpdateAsync(Guid lockId, CancellationToken cancellationToken) =>
         dbContext.InventoryLockRecords.SingleOrDefaultAsync(item => item.Id == lockId, cancellationToken);
 
+    public async Task<InventoryLockTarget?> FindTargetAsync(Guid warehouseId, Guid batchId, string code, bool pallet, CancellationToken ct)
+    {
+        var labels = dbContext.BatchQrLabelRecords.Where(label => label.CurrentWarehouseId == warehouseId);
+        if (!pallet)
+            return new(null, await labels.Where(label => label.BatchId == batchId && label.QrCode == code).ToArrayAsync(ct));
+
+        var target = await dbContext.Set<WarehousePallet>()
+            .SingleOrDefaultAsync(item => item.WarehouseId == warehouseId && item.Code == code, ct);
+        if (target is null) return null;
+        var members = await labels.Where(label => label.CurrentPalletId == target.Id).ToArrayAsync(ct);
+        return members.Any(label => label.BatchId == batchId) ? new(target, members) : null;
+    }
+
+    public Task<InventoryLock[]> FindActiveGroupAsync(Guid groupId, CancellationToken ct) =>
+        dbContext.InventoryLockRecords.Where(item => item.PalletLockGroupId == groupId && item.Status == InventoryLockStatuses.Active)
+            .ToArrayAsync(ct);
+
+    public Task<BatchQrLabel[]> FindLockedLabelsAsync(Guid lockId, CancellationToken ct) =>
+        dbContext.BatchQrLabelRecords.Where(label => label.InventoryLockId == lockId).ToArrayAsync(ct);
+
+    public void AddLabelEvent(QrLabelEvent movement) => dbContext.QrLabelEventRecords.Add(movement);
     public Task<InventoryLockView?> FindAsync(Guid lockId, CancellationToken cancellationToken) =>
         CreateViewQuery(dbContext.InventoryLockRecords.AsNoTracking().Where(item => item.Id == lockId))
             .SingleOrDefaultAsync(cancellationToken);

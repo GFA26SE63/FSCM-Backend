@@ -59,17 +59,21 @@ public sealed class ReportStore(AppDbContext dbContext) : IReportStore
             join payment in dbContext.PaymentRecords.AsNoTracking()
                 on order.Id equals payment.SalesOrderId into payments
             from payment in payments.DefaultIfEmpty()
+            join creator in dbContext.UserAccountRecords.AsNoTracking()
+                on order.CreatedByUserId equals creator.Id
+            let salesId = order.ResponsibleSalesUserIdAtOrder ??
+                (creator.Role == SystemRoles.Sales ? (Guid?)creator.Id : null)
+            where salesId != null
             join user in dbContext.UserAccountRecords.AsNoTracking()
-                on order.CreatedByUserId equals user.Id
-            where user.Role == SystemRoles.Sales
+                on salesId equals (Guid?)user.Id
             join salesGroup in dbContext.SalesGroupRecords.AsNoTracking()
-                on order.SalesGroupId equals salesGroup.Id
+                on (order.ResponsibleSalesGroupIdAtOrder ?? order.SalesGroupId) equals salesGroup.Id
             select new
             {
                 OrderId = order.Id,
-                order.CreatedByUserId,
+                SalesUserId = user.Id,
                 UserName = user.FullName,
-                order.SalesGroupId,
+                SalesGroupId = salesGroup.Id,
                 GroupCode = salesGroup.Code,
                 GroupName = salesGroup.Name,
                 salesGroup.RegionId,
@@ -94,11 +98,11 @@ public sealed class ReportStore(AppDbContext dbContext) : IReportStore
         return filtered
             .GroupBy(row => new
             {
-                row.CreatedByUserId, row.UserName, row.SalesGroupId,
+                row.SalesUserId, row.UserName, row.SalesGroupId,
                 row.GroupCode, row.GroupName, row.RegionId
             })
             .Select(group => new SalesRevenueRow(
-                group.Key.CreatedByUserId,
+                group.Key.SalesUserId,
                 group.Key.UserName,
                 group.Key.SalesGroupId,
                 group.Key.GroupCode,
@@ -120,23 +124,27 @@ public sealed class ReportStore(AppDbContext dbContext) : IReportStore
             join payment in dbContext.PaymentRecords.AsNoTracking()
                 on order.Id equals payment.SalesOrderId into payments
             from payment in payments.DefaultIfEmpty()
+            join creator in dbContext.UserAccountRecords.AsNoTracking()
+                on order.CreatedByUserId equals creator.Id
+            let salesId = order.ResponsibleSalesUserIdAtOrder ??
+                (creator.Role == SystemRoles.Sales ? (Guid?)creator.Id : null)
+            where salesId != null
             join user in dbContext.UserAccountRecords.AsNoTracking()
-                on order.CreatedByUserId equals user.Id
-            where user.Role == SystemRoles.Sales
+                on salesId equals (Guid?)user.Id
             join salesGroup in dbContext.SalesGroupRecords.AsNoTracking()
-                on order.SalesGroupId equals salesGroup.Id
+                on (order.ResponsibleSalesGroupIdAtOrder ?? order.SalesGroupId) equals salesGroup.Id
             join retailer in dbContext.RetailerRecords.AsNoTracking()
                 on order.RetailerId equals retailer.Id
             select new
             {
-                Order = order, Payment = payment, UserName = user.FullName,
-                GroupCode = salesGroup.Code, GroupName = salesGroup.Name, salesGroup.RegionId,
+                Order = order, Payment = payment, SalesUserId = user.Id, UserName = user.FullName,
+                SalesGroupId = salesGroup.Id, GroupCode = salesGroup.Code, GroupName = salesGroup.Name, salesGroup.RegionId,
                 RetailerCreatedAt = retailer.CreatedAt
             }).ToArrayAsync(cancellationToken);
 
         var kpiCompletedOn = await LoadCompletionDatesAsync(rows.Select(row => row.Order.Id).ToArray(), cancellationToken);
-        return rows.Where(row => groupSet == null || groupSet.Contains(row.Order.SalesGroupId))
-            .Where(row => !salesUserId.HasValue || row.Order.CreatedByUserId == salesUserId.Value)
+        return rows.Where(row => groupSet == null || groupSet.Contains(row.SalesGroupId))
+            .Where(row => !salesUserId.HasValue || row.SalesUserId == salesUserId.Value)
             .Select(row => new
             {
                 Row = row,
@@ -148,7 +156,7 @@ public sealed class ReportStore(AppDbContext dbContext) : IReportStore
             .Select(item => new SalesKpiOrderRow(
                 item.Row.Order.Id, item.Row.Order.OrderCode, item.Row.Order.RetailerId,
                 item.Row.Order.RetailerCodeSnapshot, item.Row.Order.RetailerNameSnapshot,
-                item.Row.Order.CreatedByUserId, item.Row.UserName, item.Row.Order.SalesGroupId,
+                item.Row.SalesUserId, item.Row.UserName, item.Row.SalesGroupId,
                 item.Row.GroupCode, item.Row.GroupName, item.Row.RegionId, item.RecognitionDate,
                 DateOnly.FromDateTime(item.Row.RetailerCreatedAt.ToOffset(VietnamOffset).DateTime),
                 item.Row.Order.SubtotalAmount, item.Row.Order.DiscountAmount,

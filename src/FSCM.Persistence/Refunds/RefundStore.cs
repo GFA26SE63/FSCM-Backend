@@ -47,8 +47,10 @@ public sealed class RefundStore(AppDbContext db) : IRefundStore
             join payment in db.PaymentRecords.AsNoTracking() on refund.PaymentId equals payment.Id
             join order in db.SalesOrderRecords.AsNoTracking() on refund.SalesOrderId equals order.Id
             join retailer in db.RetailerRecords.AsNoTracking() on order.RetailerId equals retailer.Id
+            join complaint in db.ReceiptDiscrepancyRecords.AsNoTracking() on refund.ReceiptDiscrepancyId equals (Guid?)complaint.Id into complaints
+            from complaint in complaints.DefaultIfEmpty()
             orderby refund.CreatedAt descending
-            select new { Refund = refund, Payment = payment, Order = order, Retailer = retailer }).ToArrayAsync(ct);
+            select new { Refund = refund, Payment = payment, Order = order, Retailer = retailer, ComplaintCode = complaint == null ? null : complaint.Code }).ToArrayAsync(ct);
         var paymentIds = rows.Select(r => r.Payment.Id).Distinct().ToArray();
         // Totals must include every obligation for each payment, even when the displayed list is status-filtered.
         var totals = await db.ManualRefundRecords.AsNoTracking().Where(r => paymentIds.Contains(r.PaymentId))
@@ -59,7 +61,12 @@ public sealed class RefundStore(AppDbContext db) : IRefundStore
                 Refunded = g.Sum(r => r.Status == RefundStatuses.Refunded ? r.Amount : 0m)
             }).ToDictionaryAsync(t => t.PaymentId, ct);
         return rows.Select(r => new RefundView(r.Refund, r.Payment, r.Order, r.Retailer,
-            totals[r.Payment.Id].Pending, totals[r.Payment.Id].Refunded)).ToArray();
+            totals[r.Payment.Id].Pending, totals[r.Payment.Id].Refunded)
+        {
+            Code = BusinessDocumentNumbers.DisplayCode(r.Refund.Code, "HT", r.Refund.Id),
+            ComplaintCode = r.Refund.ReceiptDiscrepancyId is Guid claimId
+                ? BusinessDocumentNumbers.DisplayCode(r.ComplaintCode, "KN", claimId) : null
+        }).ToArray();
     }
 
     public async Task<(decimal Pending, decimal Refunded)> TotalsAsync(Guid paymentId, CancellationToken ct)
@@ -124,6 +131,9 @@ public sealed class RefundStore(AppDbContext db) : IRefundStore
         return result.OrderBy(x => x.OrderCode, StringComparer.Ordinal).ToArray();
     }
 
+    public Task<string> NextRefundCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) =>
+        BusinessDocumentNumbers.NextCodeAsync(db, "HT", issuedAt, ct);
+
     public void Add(ManualRefund refund) => db.ManualRefundRecords.Add(refund);
     public void AddAuditLog(AuditLog auditLog) => db.AuditLogRecords.Add(auditLog);
     public async Task SaveChangesAsync(CancellationToken ct)
@@ -143,6 +153,17 @@ public sealed class RefundStore(AppDbContext db) : IRefundStore
         var order = await orderQuery.SingleAsync(ct);
         var retailer = await db.RetailerRecords.AsNoTracking().SingleAsync(x => x.Id == order.RetailerId, ct);
         var totals = await TotalsAsync(payment.Id, ct);
-        return new(refund, payment, order, retailer, totals.Pending, totals.Refunded);
+        string? complaintCode = null;
+        if (refund.ReceiptDiscrepancyId is Guid claimId)
+        {
+            var storedCode = await db.ReceiptDiscrepancyRecords.AsNoTracking()
+                .Where(x => x.Id == claimId).Select(x => x.Code).SingleOrDefaultAsync(ct);
+            complaintCode = BusinessDocumentNumbers.DisplayCode(storedCode, "KN", claimId);
+        }
+        return new(refund, payment, order, retailer, totals.Pending, totals.Refunded)
+        {
+            Code = BusinessDocumentNumbers.DisplayCode(refund.Code, "HT", refund.Id),
+            ComplaintCode = complaintCode
+        };
     }
 }

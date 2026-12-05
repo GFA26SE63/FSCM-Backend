@@ -8,7 +8,11 @@ public sealed class PromotionProductConfiguration : IEntityTypeConfiguration<Pro
 {
     public void Configure(EntityTypeBuilder<PromotionProduct> builder)
     {
-        builder.ToTable("PROMOTION_PRODUCT");
+        builder.ToTable("PROMOTION_PRODUCT", table => table.HasCheckConstraint(
+            "CK_PROMOTION_PRODUCT_Rule",
+            """("MinimumQuantity" IS NULL AND "DiscountPercent" IS NULL) OR ("MinimumQuantity" IS NOT NULL AND "DiscountPercent" IS NOT NULL AND "MinimumQuantity" >= 1 AND "MinimumQuantity" = trunc("MinimumQuantity") AND "DiscountPercent" BETWEEN 1 AND 100)"""));
+        builder.Property(entity => entity.MinimumQuantity).HasPrecision(18, 3);
+        builder.Property(entity => entity.DiscountPercent).HasPrecision(5, 2);
         builder.HasKey(entity => entity.Id);
         builder.Property(entity => entity.Id).HasColumnType("uuid").IsRequired();
         builder.Property(entity => entity.PromotionId).HasColumnType("uuid").IsRequired();

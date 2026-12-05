@@ -195,7 +195,7 @@ public sealed class S1BMasterDataApiTests
 
         var retailerGraphQlResponse = await client.PostAsJsonAsync("/graphql", new
         {
-            query = "query($retailerId: UUID!, $productId: UUID!) { entities { retailerProfile(retailerId: $retailerId) { id generalInformation { name } mlorDeclarations { scope productId minimumLifeRatio } } retailerMlorResolution(retailerId: $retailerId, productId: $productId) { sourceScope minimumLifeRatio } } }",
+            query = "query($retailerId: UUID!, $productId: UUID!) { entities { retailerProfile(retailerId: $retailerId) { id declaredByName responsibleSalesName salesHistory { salesUserId salesName isActive } generalInformation { name } mlorDeclarations { scope productId minimumLifeRatio } } retailerMlorResolution(retailerId: $retailerId, productId: $productId) { sourceScope minimumLifeRatio } } }",
             variables = new { retailerId = store.Retailer.Id, productId = store.Product.Id }
         });
         var retailerGraphQlBody = await retailerGraphQlResponse.Content.ReadAsStringAsync();
@@ -205,6 +205,7 @@ public sealed class S1BMasterDataApiTests
         var retailerProfile = retailerGraphQl.GetProperty("data").GetProperty("entities");
         Assert.Equal("Cửa hàng An Phú", retailerProfile.GetProperty("retailerProfile")
             .GetProperty("generalInformation").GetProperty("name").GetString());
+        Assert.Equal(0, retailerProfile.GetProperty("retailerProfile").GetProperty("salesHistory").GetArrayLength());
         Assert.Equal("Sku", retailerProfile.GetProperty("retailerMlorResolution")
             .GetProperty("sourceScope").GetString());
 
@@ -273,10 +274,14 @@ public sealed class S1BMasterDataApiTests
             .GetProperty("businessConfigurations").EnumerateArray()).GetProperty("key").GetString());
 
         client.DefaultRequestHeaders.Authorization = Bearer(identity.Admin, identity);
-        // Admin sees stored rows plus email templates and the three authentication policies.
+        // Admin also sees the built-in configuration defaults.
         var expectedAdminRows = warehouseStore.Current.Count +
-            FSCM.Application.Features.WarehouseConfiguration.EmailTemplates.Defaults.Count + 3;
-        Assert.Equal(expectedAdminRows, (await client.GetFromJsonAsync<JsonElement>("/api/v1/configurations")).GetArrayLength());
+            FSCM.Application.Features.WarehouseConfiguration.EmailTemplates.Defaults.Count + 4;
+        var adminRows = await client.GetFromJsonAsync<JsonElement>("/api/v1/configurations");
+        Assert.Equal(expectedAdminRows, adminRows.GetArrayLength());
+        var quoteWindow = Assert.Single(adminRows.EnumerateArray(),
+            row => row.GetProperty("key").GetString() == BusinessConfigurationKeys.QuoteResponseWindowMinutes);
+        Assert.Equal(BusinessConfigurationKeys.DefaultQuoteResponseWindowMinutes, quoteWindow.GetProperty("value").GetInt32());
         var adminGraphResponse = await client.PostAsJsonAsync("/graphql", new
         {
             query = "query { businessConfigurations { key value version } }"
@@ -618,6 +623,7 @@ public sealed class S1BMasterDataApiTests
                     ? []
                     : [new(Retailer, ContactAccount.FullName, ContactAccount.Phone!, ContactAccount.Email, Guid.NewGuid(), "HCM-A", null)]);
         public Task<RetailerView?> FindViewAsync(Guid retailerId, CancellationToken cancellationToken) => Task.FromResult<RetailerView?>(new(Retailer, ContactAccount.FullName, ContactAccount.Phone!, ContactAccount.Email, Guid.NewGuid(), "HCM-A", null));
+        public Task<RetailerSalesAssignment?> FindActiveAssignmentForUpdateAsync(Guid retailerId, CancellationToken cancellationToken) => Task.FromResult<RetailerSalesAssignment?>(null);
         public Task<Retailer?> FindForUpdateAsync(Guid retailerId, CancellationToken cancellationToken) => Task.FromResult<Retailer?>(Retailer);
         public Task<UserAccount?> FindContactAccountForUpdateAsync(Guid accountId, CancellationToken cancellationToken) =>
             Task.FromResult<UserAccount?>(accountId == ContactAccount.Id ? ContactAccount : null);

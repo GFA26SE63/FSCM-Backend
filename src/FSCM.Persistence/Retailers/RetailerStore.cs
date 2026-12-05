@@ -3,11 +3,76 @@ using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
 
 namespace FSCM.Persistence.Retailers;
 
 public sealed class RetailerStore(AppDbContext dbContext) : IRetailerStore
 {
+    public async Task<IReadOnlyCollection<RetailerSalesHistoryItem>> ListSalesHistoryAsync(Guid retailerId, CancellationToken ct)
+    {
+        var assignments = await dbContext.RetailerSalesAssignmentRecords.AsNoTracking()
+            .Where(a => a.RetailerId == retailerId && a.ResponsibleSalesUserId != null)
+            .Select(a => new { a.ResponsibleSalesUserId, a.IsActive }).ToArrayAsync(ct);
+        var current = assignments.Where(a => a.IsActive).Select(a => a.ResponsibleSalesUserId).FirstOrDefault();
+        var ids = assignments.Select(a => a.ResponsibleSalesUserId!.Value).ToHashSet();
+        var declarer = await (from retailer in dbContext.RetailerRecords.AsNoTracking()
+            join user in dbContext.UserAccountRecords.AsNoTracking() on retailer.DeclaredByUserId equals user.Id
+            where retailer.Id == retailerId && (user.Role == SystemRoles.Sales ||
+                dbContext.SalesGroupMemberRecords.Any(m => m.UserAccountId == user.Id &&
+                    m.AssignedAt <= retailer.CreatedAt && (m.UnassignedAt == null || m.UnassignedAt >= retailer.CreatedAt)))
+            select (Guid?)user.Id).SingleOrDefaultAsync(ct);
+        if (declarer is { } declarerId) ids.Add(declarerId);
+        var logs = await dbContext.AuditLogRecords.AsNoTracking()
+            .Where(a => a.EntityName == nameof(Retailer) && a.EntityId == retailerId && a.Action == "RetailerSalesOwnerChanged")
+            .Select(a => new { a.OldValues, a.NewValues }).ToArrayAsync(ct);
+        foreach (var log in logs)
+            foreach (var json in new[] { log.OldValues, log.NewValues })
+            {
+                if (string.IsNullOrWhiteSpace(json)) continue;
+                try
+                {
+                    using var document = JsonDocument.Parse(json);
+                    if (document.RootElement.TryGetProperty("salesUserId", out var value) && value.ValueKind == JsonValueKind.String && Guid.TryParse(value.GetString(), out var id)) ids.Add(id);
+                }
+                catch (JsonException) { }
+            }
+        var names = await dbContext.UserAccountRecords.AsNoTracking().Where(u => ids.Contains(u.Id))
+            .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+        var memberships = await (
+            from member in dbContext.SalesGroupMemberRecords.AsNoTracking()
+            join salesGroup in dbContext.SalesGroupRecords.AsNoTracking() on member.SalesGroupId equals salesGroup.Id
+            join region in dbContext.RegionRecords.AsNoTracking() on salesGroup.RegionId equals region.Id
+            where ids.Contains(member.UserAccountId) && member.IsActive
+            select new
+            {
+                member.UserAccountId, SalesGroupId = salesGroup.Id,
+                SalesGroupCode = salesGroup.Code, SalesGroupName = salesGroup.Name,
+                RegionCode = region.Code, RegionName = region.Name
+            }).ToDictionaryAsync(item => item.UserAccountId, ct);
+        var groupIds = memberships.Values.Select(item => item.SalesGroupId).Distinct().ToArray();
+        var managers = await (
+            from salesGroup in dbContext.SalesGroupRecords.AsNoTracking()
+            from user in dbContext.UserAccountRecords.AsNoTracking()
+            where groupIds.Contains(salesGroup.Id) && user.Role == SystemRoles.SalesManager && user.IsActive &&
+                (dbContext.SalesGroupMemberRecords.Any(member => member.UserAccountId == user.Id &&
+                    member.SalesGroupId == salesGroup.Id && member.IsActive) ||
+                 dbContext.UserRegionAssignmentRecords.Any(assignment => assignment.UserAccountId == user.Id &&
+                    assignment.RegionId == salesGroup.RegionId && assignment.IsActive))
+            select new { SalesGroupId = salesGroup.Id, user.FullName }).ToArrayAsync(ct);
+        var managerNames = managers.GroupBy(item => item.SalesGroupId)
+            .ToDictionary(group => group.Key,
+                group => string.Join(", ", group.Select(item => item.FullName).Distinct().Order()));
+        return ids.Select(id =>
+            {
+                var membership = memberships.GetValueOrDefault(id);
+                return new RetailerSalesHistoryItem(id, names.GetValueOrDefault(id), id == current,
+                    membership?.SalesGroupCode, membership?.SalesGroupName,
+                    membership is null ? null : managerNames.GetValueOrDefault(membership.SalesGroupId),
+                    membership?.RegionCode, membership?.RegionName);
+            })
+            .OrderByDescending(x => x.SalesUserId == declarer).ThenByDescending(x => x.IsActive).ThenBy(x => x.SalesName).ToArray();
+    }
     public async Task<IReadOnlyCollection<RetailerView>> ListAsync(Guid actorUserId, string actorRole, string? status, CancellationToken cancellationToken)
         => await ListCoreAsync(actorUserId, actorRole, status, null, cancellationToken);
 
@@ -37,6 +102,8 @@ public sealed class RetailerStore(AppDbContext dbContext) : IRetailerStore
                 Email = account != null ? account.Email : declarationContact!.Email,
                 SalesGroupId = salesGroup.Id,
                 SalesGroupCode = salesGroup.Code,
+                DeclaredByName = dbContext.UserAccountRecords.Where(u => u.Id == retailer.DeclaredByUserId).Select(u => u.FullName).FirstOrDefault(),
+                ResponsibleSalesName = dbContext.UserAccountRecords.Where(u => u.Id == assignment.ResponsibleSalesUserId).Select(u => u.FullName).FirstOrDefault(),
                 Location = location
             };
         if (actorRole is SystemRoles.Sales or SystemRoles.SalesManager)
@@ -48,7 +115,7 @@ public sealed class RetailerStore(AppDbContext dbContext) : IRetailerStore
         }
         return (await query.ToArrayAsync(cancellationToken))
             .Select(item => new RetailerView(item.Retailer, item.ContactName, item.Phone, item.Email,
-                item.SalesGroupId, item.SalesGroupCode, item.Location))
+                item.SalesGroupId, item.SalesGroupCode, item.Location, item.DeclaredByName, item.ResponsibleSalesName))
             .OrderBy(item => item.Retailer.Code, StringComparer.Ordinal)
             .ToArray();
     }
@@ -73,11 +140,16 @@ public sealed class RetailerStore(AppDbContext dbContext) : IRetailerStore
              Email = account != null ? account.Email : declarationContact!.Email,
              SalesGroupId = salesGroup.Id,
              SalesGroupCode = salesGroup.Code,
+             DeclaredByName = dbContext.UserAccountRecords.Where(u => u.Id == retailer.DeclaredByUserId).Select(u => u.FullName).FirstOrDefault(),
+             ResponsibleSalesName = dbContext.UserAccountRecords.Where(u => u.Id == assignment.ResponsibleSalesUserId).Select(u => u.FullName).FirstOrDefault(),
              Location = location
          }).SingleOrDefaultAsync(cancellationToken);
         return result is null ? null : new RetailerView(result.Retailer, result.ContactName,
-            result.Phone, result.Email, result.SalesGroupId, result.SalesGroupCode, result.Location);
+            result.Phone, result.Email, result.SalesGroupId, result.SalesGroupCode, result.Location, result.DeclaredByName, result.ResponsibleSalesName);
     }
+
+    public Task<RetailerSalesAssignment?> FindActiveAssignmentForUpdateAsync(Guid retailerId, CancellationToken cancellationToken) =>
+        dbContext.RetailerSalesAssignmentRecords.SingleOrDefaultAsync(a => a.RetailerId == retailerId && a.IsActive, cancellationToken);
 
     public Task<Retailer?> FindForUpdateAsync(Guid retailerId, CancellationToken cancellationToken) =>
         dbContext.RetailerRecords.SingleOrDefaultAsync(item => item.Id == retailerId, cancellationToken);
