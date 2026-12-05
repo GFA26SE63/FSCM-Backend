@@ -292,5 +292,6 @@ public sealed class InventoryStore(AppDbContext dbContext) : IInventoryStore, II
                     .Where(item => item.BatchId == batch.Id && item.Status == "Active")
                     .Sum(item => (decimal?)item.LockedQuantity) ?? 0m,
              dbContext.RecallHeldBatches.Any(held => held.Id == batch.Id) || dbContext.InventoryLockRecords.AsNoTracking()
-                .Any(item => item.BatchId == batch.Id && item.Status == "Active" && item.RequiresResolution));
+                .Any(item => item.BatchId == batch.Id && item.Status == "Active" && item.RequiresResolution),
+            product.ShelfLifeHours);
 }
