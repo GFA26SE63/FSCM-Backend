@@ -39,7 +39,38 @@ public sealed class RetailerStore(AppDbContext dbContext) : IRetailerStore
             }
         var names = await dbContext.UserAccountRecords.AsNoTracking().Where(u => ids.Contains(u.Id))
             .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
-        return ids.Select(id => new RetailerSalesHistoryItem(id, names.GetValueOrDefault(id), id == current))
+        var memberships = await (
+            from member in dbContext.SalesGroupMemberRecords.AsNoTracking()
+            join salesGroup in dbContext.SalesGroupRecords.AsNoTracking() on member.SalesGroupId equals salesGroup.Id
+            join region in dbContext.RegionRecords.AsNoTracking() on salesGroup.RegionId equals region.Id
+            where ids.Contains(member.UserAccountId) && member.IsActive
+            select new
+            {
+                member.UserAccountId, SalesGroupId = salesGroup.Id,
+                SalesGroupCode = salesGroup.Code, SalesGroupName = salesGroup.Name,
+                RegionCode = region.Code, RegionName = region.Name
+            }).ToDictionaryAsync(item => item.UserAccountId, ct);
+        var groupIds = memberships.Values.Select(item => item.SalesGroupId).Distinct().ToArray();
+        var managers = await (
+            from salesGroup in dbContext.SalesGroupRecords.AsNoTracking()
+            from user in dbContext.UserAccountRecords.AsNoTracking()
+            where groupIds.Contains(salesGroup.Id) && user.Role == SystemRoles.SalesManager && user.IsActive &&
+                (dbContext.SalesGroupMemberRecords.Any(member => member.UserAccountId == user.Id &&
+                    member.SalesGroupId == salesGroup.Id && member.IsActive) ||
+                 dbContext.UserRegionAssignmentRecords.Any(assignment => assignment.UserAccountId == user.Id &&
+                    assignment.RegionId == salesGroup.RegionId && assignment.IsActive))
+            select new { SalesGroupId = salesGroup.Id, user.FullName }).ToArrayAsync(ct);
+        var managerNames = managers.GroupBy(item => item.SalesGroupId)
+            .ToDictionary(group => group.Key,
+                group => string.Join(", ", group.Select(item => item.FullName).Distinct().Order()));
+        return ids.Select(id =>
+            {
+                var membership = memberships.GetValueOrDefault(id);
+                return new RetailerSalesHistoryItem(id, names.GetValueOrDefault(id), id == current,
+                    membership?.SalesGroupCode, membership?.SalesGroupName,
+                    membership is null ? null : managerNames.GetValueOrDefault(membership.SalesGroupId),
+                    membership?.RegionCode, membership?.RegionName);
+            })
             .OrderByDescending(x => x.SalesUserId == declarer).ThenByDescending(x => x.IsActive).ThenBy(x => x.SalesName).ToArray();
     }
     public async Task<IReadOnlyCollection<RetailerView>> ListAsync(Guid actorUserId, string actorRole, string? status, CancellationToken cancellationToken)
