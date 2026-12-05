@@ -128,6 +128,7 @@ public sealed class RetailerSalesDetailsPostgresTests
 
     private sealed class TestEmailSender : ITransactionalEmailSender
     {
+        public Task SendPasswordResetAsync(string email, string name, string url, int expiresInMinutes, CancellationToken ct) => Task.CompletedTask;
         public Task SendRetailerActivationOtpAsync(string email, string name, string otp, CancellationToken ct) => Task.CompletedTask;
         public Task SendRetailerAccountCreatedAsync(RetailerAccountCreatedEmail email, CancellationToken ct) => Task.CompletedTask;
     }
