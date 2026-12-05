@@ -3,10 +3,12 @@ using System.Text.Json;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.Catalog;
+using FSCM.Application.Features.InventoryLocks;
 using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
+using FSCM.Persistence.InventoryLocks;
 using FSCM.Persistence.Loyalty;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -399,10 +401,47 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
         var allocationContext = await LoadAllocationContextAsync(order.Id, lineIds, cancellationToken);
         var paymentLedger = await dbContext.PaymentRecords.AsNoTracking()
             .SingleOrDefaultAsync(item => item.SalesOrderId == order.Id, cancellationToken);
-        return new OrderView(order, lineViews, history, deliveries, batchCodes, warehouseCodes, inventoryVersions)
+        var recoveryLogs = await dbContext.AuditLogRecords.AsNoTracking()
+            .Where(row => row.EntityName == nameof(SalesOrder) && row.EntityId == order.Id &&
+                row.Action == InventoryAllocationRecovery.Recovered && row.NewValues != null)
+            .Select(row => new { row.NewValues, row.UserAccountId }).ToArrayAsync(cancellationToken);
+        var recoveries = recoveryLogs.Select(row => new
+        {
+            Report = JsonSerializer.Deserialize<AllocationRecoveryResult>(row.NewValues!)!,
+            row.UserAccountId
+        }).ToArray();
+        var legacyLockIds = recoveries.Where(row => row.Report.Parts.Count == 0 && row.Report.AffectedSkus.Count == 0)
+            .Select(row => row.Report.LockId).Distinct().ToArray();
+        var lockedProducts = legacyLockIds.Length == 0 ? new Dictionary<Guid, Guid>() :
+            await dbContext.InventoryLockRecords.AsNoTracking().Where(row => legacyLockIds.Contains(row.Id))
+                .ToDictionaryAsync(row => row.Id, row => row.ProductId, cancellationToken);
+        // The audit log is the source of truth for both recent and previously processed recoveries.
+        var recoveryHistory = recoveries.Select(row =>
+        {
+            var report = row.Report;
+            if (lockedProducts.TryGetValue(report.LockId, out var productId) && report.AffectedSkus.Count == 0)
+                report = report with { AffectedSkus = lines.Where(line => line.ProductId == productId)
+                    .Select(line => line.SkuSnapshot).Distinct().ToArray() };
+            return new OrderStatusHistory
+            {
+                Id = report.Id,
+                SalesOrderId = order.Id,
+                ToStatus = InventoryAllocationRecovery.EventType(report.Outcome),
+                Reason = InventoryAllocationRecovery.Describe(report),
+                ChangedByUserId = row.UserAccountId,
+                ChangedAt = report.OccurredAt
+            };
+        });
+        return new OrderView(order, lineViews, history.Concat(recoveryHistory).ToArray(), deliveries, batchCodes, warehouseCodes, inventoryVersions)
         {
             AllocationContext = allocationContext,
-            Payment = paymentLedger
+            Payment = paymentLedger,
+            AllocationRecoveryPriceReduction = recoveries.Select(row => row.Report)
+                .Where(report => report.Outcome == "Replaced" && (report.AdjustsAcceptedPrice ??
+                    (paymentLedger is not null && paymentLedger.CreatedAt <= report.OccurredAt)))
+                .Sum(report => report.Parts.Sum(part => part.PreviousAmount - part.ChargedAmount)),
+            CancelledByAllocationRecovery = order.Status == OrderStatuses.Withdrawn &&
+                recoveries.Any(row => row.Report.Outcome == "Cancelled")
         };
     }
 

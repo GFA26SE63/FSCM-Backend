@@ -13,7 +13,7 @@ public sealed record GoodsReceiptApprovalView(
 public sealed record BatchInventoryView(
     Batch Batch, InventoryBalance Balance, string WarehouseCode, string WarehouseName,
     string Sku, string ProductName, int NearDateThresholdHours,
-    decimal ActiveLockedQuantity, bool HasLockRequiringResolution);
+    decimal ActiveLockedQuantity, bool HasLockRequiringResolution, int ShelfLifeHours);
 public sealed record InventoryHistoryView(
     InventoryTransaction Transaction, string BatchCode, string WarehouseCode, string Sku);
 
