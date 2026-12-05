@@ -406,7 +406,8 @@ public sealed class InventoryService(IInventoryStore store, TimeProvider timePro
             view.Batch.ProductId, view.Sku, view.ProductName, view.Batch.ExpirationDate, expiryStatus,
             view.Balance.PhysicalQuantity == 0 ? BatchStockStatuses.Depleted : BatchStockStatuses.InStock,
             view.Balance.PhysicalQuantity, view.Balance.ReservedQuantity, view.ActiveLockedQuantity,
-            available, view.HasLockRequiringResolution, view.Balance.Version, view.Balance.UpdatedAt);
+            available, view.HasLockRequiringResolution, view.Balance.Version, view.Balance.UpdatedAt,
+            view.ShelfLifeHours);
     }
 
     private static InventoryHistoryResult ToHistoryResult(InventoryHistoryView view) => new(
