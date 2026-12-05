@@ -47,6 +47,8 @@ public sealed record OrderView(
 
     /// <summary>The order's payment ledger (F64), when one exists.</summary>
     public Payment? Payment { get; init; }
+    public decimal AllocationRecoveryPriceReduction { get; init; }
+    public bool CancelledByAllocationRecovery { get; init; }
 }
 
 public sealed record OrderAllocationReadContext(

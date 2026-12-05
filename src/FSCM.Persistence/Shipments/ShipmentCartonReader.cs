@@ -21,7 +21,25 @@ public static class ShipmentCartonReader
         var rows = new List<OrderShipmentCarton>();
         foreach (var shipment in shipments)
         {
-            if (!shipment.PickingListId.HasValue) continue;
+            if (!shipment.PickingListId.HasValue)
+            {
+                // Replacement/redelivery shipments have no picking list. Read
+                // their own issue history, even after cartons are received or
+                // returned; current label status/quantity is not an issue snapshot.
+                var issued = await (
+                    from history in db.QrLabelEventRecords.AsNoTracking()
+                    join label in db.BatchQrLabelRecords.AsNoTracking() on history.BatchQrLabelId equals label.Id
+                    join batch in db.BatchRecords.AsNoTracking() on label.BatchId equals batch.Id
+                    join line in db.SalesOrderLineRecords.AsNoTracking() on batch.ProductId equals line.ProductId
+                    where history.EventType == QrLabelEventTypes.Issued && history.ReferenceCode == shipment.ShipmentCode &&
+                        history.WarehouseId == shipment.WarehouseId && line.SalesOrderId == orderId
+                    select new OrderShipmentCarton(label.Id, shipment.Id, shipment.WarehouseId, label.QrCode,
+                        history.Quantity, line.SkuSnapshot, line.ProductNameSnapshot, shipment.ShipmentCode, history.OccurredAt))
+                    .ToArrayAsync(ct);
+                rows.AddRange(issued.GroupBy(row => row.Id)
+                    .Select(group => group.OrderByDescending(row => row.ScannedAt).First()));
+                continue;
+            }
             var pickingId = shipment.PickingListId.Value;
             var isBeforeIssue = shipment.IssuedAt is null && shipment.DispatchedAt is null;
             var documentRows = await (
