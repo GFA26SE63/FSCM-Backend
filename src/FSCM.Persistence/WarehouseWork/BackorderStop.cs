@@ -128,16 +128,18 @@ public sealed partial class WarehouseWorkService
             .Select(row => row.WarehouseId).Distinct().ToArrayAsync(ct);
         var siblings = await db.ShipmentRecords.AsNoTracking().Where(row => row.SalesOrderId == order.Id &&
             row.Id != shipment.Id && row.ReplacementCaseId == null && row.RetryOfShipmentId == null).ToArrayAsync(ct);
-        if (order.Status is not (OrderStatuses.Delivered or OrderStatuses.Completed) &&
+        if (order.Status is not (OrderStatuses.Delivered or OrderStatuses.Completed or OrderStatuses.DeliveryRejected) &&
             expectedWarehouses.All(id => id == shipment.WarehouseId || siblings.Any(row => row.WarehouseId == id)) &&
             siblings.All(row => row.Status is ShipmentStatuses.Received or ShipmentStatuses.ClosedUndelivered ||
                 row.Status == ShipmentStatuses.Exception && row.ReceivedAt.HasValue))
         {
             var previous = order.Status;
-            order.Status = OrderStatuses.Delivered;
+            order.Status = OrderStatuses.AfterAllPartsClosed(shipment.ReceivedQuantity + siblings.Sum(row => row.ReceivedQuantity));
             order.Version++;
             order.UpdatedAt = now;
-            await paymentPlan.CreateForDeliveredOrderAsync(order, actor, now, ct);
+            // A rejected order has no delivery date, so no payment due date starts.
+            if (order.Status == OrderStatuses.Delivered)
+                await paymentPlan.CreateForDeliveredOrderAsync(order, actor, now, ct);
             db.OrderStatusHistoryRecords.Add(new OrderStatusHistory
             {
                 Id = Guid.NewGuid(), SalesOrderId = order.Id, FromStatus = previous, ToStatus = order.Status,

@@ -213,6 +213,25 @@ public sealed class PaymentServiceTests
         Assert.Equal(fixture.Payment.ConfirmedAmount, fixture.Payment.AdjustedAmount);
     }
 
+    [Theory]
+    [InlineData(OrderStatuses.DeliveryRejected, 0, PaymentStatuses.Cancelled)]
+    [InlineData(OrderStatuses.DeliveryRejected, 100_000, PaymentStatuses.Paid)]
+    [InlineData(OrderStatuses.Delivering, 0, PaymentStatuses.Paid)]
+    public async Task Clearing_the_obligation_cancels_only_an_uncollected_rejected_order(
+        string orderStatus, int confirmed, string expected)
+    {
+        var fixture = new Fixture();
+        fixture.Order.Status = orderStatus;
+        fixture.Payment!.ConfirmedAmount = confirmed;
+
+        var result = await fixture.Service.AdjustReceivableAsync(
+            fixture.Order.Id, new(fixture.Payment.AdjustedAmount, "Ngừng giao", 0),
+            "close-rejected", Guid.NewGuid(), SystemRoles.Operator, default, closedUndeliveredShipment: true);
+
+        Assert.Equal(expected, result.Status);
+        Assert.Equal(expected == PaymentStatuses.Cancelled, fixture.Payment.PaidDate is null);
+    }
+
     [Fact]
     public async Task Operator_records_bank_transfer_collection()
     {
