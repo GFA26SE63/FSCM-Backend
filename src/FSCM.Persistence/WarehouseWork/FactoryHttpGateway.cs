@@ -43,8 +43,18 @@ public sealed class FactoryHttpGateway(HttpClient http) : IFactoryGateway
         catch (JsonException) { throw PickingOperationException.BadGateway("Dữ liệu phản hồi từ nhà máy không hợp lệ."); }
     }
     public Task<PalletManifest> ManifestAsync(string code, CancellationToken ct) => Send<PalletManifest>(HttpMethod.Get, $"api/integration/pallets/{Uri.EscapeDataString(code)}/manifest", null, ct);
-    public Task<FactoryReplacementDispatch[]> ReplacementDispatchesAsync(Guid receiptId, CancellationToken ct) =>
-        Send<FactoryReplacementDispatch[]>(HttpMethod.Get, $"api/integration/receipts/{receiptId}/replacement-dispatches", null, ct);
+    public async Task<FactoryReplacementDispatch[]> ReplacementDispatchesAsync(Guid receiptId, CancellationToken ct)
+    {
+        try
+        {
+            return await Send<FactoryReplacementDispatch[]>(HttpMethod.Get,
+                $"api/integration/receipts/{receiptId}/replacement-dispatches", null, ct);
+        }
+        catch (PickingOperationException error) when (error.Code == "not_found")
+        {
+            throw PickingOperationException.BadGateway("Dịch vụ Traceability chưa cung cấp số liệu xuất bù. Kiểm tra phiên bản dịch vụ nhà máy.");
+        }
+    }
     public Task<FactoryInboundPallet[]> DispatchedAsync(Guid[] warehouseIds, CancellationToken ct) =>
         warehouseIds.Length == 0 ? Task.FromResult(Array.Empty<FactoryInboundPallet>()) :
         Send<FactoryInboundPallet[]>(HttpMethod.Get, "api/integration/dispatches?" +

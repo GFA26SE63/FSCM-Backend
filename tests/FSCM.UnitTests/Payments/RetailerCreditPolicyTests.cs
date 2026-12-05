@@ -70,6 +70,7 @@ public sealed class RetailerCreditPolicyTests
             Task.FromResult(false);
         public void Add(Payment payment) { }
         public void AddReceipt(PaymentReceipt receipt, PaymentReceiptAllocation allocation) { }
+        public Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) => throw new NotSupportedException();
         public void AddAuditLog(AuditLog auditLog) { }
         public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken) =>

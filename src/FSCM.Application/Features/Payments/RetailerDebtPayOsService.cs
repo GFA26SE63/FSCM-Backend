@@ -44,6 +44,7 @@ public sealed class RetailerDebtPayOsService(
                 throw PaymentOperationException.Forbidden("Debt checkout belongs to another retailer.");
             if (replay.Checkout.RequestHash != requestHash)
                 throw PaymentOperationException.Conflict("Idempotency key was already used for another debt checkout request.");
+            EnsurePendingCheckoutMayBeOpened(replay);
             return ToResult(replay);
         }
 
@@ -56,21 +57,26 @@ public sealed class RetailerDebtPayOsService(
             reusable.FirstOrDefault(x => x.Allocations.Select(a => a.PaymentId).ToHashSet().SetEquals(ids))
                 is { } sameSelection)
             return ToResult(sameSelection);
-        var selected = await store.ListCollectibleForUpdateAsync(
+        var candidates = await store.ListCollectibleForUpdateAsync(
             retailer.Id, mode == RetailerDebtCheckoutModes.All ? null : ids, cancellationToken);
-        if (mode == RetailerDebtCheckoutModes.Selected && selected.Count != ids.Length)
-            throw PaymentOperationException.Conflict("One or more selected receivables are not collectible or already have a pending checkout.");
-        if (selected.Count == 0)
+        if (mode == RetailerDebtCheckoutModes.Selected && candidates.Any(item => item.HasOpenDispute))
+            throw PaymentOperationException.PendingComplaint();
+        var selected = candidates.Where(item => !item.HasOpenDispute).ToArray();
+        if (mode == RetailerDebtCheckoutModes.Selected && selected.Length != ids.Length)
+            throw PaymentOperationException.Conflict("Khoản công nợ đã chọn chưa thể thu hoặc đang có giao dịch PayOS chờ xử lý.");
+        if (selected.Length == 0)
         {
             // All remaining debt is already held by one open link: reopen it instead of failing.
             if (mode == RetailerDebtCheckoutModes.All && reusable.Count == 1)
                 return ToResult(reusable[0]);
+            if (candidates.Any(item => item.HasOpenDispute))
+                throw PaymentOperationException.PendingComplaint();
             throw PaymentOperationException.Conflict("There is no collectible receivable to pay.");
         }
         var snapshots = selected.Select(x => new
         {
             View = x,
-            Amount = x.Payment.AdjustedAmount - x.Payment.ConfirmedAmount - x.OpenDisputedAmount
+            Amount = x.Payment.AdjustedAmount - x.Payment.ConfirmedAmount
         }).OrderBy(x => x.View.Order.OrderCode, StringComparer.Ordinal).ToArray();
         if (snapshots.Any(x => x.Amount <= 0))
             throw PaymentOperationException.Conflict("A selected receivable no longer has a collectible balance.");
@@ -86,11 +92,13 @@ public sealed class RetailerDebtPayOsService(
 
         await store.ExecuteInTransactionAsync(async token =>
         {
+            await store.LockComplaintStateAsync(token);
             var existing = await store.FindByOperationKeyAsync(operationKey, true, token);
             if (existing is not null)
             {
                 if (existing.Checkout.RequestHash != requestHash)
                     throw PaymentOperationException.Conflict("Idempotency key was already used for another debt checkout request.");
+                EnsurePendingCheckoutMayBeOpened(existing);
                 return;
             }
             var current = await store.ListCollectibleForUpdateAsync(
@@ -100,7 +108,9 @@ public sealed class RetailerDebtPayOsService(
             foreach (var snapshot in snapshots)
             {
                 var item = current.Single(x => x.Payment.Id == snapshot.View.Payment.Id);
-                var collectible = item.Payment.AdjustedAmount - item.Payment.ConfirmedAmount - item.OpenDisputedAmount;
+                if (item.HasOpenDispute)
+                    throw PaymentOperationException.PendingComplaint();
+                var collectible = item.Payment.AdjustedAmount - item.Payment.ConfirmedAmount;
                 if (collectible != snapshot.Amount)
                     throw PaymentOperationException.Conflict("A receivable balance changed while the checkout was being created. Refresh and retry.");
             }
@@ -130,7 +140,9 @@ public sealed class RetailerDebtPayOsService(
             await store.SaveChangesAsync(token);
         }, cancellationToken);
         store.ClearTracking();
-        return ToResult((await store.FindByOperationKeyAsync(operationKey, false, cancellationToken))!);
+        var created = (await store.FindByOperationKeyAsync(operationKey, false, cancellationToken))!;
+        EnsurePendingCheckoutMayBeOpened(created);
+        return ToResult(created);
     }
 
     public async Task<RetailerDebtPayOsCheckoutResult> GetAsync(
@@ -142,11 +154,13 @@ public sealed class RetailerDebtPayOsService(
             ?? throw PaymentOperationException.NotFound("Debt checkout was not found.");
         if (view.Checkout.Status == RetailerDebtPayOsStatuses.Pending)
         {
+            EnsurePendingCheckoutMayBeOpened(view);
             await ReconcilePendingCheckoutAsync(view.Checkout, cancellationToken);
             view = await (actorRole == SystemRoles.Admin
                 ? store.FindByIdAsync(checkoutId, cancellationToken)
                 : FindRetailerCheckoutAsync(checkoutId, retailerUserId, cancellationToken)) ?? view;
         }
+        EnsurePendingCheckoutMayBeOpened(view);
         return ToResult(view);
     }
 
@@ -162,7 +176,8 @@ public sealed class RetailerDebtPayOsService(
         {
             await ReconcilePendingCheckoutAsync(checkout, cancellationToken);
             var view = await store.FindByPayOsOrderCodeAsync(checkout.PayOsOrderCode, false, cancellationToken);
-            if (view?.Checkout.Status == RetailerDebtPayOsStatuses.Pending && !IsExpired(view.Checkout))
+            if (view?.Checkout.Status == RetailerDebtPayOsStatuses.Pending && !IsExpired(view.Checkout) &&
+                !view.Payments.Any(item => item.HasOpenDispute))
                 results.Add(ToResult(view));
         }
         return results;
@@ -268,6 +283,7 @@ public sealed class RetailerDebtPayOsService(
         Guid? receiptId = null;
         await store.ExecuteInTransactionAsync(async token =>
         {
+            await store.LockComplaintStateAsync(token);
             var current = await store.FindByPayOsOrderCodeAsync(verified.Data.OrderCode, true, token)
                 ?? throw PaymentOperationException.NotFound("Debt checkout was not found.");
             ValidateWebhook(current, verified.Data);
@@ -285,13 +301,16 @@ public sealed class RetailerDebtPayOsService(
             foreach (var allocation in current.Allocations)
             {
                 var payment = current.Payments.Single(x => x.Payment.Id == allocation.PaymentId);
-                var collectible = payment.Payment.AdjustedAmount - payment.Payment.ConfirmedAmount - payment.OpenDisputedAmount;
-                if (collectible < allocation.Amount)
-                    throw PaymentOperationException.Conflict("A snapshotted receivable no longer has enough collectible balance.");
+                if (payment.HasOpenDispute)
+                    throw PaymentOperationException.PendingComplaint();
+                var collectible = payment.Payment.AdjustedAmount - payment.Payment.ConfirmedAmount;
+                if (payment.Payment.Status is PaymentStatuses.Paid or PaymentStatuses.Cancelled ||
+                    collectible != allocation.Amount)
+                    throw PaymentOperationException.Conflict("Số tiền QR không còn khớp toàn bộ dư nợ của đơn. Cần đối soát giao dịch.");
             }
             var receipt = new PaymentReceipt
             {
-                Id = Guid.NewGuid(), ReceiptCode = $"PT-{now:yyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
+                Id = Guid.NewGuid(), ReceiptCode = await store.NextReceiptCodeAsync(now, token),
                 RetailerId = current.Checkout.RetailerId, ReceivedAmount = current.Checkout.Amount,
                 UnappliedCreditAmount = 0, Status = PaymentReceiptStatus.Confirmed,
                 Reference = verified.Data.Reference, Note = "PayOS xác nhận thanh toán công nợ gộp",
@@ -307,10 +326,8 @@ public sealed class RetailerDebtPayOsService(
             {
                 var payment = current.Payments.Single(x => x.Payment.Id == allocation.PaymentId).Payment;
                 payment.ConfirmedAmount += allocation.Amount;
-                payment.Status = payment.ConfirmedAmount >= payment.AdjustedAmount
-                    ? PaymentStatuses.Paid : PaymentStatuses.PartiallyPaid;
-                payment.PaidDate = payment.Status == PaymentStatuses.Paid
-                    ? DateOnly.FromDateTime(paidAt.ToOffset(VietnamOffset).DateTime) : null;
+                payment.Status = PaymentStatuses.Paid;
+                payment.PaidDate = DateOnly.FromDateTime(paidAt.ToOffset(VietnamOffset).DateTime);
                 payment.CollectionMethod = PaymentCollectionMethods.BankTransfer;
                 payment.Version++;
                 payment.UpdatedAt = now;
@@ -368,11 +385,28 @@ public sealed class RetailerDebtPayOsService(
                 IsExpired(view.Checkout) || string.IsNullOrWhiteSpace(view.Checkout.CheckoutUrl))
                 continue;
             if (view.Allocations.All(a => view.Payments.Any(p => p.Payment.Id == a.PaymentId &&
-                    p.Payment.AdjustedAmount - p.Payment.ConfirmedAmount - p.OpenDisputedAmount == a.Amount)))
+                    !p.HasOpenDispute && p.Payment.AdjustedAmount - p.Payment.ConfirmedAmount == a.Amount)))
                 result.Add(view);
         }
         return result;
     }
+
+    private static void EnsurePendingCheckoutMayBeOpened(RetailerDebtCheckoutView view)
+    {
+        if (view.Checkout.Status == RetailerDebtPayOsStatuses.Pending && view.Payments.Any(item => item.HasOpenDispute))
+            throw PaymentOperationException.PendingComplaint();
+    }
+
+    internal async Task<bool> ReconcilePendingForPaymentAsync(Guid retailerId, Guid paymentId, CancellationToken ct)
+    {
+        var pending = await store.ListPendingForPaymentsAsync(retailerId, [paymentId], ct);
+        foreach (var checkout in pending)
+            await ReconcilePendingCheckoutAsync(checkout, ct);
+        return pending.Count != 0;
+    }
+
+    internal async Task<bool> HasPendingForPaymentAsync(Guid retailerId, Guid paymentId, CancellationToken ct) =>
+        (await store.ListPendingForPaymentsAsync(retailerId, [paymentId], ct)).Count != 0;
 
     private async Task ReconcilePendingCheckoutAsync(
         RetailerDebtPayOsCheckout checkout, CancellationToken cancellationToken)

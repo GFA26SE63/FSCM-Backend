@@ -31,7 +31,7 @@ public sealed class PaymentsController(PaymentService service) : ControllerBase
         [FromHeader(Name = "Idempotency-Key")] string operationKey,
         CancellationToken cancellationToken) =>
         service.CollectAsync(orderId,
-            new(request.CollectionMethod, request.ExpectedVersion, request.Note),
+            new(request.CollectionMethod, request.ExpectedVersion, request.Note, request.Reference, request.ReceivedAmount),
             operationKey, GetActorUserId(), GetActorRole(), cancellationToken);
 
     [Authorize]

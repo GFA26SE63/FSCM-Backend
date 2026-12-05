@@ -203,7 +203,11 @@ public sealed record PromotionsReportQuery(
     string? Status = null,
     bool CompletedOnly = false,
     int Page = 1,
-    int PageSize = ReportPaginationLimits.DefaultPageSize);
+    int PageSize = ReportPaginationLimits.DefaultPageSize,
+    string? ItemSearch = null,
+    string? ItemOrderStatus = null,
+    string? ItemSort = null,
+    bool ItemSortDescending = true);
 
 public sealed record PromotionsSummary(
     int AppliedOrderCount,

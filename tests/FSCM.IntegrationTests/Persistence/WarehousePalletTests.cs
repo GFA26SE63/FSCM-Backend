@@ -1,7 +1,9 @@
 using FSCM.Application.Features.Picking;
+using FSCM.Application.Features.InventoryLocks;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
+using FSCM.Persistence.InventoryLocks;
 using FSCM.Persistence.WarehouseWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -21,6 +23,112 @@ public sealed class PalletPostgresFactAttribute : FactAttribute
 
 public sealed class WarehousePalletTests
 {
+    [PalletPostgresFact]
+    public async Task Failed_transfer_can_be_reassigned_and_retains_the_previous_attempt()
+    {
+        await using var f = await Fixture.Create();
+        var transfer = new WarehouseTransfer
+        {
+            Id = Guid.NewGuid(), SourceIssueDocumentId = f.Document, TransferCode = "DPL-TEST",
+            SourceWarehouseId = f.Warehouse, DestinationWarehouseId = f.OtherWarehouse,
+            CreatedByUserId = f.Actor, Status = "Approved", Version = 1
+        };
+        var first = new Driver { Id = Guid.NewGuid(), WarehouseId = f.Warehouse, Code = "D1", FullName = "First driver",
+            LicenseNumber = "L1", IsActive = true };
+        var second = new Driver { Id = Guid.NewGuid(), WarehouseId = f.Warehouse, Code = "D2", FullName = "Second driver",
+            LicenseNumber = "L2", IsActive = true };
+        var firstVehicle = new Vehicle { Id = Guid.NewGuid(), WarehouseId = f.Warehouse, PlateNumber = "TEST-01",
+            VehicleType = "Truck", Capacity = 10, IsActive = true };
+        var secondVehicle = new Vehicle { Id = Guid.NewGuid(), WarehouseId = f.Warehouse, PlateNumber = "TEST-02",
+            VehicleType = "Truck", Capacity = 10, IsActive = true };
+        await using (var setup = f.Open())
+        {
+            (await setup.WarehouseDocuments.SingleAsync()).Status = "Posted";
+            setup.AddRange(transfer, first, second, firstVehicle, secondVehicle);
+            await setup.SaveChangesAsync();
+        }
+
+        await f.Call(service => service.AssignTransferTransportAsync(transfer.Id, first.Id, firstVehicle.Id, 1, f.Actor, SystemRoles.Admin, default));
+        await f.Call(service => service.FailTransferTransportAsync(transfer.Id, 2, "Xe hỏng", f.Actor, SystemRoles.Admin, default));
+        await using (var failed = f.Open())
+            Assert.Equal("DeliveryFailed", (await failed.WarehouseTransferRecords.SingleAsync()).Status);
+        await Assert.ThrowsAsync<PickingOperationException>(() => f.Call(service =>
+            service.AssignTransferTransportAsync(transfer.Id, second.Id, secondVehicle.Id, 2, f.Actor, SystemRoles.Admin, default)));
+        await f.Call(service => service.AssignTransferTransportAsync(transfer.Id, second.Id, secondVehicle.Id, 3, f.Actor, SystemRoles.Admin, default));
+
+        await using var verify = f.Open();
+        var restarted = await verify.WarehouseTransferRecords.SingleAsync();
+        Assert.Equal("InTransit", restarted.Status);
+        Assert.Equal(second.Id, restarted.DriverId);
+        Assert.Equal(secondVehicle.Id, restarted.VehicleId);
+        Assert.Equal(4, restarted.Version);
+        var events = await verify.WarehouseTransferEventRecords.OrderBy(e => e.OccurredAt).ToArrayAsync();
+        Assert.Equal(["Assigned", "DeliveryFailed", "Reassigned"], events.Select(e => e.Action));
+        Assert.Contains("First driver", events[1].Note);
+        Assert.Contains("TEST-01", events[1].Note);
+        Assert.Contains("Xe hỏng", events[1].Note);
+        Assert.Equal(5, (await verify.InventoryBalanceRecords.SingleAsync()).PhysicalQuantity);
+        Assert.Equal("Posted", (await verify.WarehouseDocuments.SingleAsync()).Status);
+    }
+
+    [PalletPostgresFact]
+    public async Task Carton_hold_allows_picking_the_unlocked_remainder_then_releases_only_the_held_carton()
+    {
+        await using var f = await Fixture.Create();
+        InventoryLockResult hold;
+        await using (var db = f.Open())
+        {
+            var batch = await db.BatchRecords.SingleAsync();
+            var locks = new InventoryLockService(new InventoryLockStore(db), TimeProvider.System);
+            hold = await locks.CreateAsync(f.Actor, SystemRoles.WarehouseKeeper,
+                new(batch.Id, 0, InventoryLockReasons.Damaged, null, CartonCode: "C1"), default);
+            Assert.Equal(1, hold.LockedQuantity);
+            Assert.False(hold.RequiresResolution);
+        }
+
+        var pallet = await f.Detail("P1");
+        Assert.Equal("Quarantined", Assert.Single(pallet.Cartons, carton => carton.Code == "C1").Status);
+        await f.Call(service => service.PickWarehousePalletAsync(f.Document,
+            new(Guid.NewGuid(), pallet.Code, pallet.ContentToken, "Negative", 4, ["C1"], 1),
+            f.Actor, SystemRoles.WarehouseKeeper, default));
+
+        await using var verify = f.Open();
+        var inventoryLocks = new InventoryLockService(new InventoryLockStore(verify), TimeProvider.System);
+        await inventoryLocks.ReleaseAsync(hold.Id, f.Actor, SystemRoles.WarehouseKeeper, new(hold.Version, null), default);
+        var remaining = Assert.Single((await f.Detail("P1")).Cartons);
+        Assert.Equal("C1", remaining.Code);
+        Assert.Equal("Available", remaining.Status);
+        Assert.Equal(5, (await verify.InventoryBalanceRecords.SingleAsync()).PhysicalQuantity);
+        Assert.Equal(4, await verify.WarehouseDocumentCartons.CountAsync());
+    }
+
+    [PalletPostgresFact]
+    public async Task Pallet_hold_locks_and_releases_all_its_batches_together()
+    {
+        await using var f = await Fixture.Create();
+        await using var db = f.Open();
+        var batch = await db.BatchRecords.SingleAsync();
+        var other = new Batch { Id = Guid.NewGuid(), WarehouseId = batch.WarehouseId, ProductId = batch.ProductId,
+            BatchCode = "B2", Quantity = 1, ProductionDate = batch.ProductionDate.AddDays(-1), ExpirationDate = batch.ExpirationDate,
+            ExpiryStatus = batch.ExpiryStatus, StockStatus = batch.StockStatus, Version = 1 };
+        var onHand = await db.InventoryBalanceRecords.SingleAsync();
+        batch.Quantity--; onHand.PhysicalQuantity--; onHand.AvailableQuantity--;
+        (await db.BatchQrLabelRecords.SingleAsync(label => label.QrCode == "C5")).BatchId = other.Id;
+        db.AddRange(other, new InventoryBalance { Id = Guid.NewGuid(), BatchId = other.Id, PhysicalQuantity = 1,
+            AvailableQuantity = 1, Version = 1 });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var locks = new InventoryLockService(new InventoryLockStore(db), TimeProvider.System);
+        var hold = await locks.CreateAsync(f.Actor, SystemRoles.WarehouseKeeper,
+            new(batch.Id, 0, InventoryLockReasons.Damaged, null, PalletCode: "P1"), default);
+        Assert.Equal(2, await db.InventoryLockRecords.CountAsync());
+        Assert.All((await f.Detail("P1")).Cartons, carton => Assert.Equal("Quarantined", carton.Status));
+        await locks.ReleaseAsync(hold.Id, f.Actor, SystemRoles.WarehouseKeeper, new(hold.Version, null), default);
+        Assert.All((await f.Detail("P1")).Cartons, carton => Assert.Equal("Available", carton.Status));
+        Assert.Equal(0, await db.InventoryLockRecords.CountAsync(item => item.Status == InventoryLockStatuses.Active));
+    }
+
     [PalletPostgresFact]
     public async Task Fifty_carton_pallet_negative_pick_selects_exact_forty_and_retains_scanned_ten()
     {
@@ -66,6 +174,7 @@ public sealed class WarehousePalletTests
         await using var f = await Fixture.Create();
         var source = await f.Detail("P1");
         var target = await f.Call(s => s.CreateWarehousePalletAsync(new(Guid.NewGuid(), f.Warehouse), f.Actor, SystemRoles.WarehouseKeeper, default));
+        Assert.Matches(@"^WPL-\d{8}-\d{4,}$", target.Code);
         var move = new MoveWarehousePalletRequest(Guid.NewGuid(), f.Warehouse, "P1", target.Code,
             source.ContentToken, target.ContentToken, ["C1"], false);
         var moved = await f.Call(s => s.MoveWarehousePalletAsync(move, f.Actor, SystemRoles.WarehouseKeeper, default));
@@ -205,6 +314,51 @@ public sealed class WarehousePalletTests
         Assert.Contains("api:WarehousePallets.Move", delegatedGrants);
         Assert.Contains("api:WarehouseDocuments.PickPallet", delegatedGrants);
         Assert.Empty(await db.RolePermissionRecords.Where(p => p.RoleId == ordinary.Id && p.PermissionKey.StartsWith("api:WarehousePallets.")).ToArrayAsync());
+    }
+
+    [PalletPostgresFact]
+    public async Task Factory_replacement_counts_missing_and_disposed_cartons_but_never_released_or_pending_damage()
+    {
+        await using var f = await Fixture.Create();
+        var receipt = Guid.NewGuid();
+        var productionId = Guid.NewGuid();
+        var palletId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var date = DateOnly.FromDateTime(now.AddHours(7).DateTime);
+        var codes = new[] { "CID-MISSING", "CID-DISPOSED", "CID-RELEASED", "CID-PENDING" };
+        var cartons = codes.Select((code, index) => new FactoryCarton
+            { Id = Guid.NewGuid(), PalletId = palletId, Code = code, Sequence = index + 1 }).ToArray();
+        await using (var db = f.Open())
+        {
+            var batch = await db.BatchRecords.SingleAsync();
+            batch.FactoryProductionBatchId = productionId;
+            batch.WarehouseReceiptDate = date;
+            db.AddRange(
+                new WarehouseDocument { Id = receipt, WarehouseId = f.Warehouse, Code = "PNK-FACTORY", Kind = "Receipt",
+                    Reason = "Factory", CreatedByUserId = f.Actor, OperationKey = "factory-test", Status = "Posted", CreatedAt = now, PostedAt = now },
+                new FactoryProductionBatch { Id = productionId, Code = "BID-FACTORY", FactoryCode = "F1", ProductionLine = "A",
+                    DailySequence = 1, ProductId = batch.ProductId, Sku = "SKU1", ProductName = "Milk", UnitsPerCarton = 2,
+                    ProductionDate = date.AddDays(-1), ExpirationDate = date.AddDays(30), OperationKey = "bid-test", CreatedByUserId = f.Actor, CreatedAt = now },
+                new WarehouseDocumentLine { Id = Guid.NewGuid(), DocumentId = receipt, BatchId = batch.Id, BatchCode = batch.BatchCode,
+                    ProductId = batch.ProductId, Sku = "SKU1" },
+                new FactoryPallet { Id = palletId, ProductionBatchId = productionId, Code = "PID-FACTORY", Status = "Received",
+                    DestinationWarehouseId = f.Warehouse, ReceiptDocumentId = receipt, ReceivedAt = now,
+                    ReceiptInspectionJson = System.Text.Json.JsonSerializer.Serialize(codes.Select((code, index) =>
+                        new ReceiptCartonInspection(code, index == 0 ? "Missing" : "Damaged", "Kiểm đếm", index == 0 ? null : "Q01"))) });
+            db.AddRange(cartons);
+            await db.SaveChangesAsync();
+        }
+
+        Task<PalletReceiptReport[]> Report() => f.Call(s => s.ReceiptReportsAsync(receipt, f.Actor, SystemRoles.Admin, default));
+        Assert.Equal(new[] { codes[0] }, Assert.Single(await Report()).OutstandingReplacementCartonCodes);
+        await f.Call(s => s.ResolveDocumentQuarantineAsync(receipt, new(1, cartons[1].Id, false, "Tiêu hủy"), f.Actor, SystemRoles.Admin, default));
+        await f.Call(s => s.ResolveDocumentQuarantineAsync(receipt, new(2, cartons[2].Id, true, "Đạt kiểm định"), f.Actor, SystemRoles.Admin, default));
+
+        var report = Assert.Single(await Report());
+        Assert.Equal("BID-FACTORY", report.BatchCode);
+        Assert.Equal(new[] { codes[0] }, report.MissingCartonCodes);
+        Assert.Equal(codes[..2], report.ReplacementCartonCodes);
+        Assert.Equal(codes[..2], report.OutstandingReplacementCartonCodes);
     }
 
     private sealed class Fixture : IAsyncDisposable

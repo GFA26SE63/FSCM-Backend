@@ -4,7 +4,8 @@ namespace FSCM.Application.Features.QrLabels;
 
 public sealed record QrLabelView(
     BatchQrLabel Label, Batch Batch, Warehouse Warehouse, Product Product,
-    string? ParentQrCode, string RootQrCode, string? ReceiptCode);
+    string? ParentQrCode, string RootQrCode, string? ReceiptCode,
+    string? CurrentPalletCode = null, string? OriginalPalletCode = null);
 public sealed record QrLabelEventView(QrLabelEvent Event, string WarehouseCode);
 
 public interface IQrLabelStore

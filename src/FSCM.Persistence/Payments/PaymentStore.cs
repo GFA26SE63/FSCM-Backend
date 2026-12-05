@@ -11,6 +11,13 @@ namespace FSCM.Persistence.Payments;
 
 public sealed class PaymentStore(AppDbContext dbContext) : IPaymentStore
 {
+    public Task LockComplaintStateAsync(CancellationToken ct) =>
+        FSCM.Persistence.Complaints.ComplaintStore.LockComplaintStateAsync(dbContext, ct);
+
+    public Task<bool> ReceiptReferenceInUseAsync(Guid retailerId, string reference, CancellationToken ct) =>
+        dbContext.PaymentReceiptRecords.AnyAsync(receipt => receipt.RetailerId == retailerId &&
+            receipt.Reference == reference && receipt.Status != PaymentReceiptStatus.Reversed, ct);
+
     public async Task<PaymentView?> FindByOrderAsync(
         Guid orderId, bool forUpdate, CancellationToken cancellationToken)
     {
@@ -160,6 +167,9 @@ public sealed class PaymentStore(AppDbContext dbContext) : IPaymentStore
         };
 
     public void Add(Payment payment) => dbContext.PaymentRecords.Add(payment);
+    public Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) =>
+        BusinessDocumentNumbers.NextCodeAsync(dbContext, "PT", issuedAt, ct);
+
     public void AddReceipt(PaymentReceipt receipt, PaymentReceiptAllocation allocation)
     {
         dbContext.PaymentReceiptRecords.Add(receipt);

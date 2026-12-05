@@ -16,6 +16,21 @@ public sealed class RetailerService(
 {
     private static readonly HashSet<int> AllowedCreditTerms = [0, 7, 14, 30];
 
+    public async Task<IReadOnlyList<RetailerModelOption>> ModelTypesAsync(CancellationToken cancellationToken)
+    {
+        var configuration = await store.FindCurrentConfigurationAsync(RetailerTypeSettings.Key, cancellationToken);
+        if (configuration is null) return RetailerTypeSettings.Defaults;
+        using var document = JsonDocument.Parse(configuration.ConfigValue);
+        return RetailerTypeSettings.Parse(document.RootElement);
+    }
+
+    private async Task EnsureModelTypeAsync(string code, string? previousCode, CancellationToken cancellationToken)
+    {
+        if (code != previousCode && !(await ModelTypesAsync(cancellationToken))
+                .Any(option => option.Code == code && option.Enabled))
+            throw RetailerOperationException.Validation("Vui lòng chọn loại mô hình nhà bán lẻ đang sử dụng.");
+    }
+
     public async Task<int[]> CreditTermDaysAsync(CancellationToken cancellationToken)
     {
         var configuration = await store.FindCurrentConfigurationAsync(BusinessConfigurationKeys.RetailerCreditTermDays, cancellationToken);
@@ -70,7 +85,7 @@ public sealed class RetailerService(
         var view = visible.SingleOrDefault(item => item.Retailer.Id == retailerId)
             ?? throw RetailerOperationException.NotFound("Retailer was not found.");
         var mlors = await store.ListMlorDeclarationsAsync([retailerId], false, false, cancellationToken);
-        return ToDetails(view, mlors);
+        return ToDetails(view, mlors) with { SalesHistory = await store.ListSalesHistoryAsync(retailerId, cancellationToken) };
     }
 
     public async Task<RetailerDetails> DeclareAsync(
@@ -126,6 +141,7 @@ public sealed class RetailerService(
     {
         var input = Validate(name, contactName, phone, email, address, retailerType, forecastRevenue,
             storeSizeSquareMeters, purchasingCapacity, purchaseFrequencyPerMonth, requestedCreditTermDays, assessmentNote);
+        await EnsureModelTypeAsync(input.RetailerType, null, cancellationToken);
         await EnsureNoDuplicateAsync(input, null, cancellationToken);
         var now = timeProvider.GetUtcNow();
         var retailer = new Retailer
@@ -196,6 +212,7 @@ public sealed class RetailerService(
         var oldValues = GeneralInformationAuditJson(retailer, contact.ContactName, contact.Phone, contact.Email);
         var input = Validate(name, contactName, phone, email, address, retailerType, forecastRevenue,
             storeSizeSquareMeters, purchasingCapacity, purchaseFrequencyPerMonth, requestedCreditTermDays, assessmentNote);
+        await EnsureModelTypeAsync(input.RetailerType, retailer.RetailerType, cancellationToken);
         await EnsureNoDuplicateAsync(input, retailerId, cancellationToken);
         contact.ContactName = input.ContactName;
         contact.Phone = input.Phone;
@@ -230,6 +247,7 @@ public sealed class RetailerService(
         var input = Validate(data.Name, data.ContactName, data.Phone, data.Email, data.Address,
             data.RetailerType, data.ForecastRevenue, data.StoreSizeSquareMeters, data.PurchasingCapacity,
             data.PurchaseFrequencyPerMonth, data.RequestedCreditTermDays, data.AssessmentNote);
+        await EnsureModelTypeAsync(input.RetailerType, retailer.RetailerType, cancellationToken);
         await EnsureNoDuplicateAsync(input, retailerId, cancellationToken);
         UserAccount? account = null;
         RetailerDeclarationContact? contact = null;
@@ -356,6 +374,15 @@ public sealed class RetailerService(
                 store.RemoveDeclarationContact(contact);
                 accountCreatedEmail = new RetailerAccountCreatedEmail(
                     account.Email, account.FullName, retailer.Name, string.Empty, contact.Phone);
+            }
+            var assignment = await store.FindActiveAssignmentForUpdateAsync(retailerId, cancellationToken);
+            if (assignment is not null && assignment.ResponsibleSalesUserId is null &&
+                await store.CanDeclareForGroupAsync(retailer.DeclaredByUserId, retailer.RegionId, assignment.SalesGroupId, cancellationToken))
+            {
+                assignment.ResponsibleSalesUserId = retailer.DeclaredByUserId;
+                AddAudit(retailerId, reviewerUserId, "RetailerSalesOwnerChanged",
+                    JsonSerializer.Serialize(new { salesUserId = (Guid?)null }),
+                    JsonSerializer.Serialize(new { salesUserId = assignment.ResponsibleSalesUserId }), null, reviewedAt);
             }
             retailer.Code = await store.NextBusinessCodeAsync(cancellationToken);
             retailer.CreditTermDays = creditTermDays!.Value;
@@ -570,7 +597,7 @@ public sealed class RetailerService(
         address = Clean(address, 2000, "Address");
         assessmentNote = Clean(assessmentNote, 4000, "Assessment note");
         retailerType = retailerType.Trim();
-        if (!RetailerTypes.All.Contains(retailerType))
+        if (retailerType.Length is < 1 or > 30)
             throw RetailerOperationException.Validation("Retailer type is invalid.");
         if (forecastRevenue < 0 || purchasingCapacity < 0 || storeSizeSquareMeters <= 0)
             throw RetailerOperationException.Validation("Revenue and capacity cannot be negative, and store size must be positive.");
@@ -637,7 +664,8 @@ public sealed class RetailerService(
             item.AssessmentNote, item.DeclaredByUserId,
             item.UserAccountId,
             item.ReviewedByUserId, item.ReviewedAt, item.ReviewReason, item.CreatedAt, item.UpdatedAt,
-            storefrontImageUrl, generalInformation, declarations, declarations.Length > 0);
+            storefrontImageUrl, generalInformation, declarations, declarations.Length > 0,
+            view.DeclaredByName, view.ResponsibleSalesName);
     }
 
     /// <summary>
@@ -671,7 +699,7 @@ public sealed class RetailerService(
     {
         var view = await RequireViewAsync(retailerId, cancellationToken);
         var mlors = await store.ListMlorDeclarationsAsync([retailerId], false, false, cancellationToken);
-        return ToDetails(view, mlors);
+        return ToDetails(view, mlors) with { SalesHistory = await store.ListSalesHistoryAsync(retailerId, cancellationToken) };
     }
 
     private async Task<Dictionary<Guid, IReadOnlyCollection<RetailerMlorView>>> ListMlorLookupAsync(

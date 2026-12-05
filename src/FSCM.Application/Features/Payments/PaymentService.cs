@@ -5,7 +5,7 @@ using System.Text.Json;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Notifications;
 using FSCM.Application.Features.Loyalty;
-using FSCM.Application.Features.AllocationRuns;
+using FSCM.Application.Features.InventoryLocks;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 
@@ -19,10 +19,10 @@ public sealed class PaymentService(
     OrderCompletionService? completionService = null,
     OrderNotificationService? notifications = null,
     LoyaltyAccrualService? loyalty = null,
-    AllocationDeliveryGuard? deliveryGuard = null,
     RetailerDebtPayOsService? debtPayOsService = null,
     RetailerCreditPolicy? creditPolicy = null,
-    IPayOsLinkLifetimeSource? linkLifetime = null)
+    IPayOsLinkLifetimeSource? linkLifetime = null,
+    IInventoryAllocationRecovery? allocationRecovery = null)
 {
     private static readonly TimeSpan VietnamOffset = TimeSpan.FromHours(7);
 
@@ -92,7 +92,12 @@ public sealed class PaymentService(
         operationKey = NormalizeOperationKey(operationKey);
         var collectionMethod = NormalizeCollectionMethod(data.CollectionMethod);
         ValidateNote(data.Note);
-        var requestHash = Hash(orderId, collectionMethod, data.ExpectedVersion, NormalizeNote(data.Note));
+        var reference = data.Reference?.Trim();
+        if (string.IsNullOrEmpty(reference) || reference.Length > 100)
+            throw PaymentOperationException.Validation("Nhập mã giao dịch đã đối soát, tối đa 100 ký tự.");
+        ValidateAmount(data.ReceivedAmount);
+        var requestHash = Hash(orderId, data.ReceivedAmount, collectionMethod,
+            JsonSerializer.Serialize(new { data.ExpectedVersion, Reference = reference, Note = NormalizeNote(data.Note) }));
 
         var prior = await store.FindByOperationKeyAsync(operationKey, cancellationToken);
         if (prior is not null)
@@ -109,46 +114,79 @@ public sealed class PaymentService(
             return ToResult(prior, Today());
         }
 
+        if (debtPayOsService is not null &&
+            await store.FindByOrderAsync(orderId, false, cancellationToken) is { } pending &&
+            pending.Payment.Method == OrderPaymentMethods.Credit &&
+            pending.Order.Status == OrderStatuses.Delivered &&
+            pending.Payment.Status is not (PaymentStatuses.Paid or PaymentStatuses.Cancelled) &&
+            !pending.HasOpenDispute &&
+            pending.Payment.Version == data.ExpectedVersion &&
+            pending.Payment.AdjustedAmount - pending.Payment.ConfirmedAmount == data.ReceivedAmount &&
+            await store.CanViewAsync(pending, actorUserId, actorRole, cancellationToken) &&
+            (actorRole != SystemRoles.Sales || pending.Order.CreatedByUserId == actorUserId))
+        {
+            var reconciled = await debtPayOsService.ReconcilePendingForPaymentAsync(
+                pending.Order.RetailerId, pending.Payment.Id, cancellationToken);
+            if (reconciled)
+            {
+                var current = await GetByOrderAsync(orderId, actorUserId, actorRole, cancellationToken);
+                if (current.Status == PaymentStatuses.Paid) return current;
+            }
+        }
+
+        var recorded = false;
         await store.ExecuteInTransactionAsync(async transactionCancellationToken =>
         {
+            recorded = false;
+            await store.LockComplaintStateAsync(transactionCancellationToken);
             var view = await store.FindByOrderAsync(orderId, true, transactionCancellationToken)
                 ?? throw PaymentOperationException.NotFound("Payment was not found.");
+            if (!await store.CanViewAsync(view, actorUserId, actorRole, transactionCancellationToken))
+                throw PaymentOperationException.Forbidden("You cannot collect this payment.");
             if (view.Payment.Method != OrderPaymentMethods.Credit)
                 throw PaymentOperationException.Conflict("Only a credit receivable can be collected manually.");
-            if (!view.Payment.DeliveredDate.HasValue)
+            if (!view.Payment.DeliveredDate.HasValue || view.Order.Status != OrderStatuses.Delivered)
                 throw PaymentOperationException.Conflict("Deferred payment can only be collected after complete receipt.");
-            if (view.Payment.Status == PaymentStatuses.Paid)
-                throw PaymentOperationException.Conflict("Payment was already collected in full.");
-            if (view.Payment.PayOsPaymentLinkId is not null)
+            if (view.Payment.PayOsPaymentLinkId is not null && !IsClosedPayOsLink(view.Payment))
                 throw PaymentOperationException.Conflict(
                     "Payment has an active payOS checkout and cannot be collected manually.");
             if (view.HasOpenDispute)
-                throw PaymentOperationException.Conflict(
-                    "Payment cannot be collected while the order has an unresolved dispute.");
-            if (view.Payment.Method == OrderPaymentMethods.Prepaid && deliveryGuard is not null)
-                await deliveryGuard.ValidateAsync(orderId, transactionCancellationToken);
+                throw PaymentOperationException.PendingComplaint();
             if (view.Payment.Version != data.ExpectedVersion)
                 throw PaymentOperationException.Conflict(
                     $"Payment version is {view.Payment.Version}; refresh and retry.");
             if (actorRole == SystemRoles.Sales && view.Order.CreatedByUserId != actorUserId)
                 throw PaymentOperationException.Forbidden(
                     "Delegated Sales user can only record bank transfer collection for their own order.");
+            if (view.Payment.Status == PaymentStatuses.Paid)
+            {
+                if (data.ReceivedAmount != view.Payment.ConfirmedAmount)
+                    throw PaymentOperationException.Conflict("Số tiền giao dịch phải khớp khoản đã ghi nhận.");
+                return; // Re-evaluate order completion below without issuing a second receipt.
+            }
+            if (view.Payment.Status == PaymentStatuses.Cancelled)
+                throw PaymentOperationException.Conflict("Khoản công nợ đã hủy.");
+            if (debtPayOsService is not null && await debtPayOsService.HasPendingForPaymentAsync(
+                view.Order.RetailerId, view.Payment.Id, transactionCancellationToken))
+                throw PaymentOperationException.Conflict("Đơn còn giao dịch PayOS chờ đối soát. Vui lòng kiểm tra giao dịch PayOS trước khi ghi nhận thủ công.");
             var outstanding = Math.Max(0, view.Payment.AdjustedAmount - view.Payment.ConfirmedAmount);
             if (outstanding <= 0)
                 throw PaymentOperationException.Conflict("Payment has no outstanding amount to collect.");
+            if (data.ReceivedAmount != outstanding)
+                throw PaymentOperationException.Conflict("Số tiền giao dịch phải khớp toàn bộ dư nợ còn lại của đơn.");
+            if (await store.ReceiptReferenceInUseAsync(view.Order.RetailerId, reference, transactionCancellationToken))
+                throw PaymentOperationException.Conflict("Mã giao dịch đã được ghi nhận cho cửa hàng này.");
 
             var now = timeProvider.GetUtcNow();
-            // D5: credit money is only ever collected through a PaymentReceipt, so a single-order
-            // collection records one too. The receipt carries the amount that settles this order and
-            // reverses like any other receipt.
             var receipt = new PaymentReceipt
             {
                 Id = Guid.NewGuid(),
-                ReceiptCode = $"PT-{now:yyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
+                ReceiptCode = await store.NextReceiptCodeAsync(now, transactionCancellationToken),
                 RetailerId = view.Order.RetailerId,
                 ReceivedAmount = outstanding,
                 UnappliedCreditAmount = 0,
                 Status = PaymentReceiptStatus.Confirmed,
+                Reference = reference,
                 Note = NormalizeNote(data.Note),
                 ConfirmedByUserId = actorUserId,
                 ConfirmedAt = now,
@@ -205,17 +243,23 @@ public sealed class PaymentService(
                 CreatedAt = now
             });
             await store.SaveChangesAsync(transactionCancellationToken);
+            recorded = true;
         }, cancellationToken);
 
         store.ClearTracking();
         var committed = await store.FindByOrderAsync(orderId, false, cancellationToken)
             ?? throw PaymentOperationException.Conflict(
                 "Payment was committed but could not be reloaded.");
+        var result = ToResult(committed, Today());
         if (committed.Payment.Status == PaymentStatuses.Paid && completionService is not null)
-            await completionService.EvaluateAsync(orderId, actorUserId, cancellationToken);
-        if (committed.Payment.Status == PaymentStatuses.Paid && notifications is not null)
+        {
+            var completion = await completionService.EvaluateAsync(orderId, actorUserId, cancellationToken);
+            if (completion.Completed || completion.Block == OrderCompletionBlock.AlreadyCompleted)
+                result = result with { OrderStatus = OrderStatuses.Completed };
+        }
+        if (recorded && committed.Payment.Status == PaymentStatuses.Paid && notifications is not null)
             await NotifyPaidAsync(committed, cancellationToken);
-        return ToResult(committed, Today());
+        return result;
     }
 
     /// <summary>
@@ -272,6 +316,9 @@ public sealed class PaymentService(
             if (adjusted > view.Payment.Amount)
                 throw PaymentOperationException.Conflict(
                     "Adjustment cannot restore the payment obligation above the approved final total.");
+            if (view.Payment.Method == OrderPaymentMethods.Credit &&
+                view.Payment.Status == PaymentStatuses.Paid && adjusted > view.Payment.ConfirmedAmount)
+                throw PaymentOperationException.Conflict("Không thể mở lại dư nợ của đơn đã thanh toán đủ.");
             // Reducing below what was already collected is allowed: the excess becomes a refund
             // obligation (RefundDueAmount), handled by F101 — see F5 step 16. Not blocked here.
 
@@ -287,7 +334,8 @@ public sealed class PaymentService(
             }
             if (view.Payment.ConfirmedAmount < adjusted)
             {
-                view.Payment.Status = view.Payment.ConfirmedAmount > 0 ? PaymentStatuses.PartiallyPaid : PaymentStatuses.Unpaid;
+                if (view.Payment.Status != PaymentStatuses.PartiallyPaid)
+                    view.Payment.Status = PaymentStatuses.Unpaid;
                 view.Payment.PaidDate = null;
             }
             view.Payment.OperationKey = operationKey;
@@ -701,6 +749,8 @@ public sealed class PaymentService(
             // A concurrent replay, cancellation or checkout replacement may have committed first.
             await store.ExecuteInTransactionAsync(ProcessAsync, cancellationToken);
         }
+        if (paidOrderId.HasValue && allocationRecovery is not null)
+            await allocationRecovery.SettleCollectedSurplusAsync(paidOrderId.Value, cancellationToken);
         if (paidOrderId.HasValue && purchaseOrderGateService is not null)
             await purchaseOrderGateService.TryCreateAsync(paidOrderId.Value, cancellationToken);
         if (paidOrderId.HasValue && notifications is not null)
@@ -820,7 +870,7 @@ public sealed class PaymentService(
             view.Payment.PayOsReference,
             view.Payment.ConfirmedByUserId,
             view.Payment.ConfirmedAt, view.Payment.Note, view.Payment.Version,
-            view.Payment.CreatedAt, view.Payment.UpdatedAt);
+            view.Payment.CreatedAt, view.Payment.UpdatedAt, view.Order.Status);
     }
 
     private static string? NormalizeStatus(string? value)
@@ -856,12 +906,6 @@ public sealed class PaymentService(
 
     private static string? NormalizeNote(string? note) =>
         string.IsNullOrWhiteSpace(note) ? null : note.Trim();
-
-    private static string Hash(Guid orderId, string method, int expectedVersion, string? note)
-    {
-        var canonical = $"{orderId:N}|{method}|{expectedVersion}|{note}";
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant();
-    }
 
     private static string Hash(Guid orderId, decimal amount, string method, string? note)
     {

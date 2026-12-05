@@ -10,6 +10,9 @@ public sealed class InventoryLock
     public Guid BatchId { get; set; }
     public Guid WarehouseId { get; set; }
     public Guid ProductId { get; set; }
+    public string? TargetCode { get; set; }
+    public Guid? PalletId { get; set; }
+    public Guid? PalletLockGroupId { get; set; }
     public decimal LockedQuantity { get; set; }
     public string Status { get; set; } = string.Empty;
     public string Reason { get; set; } = string.Empty;

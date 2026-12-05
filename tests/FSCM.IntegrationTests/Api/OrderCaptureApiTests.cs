@@ -250,6 +250,9 @@ public sealed class OrderCaptureApiTests
                     orderRead(id: "{{orderId}}") {
                       id orderCode allocationState
                       lines { id allocationFragments { batchId finalUnitPrice netAmount } }
+                      allocationAudit {
+                        lines { totalShelfLifeHours filters { availableQuantity distanceMeters } }
+                      }
                     }
                     orderReads(createdByMe: true, search: "DH-") {
                       totalCount items { id orderCode }

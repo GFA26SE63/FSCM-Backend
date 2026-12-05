@@ -73,7 +73,7 @@ public sealed class RetailerDebtPayOsServiceTests
 
         Assert.True(first.Processed);
         Assert.True(replay.Processed);
-        Assert.Single(fixture.Store.Receipts);
+        Assert.Matches(@"^PT-\d{8}-0001$", Assert.Single(fixture.Store.Receipts).ReceiptCode);
         Assert.Equal(1_000_000m, fixture.Payment.ConfirmedAmount);
         Assert.Equal(PaymentStatuses.Paid, fixture.Payment.Status);
         Assert.Equal(first.PaymentId, replay.PaymentId);
@@ -248,6 +248,76 @@ public sealed class RetailerDebtPayOsServiceTests
         Assert.Equal(PaymentStatuses.Paid, fixture.Payment.Status);
     }
 
+    [Theory]
+    [InlineData(RetailerDebtCheckoutModes.Selected)]
+    [InlineData(RetailerDebtCheckoutModes.All)]
+    public async Task Open_complaint_blocks_checkout_before_calling_PayOs(string mode)
+    {
+        var fixture = new Fixture();
+        fixture.Store.HasOpenDispute = true;
+        var ids = mode == RetailerDebtCheckoutModes.Selected ? new[] { fixture.Payment.Id } : Array.Empty<Guid>();
+
+        var error = await Assert.ThrowsAsync<PaymentOperationException>(() => fixture.CreateService().CreateAsync(
+            new(mode, ids), "held-debt", fixture.UserId, SystemRoles.Retailer, default));
+
+        Assert.Equal("conflict", error.Code);
+        Assert.Contains("khiếu nại", error.Message);
+        Assert.Equal(0, fixture.Gateway.CreateCount);
+        Assert.Empty(fixture.Store.Checkouts);
+    }
+
+    [Fact]
+    public async Task PayOs_callback_with_a_stale_amount_cannot_create_a_partial_payment()
+    {
+        var fixture = new Fixture();
+        fixture.Payment.AdjustedAmount = 900_000m;
+        var service = fixture.CreateService();
+        var checkout = await service.CreateAsync(new(RetailerDebtCheckoutModes.Selected, [fixture.Payment.Id]),
+            "stale-amount", fixture.UserId, SystemRoles.Retailer, default);
+        fixture.Payment.AdjustedAmount = 1_000_000m;
+        var payload = new PayOsWebhookPayload(checkout.PayOsOrderCode, (long)checkout.Amount,
+            "FSCM", "1", "PAYOS-STALE", "2026-11-11 09:00:00", "VND", checkout.PaymentLinkId,
+            "00", "success", null, null, null, null, null, null);
+
+        Assert.Equal(700_000m, checkout.Amount);
+        await Assert.ThrowsAsync<PaymentOperationException>(() =>
+            service.HandleVerifiedWebhookAsync(new("00", true, payload), default));
+        Assert.Equal(200_000m, fixture.Payment.ConfirmedAmount);
+        Assert.Empty(fixture.Store.Receipts);
+    }
+
+    [Fact]
+    public async Task Complaint_opened_after_checkout_blocks_reopening_and_webhook_allocation()
+    {
+        var fixture = new Fixture();
+        var service = fixture.CreateService();
+        var request = new CreateRetailerDebtPayOsCheckoutData(RetailerDebtCheckoutModes.Selected, [fixture.Payment.Id]);
+        var checkout = await service.CreateAsync(request, "before-complaint", fixture.UserId, SystemRoles.Retailer, default);
+        fixture.Store.HasOpenDispute = true;
+
+        Assert.Empty(await service.ListPendingAsync(fixture.UserId, default));
+        await Assert.ThrowsAsync<PaymentOperationException>(() =>
+            service.GetAsync(checkout.Id, fixture.UserId, SystemRoles.Retailer, default));
+        await Assert.ThrowsAsync<PaymentOperationException>(() =>
+            service.CreateAsync(request, "before-complaint", fixture.UserId, SystemRoles.Retailer, default));
+
+        var payload = new PayOsWebhookPayload(
+            checkout.PayOsOrderCode, 800_000, "FSCM", "1", "PAYOS-HELD", "2026-11-11 09:00:00",
+            "VND", checkout.PaymentLinkId, "00", "success", null, null, null, null, null, null);
+        var webhook = new PayOsVerifiedWebhook("00", true, payload);
+
+        var error = await Assert.ThrowsAsync<PaymentOperationException>(() =>
+            service.HandleVerifiedWebhookAsync(webhook, default));
+        Assert.Equal("conflict", error.Code);
+        Assert.Empty(fixture.Store.Receipts);
+        Assert.Equal(200_000m, fixture.Payment.ConfirmedAmount);
+
+        fixture.Store.HasOpenDispute = false;
+        await service.HandleVerifiedWebhookAsync(webhook, default);
+        Assert.Single(fixture.Store.Receipts);
+        Assert.Equal(PaymentStatuses.Paid, fixture.Payment.Status);
+    }
+
     private sealed class Fixture
     {
         public Guid UserId { get; } = Guid.NewGuid();
@@ -321,6 +391,8 @@ public sealed class RetailerDebtPayOsServiceTests
         public List<RetailerDebtPayOsCheckout> Checkouts { get; } = [];
         public List<RetailerDebtPayOsAllocation> Allocations { get; } = [];
         public List<PaymentReceipt> Receipts { get; } = [];
+        public bool HasOpenDispute { get; set; }
+        private ReceiptPaymentView PaymentView => payment with { HasOpenDispute = HasOpenDispute };
 
         public Task<Retailer?> FindRetailerByUserAsync(Guid userId, CancellationToken cancellationToken) =>
             Task.FromResult<Retailer?>(retailer.UserAccountId == userId ? retailer : null);
@@ -330,7 +402,7 @@ public sealed class RetailerDebtPayOsServiceTests
         {
             var available = Checkouts.Any(c => c.Status == RetailerDebtPayOsStatuses.Pending &&
                 Allocations.Any(a => a.CheckoutId == c.Id && a.PaymentId == payment.Payment.Id))
-                ? Array.Empty<ReceiptPaymentView>() : [payment];
+                ? Array.Empty<ReceiptPaymentView>() : [PaymentView];
             IReadOnlyCollection<ReceiptPaymentView> result = paymentIds is { Count: > 0 }
                 ? available.Where(x => paymentIds.Contains(x.Payment.Id)).ToArray() : available;
             return Task.FromResult(result);
@@ -355,13 +427,15 @@ public sealed class RetailerDebtPayOsServiceTests
             Task.FromResult(View(Checkouts.SingleOrDefault(x => x.Id == checkoutId)));
         public void AddCheckout(RetailerDebtPayOsCheckout checkout) => Checkouts.Add(checkout);
         public void AddAllocations(IEnumerable<RetailerDebtPayOsAllocation> allocations) => Allocations.AddRange(allocations);
+        public Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) =>
+            Task.FromResult($"PT-{issuedAt:yyyyMMdd}-{Receipts.Count + 1:D4}");
         public void AddReceipt(PaymentReceipt receipt, IEnumerable<PaymentReceiptAllocation> allocations) => Receipts.Add(receipt);
         public void AddAuditLog(AuditLog auditLog) { }
         public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken) => operation(cancellationToken);
         public void ClearTracking() { }
         private RetailerDebtCheckoutView? View(RetailerDebtPayOsCheckout? checkout) => checkout is null ? null :
-            new(checkout, retailer, Allocations.Where(x => x.CheckoutId == checkout.Id).ToArray(), [payment]);
+            new(checkout, retailer, Allocations.Where(x => x.CheckoutId == checkout.Id).ToArray(), [PaymentView]);
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider

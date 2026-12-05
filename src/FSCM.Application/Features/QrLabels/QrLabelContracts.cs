@@ -15,12 +15,13 @@ public sealed record QrLabelResult(
     Guid? GoodsReceiptId, string? ReceiptCode,
     decimal Quantity, string Status, Guid? ParentLabelId, string? ParentQrCode,
     Guid RootLabelId, string RootQrCode, string? BlobUrl, int Version,
-    DateTimeOffset GeneratedAt, DateTimeOffset UpdatedAt, DateTimeOffset? InvalidatedAt);
+    DateTimeOffset GeneratedAt, DateTimeOffset UpdatedAt, DateTimeOffset? InvalidatedAt,
+    string? CurrentPalletCode = null, string? OriginalPalletCode = null);
 
 public sealed record QrLabelEventResult(
     Guid Id, string OperationKey, string EventType, Guid WarehouseId, string WarehouseCode,
     string FromStatus, string ToStatus, decimal Quantity, string? ReferenceCode,
-    string? Note, Guid PerformedByUserId, DateTimeOffset OccurredAt);
+    string? Note, Guid PerformedByUserId, DateTimeOffset OccurredAt, Guid? LabelId = null);
 
 public sealed record QrLabelDetailResult(
     QrLabelResult Label, IReadOnlyCollection<QrLabelResult> Lineage,

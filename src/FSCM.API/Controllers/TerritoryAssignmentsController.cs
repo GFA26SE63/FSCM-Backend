@@ -2,6 +2,7 @@ using System.Security.Claims;
 using FSCM.API.Contracts.Territory;
 using FSCM.Application.Features.Territory;
 using FSCM.Domain.Authorization;
+using FSCM.Persistence.Reports;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -37,6 +38,16 @@ public sealed class TerritoryAssignmentsController(TerritoryService service) : C
         Guid retailerId, AssignRetailerTerritoryRequest request, CancellationToken cancellationToken) =>
         service.AssignRetailerAsync(retailerId, request.DestinationSalesGroupId,
             GetActorUserId(), User.HasClaim(FSCM.API.Security.PermissionAuthorizationHandler.GlobalScopeClaim, "true"), cancellationToken);
+
+    [HttpGet("retailers/{retailerId:guid}/sales-owner")]
+    public Task<RetailerSalesOwner> GetRetailerSalesOwner(
+        Guid retailerId, [FromServices] MonthlySalesKpiStore store, CancellationToken ct) =>
+        store.GetOwnerAsync(retailerId, GetActorUserId(), User.FindFirstValue(ClaimTypes.Role) ?? "", ct);
+
+    [HttpPut("retailers/{retailerId:guid}/sales-owner")]
+    public Task SetRetailerSalesOwner(
+        Guid retailerId, SetRetailerSalesOwner owner, [FromServices] MonthlySalesKpiStore store, CancellationToken ct) =>
+        store.SetOwnerAsync(retailerId, owner, GetActorUserId(), User.FindFirstValue(ClaimTypes.Role) ?? "", ct);
 
     private Guid GetActorUserId()
     {

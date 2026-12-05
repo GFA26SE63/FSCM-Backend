@@ -26,7 +26,7 @@ public sealed class InventoryLocksController(InventoryLockService service) : Con
     public async Task<IActionResult> Create(CreateInventoryLockRequest request, CancellationToken cancellationToken)
     {
         var result = await service.CreateAsync(GetActorUserId(), GetActorRole(),
-            new CreateInventoryLockData(request.BatchId, request.Quantity, request.Reason, request.Note),
+            new CreateInventoryLockData(request.BatchId, request.Quantity, request.Reason, request.Note, request.CartonCode, request.PalletCode, request.WholeBatch),
             cancellationToken);
         return CreatedAtAction(nameof(Get), new { lockId = result.Id }, result);
     }
@@ -36,6 +36,16 @@ public sealed class InventoryLocksController(InventoryLockService service) : Con
         Guid lockId, ReleaseInventoryLockRequest request, CancellationToken cancellationToken) =>
         service.ReleaseAsync(lockId, GetActorUserId(), GetActorRole(),
             new ReleaseInventoryLockData(request.ExpectedVersion, request.Note), cancellationToken);
+
+    [HttpPost("{lockId:guid}/allocation/retry")]
+    public Task<IReadOnlyList<AllocationRecoveryResult>> Recover(Guid lockId,
+        [FromServices] IInventoryAllocationRecovery recovery, CancellationToken cancellationToken) =>
+        recovery.RecoverAsync(lockId, GetActorUserId(), GetActorRole(), cancellationToken);
+
+    [HttpGet("{lockId:guid}/allocation-history")]
+    public Task<IReadOnlyList<AllocationRecoveryResult>> AllocationHistory(Guid lockId,
+        [FromServices] IInventoryAllocationRecovery recovery, CancellationToken cancellationToken) =>
+        recovery.ListAsync(lockId, GetActorUserId(), GetActorRole(), cancellationToken);
 
     private Guid GetActorUserId() => Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)
         ? userId : throw InventoryLockOperationException.Validation("Authenticated user identifier is invalid.");

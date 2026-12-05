@@ -19,7 +19,9 @@ public static class PaymentCollectionMethods
 public sealed record CollectPaymentData(
     string CollectionMethod,
     int ExpectedVersion,
-    string? Note);
+    string? Note,
+    string Reference,
+    decimal ReceivedAmount);
 
 /// <summary>
 /// F64 credit-receivable adjustment from an approved/rejected claim. A positive
@@ -185,4 +187,5 @@ public sealed record PaymentResult(
     string? Note,
     int Version,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string OrderStatus = "");

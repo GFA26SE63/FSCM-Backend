@@ -5,11 +5,13 @@ using FSCM.Application.Features.QrLabels;
 using FSCM.Application.Features.Payments;
 using FSCM.Application.Features.Refunds;
 using FSCM.Application.Features.Shipments;
+using FSCM.Application.Features.Storage;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.WarehouseWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 
 namespace FSCM.API.Controllers;
 
@@ -30,8 +32,21 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     public Task<WarehouseReturnResult> OpenReturn(OpenWarehouseReturnRequest request, CancellationToken ct) =>
         service.OpenReturnAsync(request, Actor, Role, ct);
     [HttpPost("returns/{id:guid}/collect")]
-    public Task<WarehouseReturnResult> CollectReturn(Guid id, CollectWarehouseReturnRequest request, CancellationToken ct) =>
-        service.CollectReturnAsync(id, request, Actor, Role, ct);
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(ImageUploadLimits.MaxRequestBytes)]
+    public async Task<WarehouseReturnResult> CollectReturn(Guid id, [FromForm, BindRequired] int expectedVersion,
+        IFormFile file, [FromServices] ImageUploadService images, CancellationToken ct)
+    {
+        await using var photo = await file.ToImageUploadAsync(ct);
+        return await service.CollectReturnWithPhotoAsync(id, expectedVersion, Actor, Role, photo, images, ct);
+    }
+    [HttpGet("returns/{id:guid}/collection-photo")]
+    public async Task<WarehouseCollectionPhotoResult> CollectionPhoto(Guid id, [FromServices] ImageUploadService images,
+        CancellationToken ct)
+    {
+        var blobKey = await service.GetReturnCollectionPhotoAsync(id, Actor, Role, ct);
+        return new(blobKey is null ? null : images.GetReadUrl(ImageCategory.ClaimEvidence, blobKey));
+    }
     [HttpPost("replacement-issues/{id:guid}")]
     public Task<ShipmentResult> IssueReplacement(Guid id, IssueReplacementRequest request, CancellationToken ct) =>
         service.IssueReplacementAsync(id, request, Actor, Role, ct);
@@ -53,6 +68,9 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [HttpGet("replacement-issues")]
     public Task<ReplacementIssueCandidate[]> ListReplacementIssues(CancellationToken ct) =>
         service.ListReplacementIssuesAsync(Actor, Role, ct);
+    [HttpPut("replacement-issues/{id:guid}/picking")]
+    public Task<ReplacementPickingResult> SaveReplacementPicking(Guid id, SaveReplacementPickingRequest request, CancellationToken ct) =>
+        service.SaveReplacementPickingAsync(id, request, Actor, Role, ct);
     [HttpPost("returns/{id:guid}/inspect")]
     public Task<WarehouseReturnResult> InspectReturn(Guid id, InspectWarehouseReturnRequest request, CancellationToken ct) =>
         service.InspectReturnAsync(id, request, Actor, Role, ct);
@@ -165,6 +183,9 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [HttpGet("picking-shortages")]
     public Task<PickingShortageQueueRow[]> ListPickingShortages(CancellationToken ct) =>
         service.ListOpenPickingShortagesAsync(Role, ct);
+    [HttpPost("{id:guid}/picking-shortages/{shortageId:guid}/lot-price-preview")]
+    public Task<PickingLotPrice?> PreviewPickingLotPrice(Guid id, Guid shortageId, ProposePickingLotRequest request, CancellationToken ct) =>
+        service.PreviewPickingLotPriceAsync(id, shortageId, request, Actor, Role, ct);
     [HttpPost("{id:guid}/picking-shortages/{shortageId:guid}/lot-offer")]
     public Task<PickingLotOffer> ProposePickingLot(Guid id, Guid shortageId, ProposePickingLotRequest request, CancellationToken ct) =>
         service.ProposePickingLotAsync(id, shortageId, request, Actor, Role, ct);

@@ -35,6 +35,19 @@ public sealed class InventoryLockServiceTests
     }
 
     [Fact]
+    public async Task Whole_batch_locks_the_current_remainder_after_existing_holds()
+    {
+        var fixture = new Fixture(physical: 30, reserved: 4, activeLocked: 10);
+
+        var result = await fixture.Service.CreateAsync(fixture.KeeperId, SystemRoles.WarehouseKeeper,
+            new CreateInventoryLockData(fixture.Batch.Id, 12, "Damaged", null, WholeBatch: true), default);
+
+        Assert.Equal(20, result.LockedQuantity);
+        Assert.Null(result.TargetCode);
+        Assert.True(result.RequiresResolution);
+    }
+
+    [Fact]
     public async Task Create_rejects_quantity_above_on_hand()
     {
         var fixture = new Fixture(physical: 30, reserved: 0, activeLocked: 25);

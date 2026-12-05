@@ -40,7 +40,8 @@ public sealed partial class StocktakeService
             select inspection.BatchQrLabelId;
         var current = await labels.Where(l => l.BatchId == batchId && l.CurrentWarehouseId == warehouseId
             && (l.Status == QrLabelStatuses.Available || l.Status == QrLabelStatuses.Picked && !issuedLabels.Contains(l.Id) ||
-                l.Status == QrLabelStatuses.Quarantined && heldPickingLabels.Contains(l.Id) || recoverableIds.Contains(l.Id)))
+                l.Status == QrLabelStatuses.Quarantined && (l.InventoryLockId.HasValue || heldPickingLabels.Contains(l.Id)) ||
+                recoverableIds.Contains(l.Id)))
             .ToArrayAsync(ct);
         var locks = await db.InventoryLockRecords.AsNoTracking().Where(l => l.BatchId == batchId
             && l.Status == InventoryLockStatuses.Active).ToArrayAsync(ct);
@@ -51,8 +52,6 @@ public sealed partial class StocktakeService
     {
         var stock = await StockAsync(batchId, warehouseId, ct);
         var product = await db.ProductRecords.AsNoTracking().SingleAsync(p => p.Id == stock.Batch.ProductId, ct);
-        if (stock.Batch.Quantity != stock.Balance.PhysicalQuantity)
-            throw InventoryOperationException.Conflict($"Lô {stock.Batch.BatchCode}: số lượng lô và sổ tồn không khớp. Cần xử lý dữ liệu trước khi kiểm kê.");
         // Tracking is persistent: a batch with historical QR cannot fall back to identity-free numeric stock.
         var qrTracked = stock.Batch.FactoryProductionBatchId is not null
             || await db.BatchQrLabelRecords.AnyAsync(l => l.BatchId == batchId, ct);
@@ -79,7 +78,7 @@ public sealed partial class StocktakeService
     {
         StocktakeRules.ValidateSnapshot(line.BalanceVersion, stock.Balance.Version,
             line.BatchVersion, stock.Batch.Version, line.SystemQuantity, stock.Balance.PhysicalQuantity);
-        if (stock.Batch.Quantity != line.SystemQuantity || stock.Balance.ReservedQuantity != line.ReservedQuantity
+        if (stock.Balance.ReservedQuantity != line.ReservedQuantity
             || LockFingerprint(stock.Locks) != line.LockFingerprint || stock.Labels.Length != line.Labels.Count)
             throw InventoryOperationException.Conflict("Tồn, giữ chỗ, khóa hàng hoặc mã QR đã thay đổi. Chốt lại số hệ thống và kiểm đếm lại.");
         foreach (var saved in line.Labels)
@@ -139,13 +138,16 @@ public sealed partial class StocktakeService
                 });
                 identityChanged = true;
             }
-            if (difference == 0 && !identityChanged) continue;
-            stock.Balance.PhysicalQuantity = actual;
-            stock.Balance.AvailableQuantity = actual - stock.Balance.ReservedQuantity;
-            stock.Balance.Version++; stock.Balance.UpdatedAt = now;
+            var writeMovement = difference != 0 || identityChanged;
+            if (!writeMovement && stock.Batch.Quantity == actual) continue;
             stock.Batch.Quantity = actual;
             stock.Batch.StockStatus = actual == 0 ? BatchStockStatuses.Depleted : BatchStockStatuses.InStock;
             stock.Batch.Version++; stock.Batch.UpdatedAt = now;
+            // Approval records the verified count even when only the batch quantity needed updating.
+            if (!writeMovement) continue;
+            stock.Balance.PhysicalQuantity = actual;
+            stock.Balance.AvailableQuantity = actual - stock.Balance.ReservedQuantity;
+            stock.Balance.Version++; stock.Balance.UpdatedAt = now;
             db.InventoryTransactionRecords.Add(new InventoryTransaction {
                 Id = Guid.NewGuid(), BatchId = line.BatchId, WarehouseId = document.WarehouseId,
                 ProductId = stock.Batch.ProductId, CreatedByUserId = actor,

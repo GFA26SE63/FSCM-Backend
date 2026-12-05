@@ -26,6 +26,8 @@ public interface IPaymentStore
 {
     Task<PaymentView?> FindByOrderAsync(Guid orderId, bool forUpdate, CancellationToken cancellationToken);
     Task<PaymentView?> FindByOperationKeyAsync(string operationKey, CancellationToken cancellationToken);
+    Task<bool> ReceiptReferenceInUseAsync(Guid retailerId, string reference, CancellationToken ct) => Task.FromResult(false);
+    Task LockComplaintStateAsync(CancellationToken ct) => Task.CompletedTask;
     Task<PaymentView?> FindByPayOsOrderCodeAsync(
         long payOsOrderCode, bool forUpdate, CancellationToken cancellationToken);
     Task<PaymentView?> FindByPayOsLinkIdAsync(string linkId, CancellationToken cancellationToken) =>
@@ -44,6 +46,7 @@ public interface IPaymentStore
     Task<bool> CanViewAsync(
         PaymentView view, Guid actorUserId, string actorRole, CancellationToken cancellationToken);
     void Add(Payment payment);
+    Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken cancellationToken);
     void AddReceipt(PaymentReceipt receipt, PaymentReceiptAllocation allocation);
     void AddAuditLog(AuditLog auditLog);
     Task SaveChangesAsync(CancellationToken cancellationToken);

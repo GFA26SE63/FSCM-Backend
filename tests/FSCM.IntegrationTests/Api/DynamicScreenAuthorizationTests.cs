@@ -167,6 +167,95 @@ public sealed class DynamicScreenAuthorizationTests
     }
 
     [Fact]
+    public void Transfer_dispatch_goods_uses_the_same_read_grant_as_the_dispatch_list()
+    {
+        const string goods = nameof(EntityQuery.TransferDispatchGoodsRead);
+        const string dispatches = nameof(EntityQuery.WarehouseTransfers);
+        Assert.Equal(
+            EntityReadOperations.For(dispatches, EntityScreenResources.For(dispatches)),
+            EntityReadOperations.For(goods, EntityScreenResources.For(goods)));
+        Assert.Equal(("InternalTransfers", "List"), EntityReadOperations.For(goods, EntityScreenResources.For(goods)));
+    }
+
+    [Fact]
+    public async Task Transfer_attempt_history_and_recording_use_the_dispatch_permissions()
+    {
+        using var factory = new IdentityAuthorizationTests.IdentityApiFactory();
+        using var client = factory.CreateClient();
+        var actor = factory.AddTestUser("dispatch-attempts@test.local", SystemRoles.Operator);
+        var id = Guid.NewGuid();
+        var path = $"/api/v1/transport-dispatches/transfers/{id}/failure";
+        var input = new { expectedVersion = 1, reason = "Xe hỏng" };
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(path, input)).StatusCode);
+        factory.SetPermissions(SystemRoles.Operator, "readiness", "api:TransportDispatches.AssignTransfer", "api:InternalTransfers.List");
+        client.DefaultRequestHeaders.Authorization = new("Bearer", factory.CreateToken(actor));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path, input)).StatusCode);
+
+        var response = await client.PostAsJsonAsync("/graphql", new
+        {
+            query = """
+                query TransferAttempts($transferId: UUID!) {
+                  entities {
+                    warehouseTransferEvents(first: 50,
+                      where: { warehouseTransferId: { eq: $transferId }, action: { in: ["Assigned", "Reassigned", "DeliveryFailed"] } },
+                      order: [{ occurredAt: DESC }, { id: DESC }]) {
+                      nodes { action note occurredAt }
+                      pageInfo { hasNextPage endCursor }
+                    }
+                  }
+                }
+                """,
+            variables = new { transferId = id }
+        });
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(json.TryGetProperty("errors", out _), json.ToString());
+        Assert.Empty(json.GetProperty("data").GetProperty("entities").GetProperty("warehouseTransferEvents").GetProperty("nodes").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Portal_warehouse_tab_queries_validate_and_require_authentication()
+    {
+        using var factory = new IdentityAuthorizationTests.IdentityApiFactory();
+        using var client = factory.CreateClient();
+        var response = await client.PostAsJsonAsync("/graphql", new
+        {
+            query = """
+                {
+                  warehouseReturnReads {
+                    id code sourceKind sourceId warehouseId status expectedQuantity receivedQuantity version createdAt postedAt collectionRetryAt
+                    cartons { labelId qrCode quantity disposition note location inspectedQuantity posted sourceQrCode }
+                  }
+                  redeliveryIssueReads { shipmentId shipmentCode orderCode warehouseCode warehouseId outstandingQuantity version createdAt partiallyDelivered }
+                  replacementIssueReads {
+                    claimId orderCode sku warehouseId outstandingQuantity version pickingVersion pickedCartons { qrCode quantity }
+                  }
+                  entities {
+                    deliveryDispatchPage(input: { history: false, status: DELIVERING }) { rows { status } }
+                    deliveryHistory: deliveryDispatchPage(input: { history: true, status: RECEIVED }) { rows { status } }
+                    transferHistory: transferDispatchPage(input: { history: true, status: REJECTED }) { rows { status } }
+                    replacementDispatches(history: true, first: 10, status: "Received", search: "xe",
+                      regionId: "1a000000-0000-0000-0000-000000000000", order: [{ createdAt: ASC }, { id: ASC }]) {
+                      nodes { id status driverNameSnapshot plateNumberSnapshot }
+                      pageInfo { hasNextPage }
+                    }
+                    issuedReplacements: replacementDispatches(history: true, issuedOnly: true, first: 10, status: "Issued",
+                      search: "RPL-1", order: [{ issuedAt: ASC }, { id: ASC }]) {
+                      nodes { id status issuedAt }
+                      pageInfo { hasNextPage }
+                    }
+                    userAccounts(first: 20, where: { id: { in: ["1a000000-0000-0000-0000-000000000000"] } }) { nodes { id fullName } }
+                  }
+                }
+                """
+        });
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var errors = json.GetProperty("errors").EnumerateArray().ToArray();
+        Assert.NotEmpty(errors);
+        Assert.All(errors, error => Assert.Equal("AUTH_NOT_AUTHENTICATED",
+            error.GetProperty("extensions").GetProperty("code").GetString()));
+    }
+
+    [Fact]
     public void Every_business_controller_and_entity_field_has_a_known_screen_contract()
     {
         foreach (var controller in typeof(ScreenPermissionMap).Assembly.GetTypes()

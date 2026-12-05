@@ -114,19 +114,19 @@ public sealed class AtomicSettingsPhonePostgresTests
         Assert.False(await db.AuditLogRecords.AnyAsync(a => a.EntityName == "CampaignSubmission" && a.EntityId == group.RequestId));
         await db.Database.ExecuteSqlRawAsync("DROP TRIGGER followup_fail_campaign ON \"PROMOTION\"; DROP FUNCTION followup_fail_campaign();");
         var savedCampaigns = await Call<PromotionService, IReadOnlyCollection<PromotionResult>>(s => s.CreateCampaignGroupAsync(group, actor, default));
-        Assert.Equal(new decimal[] { 9, 11 }, savedCampaigns.Select(p => p.DiscountPercent));
-        Assert.Equal(new decimal[] { 10, 30 }, savedCampaigns.Select(p => p.MinimumQuantity));
-        Assert.All(savedCampaigns, p => Assert.True(p.IsActive));
+        var savedCampaign = Assert.Single(savedCampaigns);
+        Assert.Equal(group.ProductRules.ToArray(), savedCampaign.ProductRules!.ToArray());
+        Assert.True(savedCampaign.IsActive);
         // The same request after a lost response returns the original IDs, even after key cleanup.
         await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM \"IDEMPOTENCY_KEY\" WHERE \"Key\" = {$"campaign:{group.RequestId:N}"}");
         var replay = await Call<PromotionService, IReadOnlyCollection<PromotionResult>>(s => s.CreateCampaignGroupAsync(group, actor, default));
         Assert.Equal(savedCampaigns.Select(p => p.Id), replay.Select(p => p.Id));
-        Assert.Equal(beforeCampaigns + 2, await db.PromotionRecords.CountAsync());
+        Assert.Equal(beforeCampaigns + 1, await db.PromotionRecords.CountAsync());
         await Assert.ThrowsAsync<PromotionOperationException>(() => Call<PromotionService, IReadOnlyCollection<PromotionResult>>(s => s.CreateCampaignGroupAsync(group with { ActivateOnSave = false }, actor, default)));
         var concurrent = group with { RequestId = Guid.NewGuid(), Name = "Concurrent campaign test" };
         var simultaneous = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => Call<PromotionService, IReadOnlyCollection<PromotionResult>>(s => s.CreateCampaignGroupAsync(concurrent, actor, default))));
         Assert.Equal(simultaneous[0].Select(p => p.Id), simultaneous[1].Select(p => p.Id));
-        Assert.Equal(beforeCampaigns + 4, await db.PromotionRecords.CountAsync());
+        Assert.Equal(beforeCampaigns + 2, await db.PromotionRecords.CountAsync());
 
         // Force both writers past the pre-check to exercise the database uniqueness guard.
         await using var firstScope = provider.CreateAsyncScope();

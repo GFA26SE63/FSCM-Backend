@@ -147,7 +147,18 @@ public sealed class QrLabelStore(AppDbContext dbContext) : IQrLabelStore
         from root in roots.DefaultIfEmpty()
         join receipt in dbContext.GoodsReceiptRecords.AsNoTracking() on label.GoodsReceiptId equals receipt.Id into receipts
         from receipt in receipts.DefaultIfEmpty()
+        join currentPallet in dbContext.Set<WarehousePallet>().AsNoTracking()
+            on new { Id = label.CurrentPalletId, WarehouseId = label.CurrentWarehouseId }
+            equals new { Id = (Guid?)currentPallet.Id, currentPallet.WarehouseId } into currentPallets
+        from currentPallet in currentPallets.DefaultIfEmpty()
+        join factoryCarton in dbContext.Set<FactoryCarton>().AsNoTracking()
+            on (root == null ? label.QrCode : root.QrCode) equals factoryCarton.Code into factoryCartons
+        from factoryCarton in factoryCartons.DefaultIfEmpty()
+        join originalPallet in dbContext.Set<FactoryPallet>().AsNoTracking()
+            on factoryCarton.PalletId equals originalPallet.Id into originalPallets
+        from originalPallet in originalPallets.DefaultIfEmpty()
         select new QrLabelView(label, batch, warehouse, product,
             parent == null ? null : parent.QrCode, root == null ? label.QrCode : root.QrCode,
-            receipt == null ? null : receipt.ReceiptCode);
+            receipt == null ? null : receipt.ReceiptCode,
+            currentPallet == null ? null : currentPallet.Code, originalPallet == null ? null : originalPallet.Code);
 }

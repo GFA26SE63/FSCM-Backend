@@ -93,6 +93,41 @@ public sealed class StocktakePostgresTests
     }
 
     [StocktakePostgresFact]
+    public async Task Approved_equal_qr_count_repairs_the_batch_quantity_without_moving_stock()
+    {
+        await using var f = new Database();
+        await f.Initialize();
+        var batchId = await f.Batch(quantity: 13, qr: true);
+        await using (var db = f.Open())
+        {
+            var batch = await db.BatchRecords.SingleAsync(row => row.Id == batchId);
+            batch.Quantity = 25;
+            await db.SaveChangesAsync();
+        }
+
+        var count = await f.Create(batchId);
+        var line = Assert.Single(count.Lines);
+        Assert.Equal(13, line.SystemQuantity);
+        count = await f.Count(count, new StocktakeCountData(line.Id, 13, null, line.Labels.Select(label => label.Id).ToArray()));
+        count = await f.Act(count, "submit");
+
+        await using (var db = f.Open())
+            Assert.Equal(25, (await db.BatchRecords.SingleAsync(row => row.Id == batchId)).Quantity);
+
+        count = await f.Act(count, "approve");
+
+        await using var verify = f.Open();
+        var repaired = await verify.BatchRecords.SingleAsync(row => row.Id == batchId);
+        Assert.Equal(13, repaired.Quantity);
+        Assert.Equal(2, repaired.Version);
+        var balance = await verify.InventoryBalanceRecords.SingleAsync(row => row.BatchId == batchId);
+        Assert.Equal(13, balance.PhysicalQuantity);
+        Assert.Equal(1, balance.Version);
+        Assert.False(await verify.InventoryTransactionRecords.AnyAsync(row => row.BatchId == batchId));
+        Assert.True(await verify.AuditLogRecords.AnyAsync(row => row.EntityId == count.Id && row.Action == "approve"));
+    }
+
+    [StocktakePostgresFact]
     public async Task Legacy_counts_are_scoped_reviewed_atomic_and_replayable()
     {
         await using var f = new Database(); await f.Initialize();
@@ -106,6 +141,8 @@ public sealed class StocktakePostgresTests
         var d = await f.Call(s => s.CreateAsync(input, f.Keeper, "WarehouseKeeper", default));
         var replay = await f.Call(s => s.CreateAsync(input, f.Keeper, "WarehouseKeeper", default));
         Assert.Equal(d.Id, replay.Id);
+        Assert.Matches(@"^KK-\d{8}-0001$", d.Code);
+        Assert.Equal(d.Code, replay.Code);
         await Assert.ThrowsAsync<InventoryOperationException>(() => f.Call(s => s.CreateAsync(input with { Note = "Changed" }, f.Keeper, "WarehouseKeeper", default)));
         await Assert.ThrowsAsync<InventoryOperationException>(() => f.Act(d, "submit"));
         await Assert.ThrowsAsync<InventoryOperationException>(() => f.Count(d, new StocktakeCountData[] { null! }));

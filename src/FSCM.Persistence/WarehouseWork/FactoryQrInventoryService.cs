@@ -40,7 +40,7 @@ public sealed record WarehousePalletCount(Guid WarehouseId, int CurrentPalletCou
 public sealed class FactoryQrInventoryService(AppDbContext db)
 {
     public IQueryable<FactoryQrInventoryRow> Query(Guid actor, string role, Guid? warehouseId,
-        string? search, string? status, string? syncStatus)
+        string? search, string? status, string? syncStatus, Guid? regionId = null)
     {
         var labels = db.BatchQrLabelRecords.AsNoTracking().AsQueryable();
         if (role is not (SystemRoles.Admin or SystemRoles.Operator))
@@ -57,6 +57,7 @@ public sealed class FactoryQrInventoryService(AppDbContext db)
                     from receipt in receipts.DefaultIfEmpty()
                     join sync in db.Set<FactoryReceiptSync>().AsNoTracking() on pallet.Id equals sync.PalletId into acknowledgements
                     from sync in acknowledgements.DefaultIfEmpty()
+                    where regionId == null || warehouse.RegionId == regionId
                     select new FactoryQrInventoryRow {
                         CartonCode = label.QrCode, PalletCode = pallet.Code, ProductionBatchCode = source.Code,
                         StockBatchId = batch.Id, StockBatchCode = batch.BatchCode,
@@ -105,11 +106,11 @@ public sealed class FactoryQrInventoryService(AppDbContext db)
     }
 
     public async Task<FactoryQrInventoryPage> ListAsync(Guid actor, string role, Guid? warehouseId,
-        string? search, string? status, string? syncStatus, int page, int pageSize, CancellationToken ct)
+        string? search, string? status, string? syncStatus, int page, int pageSize, CancellationToken ct, Guid? regionId = null)
     {
         if (page < 1 || pageSize is < 1 or > 100 || page > int.MaxValue / pageSize)
             throw InventoryOperationException.Validation("Trang phải từ 1; số dòng mỗi trang từ 1 đến 100.");
-        var query = Query(actor, role, warehouseId, search, status, syncStatus);
+        var query = Query(actor, role, warehouseId, search, status, syncStatus, regionId);
         var total = await query.CountAsync(ct);
         var items = await query.OrderByDescending(x => x.ReceivedAt).ThenBy(x => x.CartonCode)
             .Skip((page - 1) * pageSize).Take(pageSize).ToArrayAsync(ct);

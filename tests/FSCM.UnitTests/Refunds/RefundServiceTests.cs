@@ -2,11 +2,56 @@ using FSCM.Application.Features.Payments;
 using FSCM.Application.Features.Refunds;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
+using FSCM.Application.Features.Notifications;
 
 namespace FSCM.UnitTests.Refunds;
 
 public sealed class RefundServiceTests
 {
+    [Fact]
+    public async Task Verification_replay_repairs_failed_completion_notification_without_refunding_twice()
+    {
+        var noticeStore = new RetryNotificationStore();
+        var fixture = new Fixture(new OrderNotificationService(noticeStore, TimeProvider.System));
+        var created = await fixture.CreateAsync(40_000, "notification-create");
+        var submitted = await fixture.Service.SubmitEvidenceAsync(created.Id,
+            new(created.Version, fixture.Now.AddMinutes(-1), "TRANSFER", "private://refunds/transfer"),
+            "notification-evidence", fixture.OperatorId, SystemRoles.Operator, default);
+        var decision = new VerifyRefundData(submitted.Version, true, "Đã hoàn tiền");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.VerifyAsync(created.Id,
+            decision, "notification-verify", fixture.AdminId, SystemRoles.Admin, default));
+        var replay = await fixture.Service.VerifyAsync(created.Id, decision, "notification-verify",
+            fixture.AdminId, SystemRoles.Admin, default);
+        await fixture.Service.VerifyAsync(created.Id, decision, "notification-verify",
+            fixture.AdminId, SystemRoles.Admin, default);
+
+        Assert.Equal(40_000, replay.RefundedAmount);
+        Assert.Equal(3, fixture.AuditCount);
+        var notice = Assert.Single(noticeStore.Saved);
+        Assert.Equal("RefundCompleted", notice.Type);
+        Assert.Equal(created.Id, notice.RelatedEntityId);
+        Assert.Equal(replay.SalesOrderId, notice.SalesOrderId);
+    }
+
+    private sealed class RetryNotificationStore : IOrderNotificationStore
+    {
+        private bool fail = true;
+        public List<Notification> Saved { get; } = [];
+        private Notification? pending;
+        public Task<Guid?> FindRetailerUserIdAsync(Guid orderId, CancellationToken ct) =>
+            Task.FromResult<Guid?>(Guid.Parse("11111111-1111-1111-1111-111111111111"));
+        public Task<bool> ExistsAsync(Guid userId, string type, Guid orderId, Guid? relatedId, CancellationToken ct) =>
+            Task.FromResult(Saved.Any(row => row.Type == type && row.SalesOrderId == orderId && row.RelatedEntityId == relatedId));
+        public void Add(Notification notification) => pending = notification;
+        public Task SaveChangesAsync(CancellationToken ct)
+        {
+            if (fail) { fail = false; pending = null; throw new InvalidOperationException("Notification store interrupted"); }
+            Saved.Add(pending!);
+            pending = null;
+            return Task.CompletedTask;
+        }
+    }
     [Fact]
     public async Task UT_Refund_Service_UTCID01_creates_a_claim_linked_obligation_at_the_approved_batch_net_loss()
     {
@@ -163,10 +208,10 @@ public sealed class RefundServiceTests
         private FakeStore Store { get; }
         public int AuditCount => Store.AuditCount;
 
-        public Fixture()
+        public Fixture(OrderNotificationService? notifications = null)
         {
             Store = new FakeStore(Now);
-            Service = new RefundService(Store, Store, new FixedTimeProvider(Now));
+            Service = new RefundService(Store, Store, new FixedTimeProvider(Now), notifications);
         }
 
         public Task<RefundResult> CreateAsync(decimal amount, string key, Guid? actorId = null, string role = SystemRoles.Operator) => Service.CreateAsync(
@@ -246,6 +291,8 @@ public sealed class RefundServiceTests
             Task.FromResult((Refunds.Where(x => x.Status is RefundStatuses.PendingRefund or RefundStatuses.AwaitingVerification or RefundStatuses.EvidenceRejected).Sum(x => x.Amount),
                 Refunds.Where(x => x.Status == RefundStatuses.Refunded).Sum(x => x.Amount)));
         public void Add(ManualRefund refund) => Refunds.Add(refund);
+        public Task<string> NextRefundCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) =>
+            Task.FromResult($"HT-{issuedAt:yyyyMMdd}-{Refunds.Count + 1:D4}");
         public void AddAuditLog(AuditLog audit) => Audits.Add(audit);
         public Task SaveChangesAsync(CancellationToken ct) => Task.CompletedTask;
 
@@ -257,6 +304,7 @@ public sealed class RefundServiceTests
         public Task<bool> CanViewAsync(PaymentView view, Guid actor, string role, CancellationToken ct) => Task.FromResult(true);
         public void Add(Payment payment) { }
         public void AddReceipt(PaymentReceipt receipt, PaymentReceiptAllocation allocation) { }
+        public Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) => throw new NotSupportedException();
         public Task ExecuteInTransactionAsync(Func<CancellationToken, Task> action, CancellationToken ct) => action(ct);
         public void ClearTracking() { }
 

@@ -16,8 +16,4 @@ public static class RetailerTypes
     public const string ConvenienceStore = "ConvenienceStore";
     public const string MarketStall = "MarketStall";
 
-    public static IReadOnlySet<string> All { get; } = new HashSet<string>(StringComparer.Ordinal)
-    {
-        GroceryStore, MiniSupermarket, ConvenienceStore, MarketStall
-    };
 }

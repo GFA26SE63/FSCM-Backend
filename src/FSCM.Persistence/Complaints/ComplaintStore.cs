@@ -1,5 +1,6 @@
 using FSCM.Application.Features.Complaints;
 using FSCM.Application.Features.Orders;
+using FSCM.Application.Features.Payments;
 using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
@@ -33,6 +34,7 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
         var owned = await (from o in db.SalesOrderRecords join r in db.RetailerRecords on o.RetailerId equals r.Id
             where o.Id == orderId && r.UserAccountId == actor select o.Id).AnyAsync(ct);
         if (!owned) throw ComplaintOperationException.NotFound("Không tìm thấy đơn của cửa hàng.");
+        if (await IsPaidCreditAsync(orderId, ct)) return [];
         var windowDays = await ClaimWindowDaysAsync(ct);
         var rows = await (from receipt in db.ReceiptConfirmationRecords
             join part in db.ShipmentRecords on receipt.ShipmentId equals part.Id
@@ -103,11 +105,18 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             db.ChangeTracker.Clear();
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             // Serializes complaint decisions and budgets, including the financial side effects.
-            await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(61811420261110)", ct);
+            await LockComplaintStateAsync(db, ct);
             await operation(ct);
             await tx.CommitAsync(ct);
         });
     }
+
+    internal static Task LockComplaintStateAsync(AppDbContext db, CancellationToken ct) =>
+        db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(61811420261110)", ct);
+
+    private Task<bool> IsPaidCreditAsync(Guid orderId, CancellationToken ct) =>
+        db.PaymentRecords.AnyAsync(payment => payment.SalesOrderId == orderId &&
+            payment.Method == OrderPaymentMethods.Credit && payment.Status == PaymentStatuses.Paid, ct);
 
     public async Task<ReceiptDiscrepancy> CreateAsync(Guid actor, CreateComplaintData data, DateTimeOffset now, CancellationToken ct)
     {
@@ -149,6 +158,8 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             ?? throw ComplaintOperationException.Forbidden("The account is not linked to an active retailer.");
         var order = await db.SalesOrderRecords.SingleOrDefaultAsync(x => x.OrderCode == data.OrderCode && x.RetailerId == retailer.Id, ct)
             ?? throw ComplaintOperationException.NotFound("The delivered order was not found for this retailer.");
+        if (await IsPaidCreditAsync(order.Id, ct))
+            throw ComplaintOperationException.Conflict("Đơn công nợ đã thanh toán đủ và đã đóng quyền gửi khiếu nại.");
         if (data.SettlementMethod != RequiredSettlement(order.PaymentMethod))
             throw ComplaintOperationException.Validation("Phương án bồi hoàn không đúng với phương thức thanh toán của đơn.");
         var line = await (from l in db.SalesOrderLineRecords join p in db.ProductRecords on l.ProductId equals p.Id
@@ -255,7 +266,8 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             previous.Sum(row => row.Quantity) + affected > allocation.AllocatedQuantity ||
             previous.Sum(row => row.AdjustmentAmount) + adjustment > Money(allocation.NetAmount))
             throw ComplaintOperationException.Conflict("Tổng hàng/tiền khiếu nại vượt hạn mức của phần phân bổ gốc.");
-        var discrepancy = new ReceiptDiscrepancy { Id = Guid.NewGuid(), SalesOrderId = order.Id, ReceiptConfirmationId = receipt.Id,
+        var discrepancy = new ReceiptDiscrepancy { Id = Guid.NewGuid(), Code = await BusinessDocumentNumbers.NextCodeAsync(db, "KN", now, ct),
+            SalesOrderId = order.Id, ReceiptConfirmationId = receipt.Id,
             ReportedByRetailerUserId = actor, Status = "Submitted", Note = data.Note, ReportedAt = now,
             RequestType = data.RequestType, SettlementMethod = data.SettlementMethod, RequestedQuantity = affected,
             RequiresCollection = needsCollection, RequestId = data.RequestId, RequestHash = hash };
@@ -409,17 +421,18 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             if (row.d.PhysicalHandlingCompleted) row.d.HandledQuantity = approvedQuantity;
             if (physical)
             {
-                void AddDocument(string kind, string prefix) => db.ReturnHandlingDocumentRecords.Add(new() {
+                async Task AddDocumentAsync(string kind, string prefix) => db.ReturnHandlingDocumentRecords.Add(new() {
                     Id = Guid.NewGuid(), ReceiptDiscrepancyId = id, Kind = kind,
-                    Code = $"{prefix}-{id:N}", ApprovedQuantity = approvedQuantity, CreatedAt = now,
+                    Code = await BusinessDocumentNumbers.NextCodeAsync(db, prefix, now, ct),
+                    ApprovedQuantity = approvedQuantity, CreatedAt = now,
                     Status = data.WaivePhysicalHandling ? "Waived" : "Pending",
                     ActualQuantity = data.WaivePhysicalHandling ? approvedQuantity : null,
                     CompletedAt = data.WaivePhysicalHandling ? now : null,
                     CompletedByUserId = data.WaivePhysicalHandling ? actor : null,
                     Note = data.WaivePhysicalHandling ? data.WaiverReason?.Trim() : null
                 });
-                if (row.d.RequestType == "Return" || !replacement) AddDocument("ReturnOrder", "RT");
-                if (row.d.RequiresCollection) AddDocument("CollectionOrder", "TH");
+                if (row.d.RequestType == "Return" || !replacement) await AddDocumentAsync("ReturnOrder", "RT");
+                if (row.d.RequiresCollection) await AddDocumentAsync("CollectionOrder", "TH");
             }
             if (replacement)
             {
@@ -614,7 +627,7 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             .SingleOrDefaultAsync(x => x.Id == evidenceId && x.ReceiptDiscrepancyId == complaintId, ct);
 
     private static ComplaintResult ToResult(ReceiptDiscrepancy d, string order, string retailerCode, string retailerName, string sku, string product, ReceiptDiscrepancyItem i, string? label, string? evidence, string? evidenceRequest = null) =>
-        new ComplaintResult(d.Id, $"KN-{d.Id.ToString("N")[..8].ToUpperInvariant()}", order, retailerCode, retailerName, sku, product, i.ExpectedQuantity, i.ActualReceivedQuantity, i.IssueType, d.Status is "Submitted" or "UnderReview" ? "Open" : d.Status, label, i.Note ?? d.Note, evidence, d.ReportedAt, d.Status is "Approved" or "Rejected" or "Resolved" ? d.Note : null, i.ShipmentId, i.AllocationPlanPriceId, i.FinalUnitPrice, i.AdjustmentAmount, d.SalesOrderId, i.AllocationId, d.ResolutionType == "FinancialAdjustment",
+        new ComplaintResult(d.Id, BusinessDocumentNumbers.DisplayCode(d.Code, "KN", d.Id), order, retailerCode, retailerName, sku, product, i.ExpectedQuantity, i.ActualReceivedQuantity, i.IssueType, d.Status is "Submitted" or "UnderReview" ? "Open" : d.Status, label, i.Note ?? d.Note, evidence, d.ReportedAt, d.Status is "Approved" or "Rejected" or "Resolved" ? d.Note : null, i.ShipmentId, i.AllocationPlanPriceId, i.FinalUnitPrice, i.AdjustmentAmount, d.SalesOrderId, i.AllocationId, d.ResolutionType == "FinancialAdjustment",
             d.ResolutionType, d.Status, evidenceRequest) with {
                 FinancialAdjustmentApplied = d.FinancialAdjustmentApplied,
                 RequestType = d.RequestType, SettlementMethod = d.SettlementMethod, ApprovedSettlementMethod = d.ApprovedSettlementMethod,

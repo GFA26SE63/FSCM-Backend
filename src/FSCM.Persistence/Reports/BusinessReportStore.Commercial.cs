@@ -1,7 +1,9 @@
+using System.Globalization;
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Reports;
 using Microsoft.EntityFrameworkCore;
+using FSCM.Persistence.DbContexts;
 
 namespace FSCM.Persistence.Reports;
 
@@ -58,7 +60,7 @@ public sealed partial class BusinessReportStore
             join run in db.AllocationRunRecords.AsNoTracking() on x.Quote.AllocationRunId equals run.Id
             join allocation in db.AllocationRecords.AsNoTracking() on x.Line.Id equals allocation.SalesOrderLineId
             join batch in db.BatchRecords.AsNoTracking() on allocation.BatchId equals batch.Id
-            where allocation.DiscountAmount > 0 && allocation.PostPromotionUnitPrice.HasValue
+            where allocation.Status != "Released" && allocation.DiscountAmount > 0 && allocation.PostPromotionUnitPrice.HasValue
                 && db.InventoryTransactionRecords.Any(entry => entry.SourceId == allocation.Id
                     && entry.SourceType == InventoryTransactionSourceTypes.Allocation
                     && entry.TransactionType == InventoryTransactionTypes.OrderReserve && entry.ReferenceCode == run.RunCode)
@@ -169,8 +171,35 @@ public sealed partial class BusinessReportStore
             "Hỗ trợ lọc riêng đơn Hoàn tất (Completed) hoặc toàn bộ báo giá đã duyệt để đối soát với doanh thu ghi nhận.",
         ];
 
-        return new PromotionsReportResult(q.FromDate, q.ToDate, scope, summary, byProgram, Paginate(mapped, q.Page, q.PageSize), notes);
+        var items = mapped
+            .Where(x => string.IsNullOrWhiteSpace(q.ItemOrderStatus) || x.OrderStatus == q.ItemOrderStatus)
+            .Where(x => string.IsNullOrWhiteSpace(q.ItemSearch) || MatchesPromotionUsage(x, q.ItemSearch.Trim()));
+        var sortedItems = q.ItemSort switch
+        {
+            "orderCode" => SortPromotionUsage(items, x => x.OrderCode, q.ItemSortDescending),
+            "retailerName" => SortPromotionUsage(items, x => x.RetailerName, q.ItemSortDescending),
+            "itemName" => SortPromotionUsage(items, x => x.ProductName, q.ItemSortDescending),
+            "quantity" => SortPromotionUsage(items, x => x.Quantity, q.ItemSortDescending),
+            "discountAmount" => SortPromotionUsage(items, x => x.TotalDiscountAmount, q.ItemSortDescending),
+            _ => SortPromotionUsage(items, x => x.AcceptedAt, q.ItemSortDescending),
+        };
+
+        return new PromotionsReportResult(q.FromDate, q.ToDate, scope, summary, byProgram, Paginate(sortedItems.ToArray(), q.Page, q.PageSize), notes);
     }
+
+    private static bool MatchesPromotionUsage(PromotionUsageItem item, string search)
+    {
+        var compare = CultureInfo.GetCultureInfo("vi-VN").CompareInfo;
+        const CompareOptions options = CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace;
+        search = search.Replace('đ', 'd').Replace('Đ', 'D');
+        return new[] { item.OrderCode, item.RetailerCode, item.RetailerName, item.Sku, item.ProductName }
+            .Any(value => compare.IndexOf(value.Replace('đ', 'd').Replace('Đ', 'D'), search, options) >= 0);
+    }
+
+    private static IOrderedEnumerable<PromotionUsageItem> SortPromotionUsage<TKey>(
+        IEnumerable<PromotionUsageItem> items, Func<PromotionUsageItem, TKey> key, bool descending)
+        => (descending ? items.OrderByDescending(key) : items.OrderBy(key))
+            .ThenByDescending(x => x.AcceptedAt).ThenBy(x => x.Id);
 
     public async Task<LoyaltyReportResult> GetLoyaltyAsync(
         LoyaltyReportQuery q, Guid actorUserId, string actorRole, CancellationToken ct)
@@ -468,6 +497,7 @@ public sealed partial class BusinessReportStore
             select new
             {
                 d.Id,
+                d.Code,
                 d.ReportedAt,
                 OrderId = o.Id,
                 o.OrderCode,
@@ -541,23 +571,26 @@ public sealed partial class BusinessReportStore
                 .ToDictionary(g => g.Key, g => (g.First().Code, g.First().Status));
 
         var refundIds = raw.Where(x => x.RefundId.HasValue).Select(x => x.RefundId!.Value).Distinct().ToArray();
-        var refundStatusById = refundIds.Length == 0
-            ? new Dictionary<Guid, string>()
+        var refundsById = refundIds.Length == 0
+            ? new Dictionary<Guid, (string? Code, string Status)>()
             : await db.ManualRefundRecords.AsNoTracking()
                 .Where(mr => refundIds.Contains(mr.Id))
-                .ToDictionaryAsync(mr => mr.Id, mr => mr.Status, ct);
+                .Select(mr => new { mr.Id, mr.Code, mr.Status })
+                .ToDictionaryAsync(mr => mr.Id, mr => (mr.Code, mr.Status), ct);
 
         var reviewerNames = await LoadUserNamesAsync(raw.Select(x => x.ReviewedByUserId), ct);
 
         var mapped = raw
             .Select(x =>
             {
-                var claimCode = $"KN-{x.Id.ToString("N")[..8].ToUpperInvariant()}";
+                var claimCode = BusinessDocumentNumbers.DisplayCode(x.Code, "KN", x.Id);
                 var wh = itemWh.TryGetValue(x.Id, out var w1) ? w1
                     : orderWh.TryGetValue(x.OrderId, out var w2) ? w2 : ("—", "Không xác định");
                 returnDocs.TryGetValue(x.Id, out var rd);
-                string? refundStatus = x.RefundId.HasValue ? refundStatusById.GetValueOrDefault(x.RefundId.Value) : null;
-                string? refundCode = x.RefundId.HasValue ? $"HT-{x.RefundId.Value.ToString("N")[..8].ToUpperInvariant()}" : null;
+                var (storedRefundCode, refundStatus) = x.RefundId is { } refundId
+                    ? refundsById.GetValueOrDefault(refundId) : default;
+                var refundCode = x.RefundId.HasValue
+                    ? BusinessDocumentNumbers.DisplayCode(storedRefundCode, "HT", x.RefundId.Value) : null;
                 decimal? resHours = x.ResolvedAt.HasValue
                     ? Math.Round((decimal)(x.ResolvedAt.Value - x.ReportedAt).TotalHours, 1)
                     : null;

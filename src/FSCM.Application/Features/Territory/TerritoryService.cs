@@ -162,6 +162,15 @@ public sealed partial class TerritoryService(ITerritoryStore store, TimeProvider
             membership.UnassignedAt = now;
         }
 
+        var formerGroupIds = current.Select(item => item.SalesGroupId)
+            .Where(groupId => groupId != destinationSalesGroupId).ToArray();
+        if (formerGroupIds.Length > 0)
+        {
+            var ownerships = await store.ListActiveSalesOwnershipsAsync(userId, formerGroupIds, cancellationToken);
+            foreach (var assignment in ownerships)
+                assignment.ResponsibleSalesUserId = null;
+        }
+
         var created = new SalesGroupMember
         {
             Id = Guid.NewGuid(),
@@ -230,7 +239,7 @@ public sealed partial class TerritoryService(ITerritoryStore store, TimeProvider
         await store.SaveChangesAsync(cancellationToken);
         return new RetailerTerritoryAssignmentResult(created.Id, retailer.Id, retailer.Code, retailer.Name,
             retailer.Address, null, null, retailer.RetailerType, retailer.StoreSizeSquareMeters,
-            destination.Id, destination.Code, created.AssignedAt, null, true);
+            destination.Id, destination.Code, created.AssignedAt, null, true) { RetailerStatus = retailer.Status };
     }
 
     public async Task<TerritoryOrderAccessResult> CheckOrderAccessAsync(
@@ -320,7 +329,8 @@ public sealed partial class TerritoryService(ITerritoryStore store, TimeProvider
         view.Retailer.RetailerType,
         view.Retailer.StoreSizeSquareMeters,
         view.Assignment.SalesGroupId, view.GroupCode, view.Assignment.AssignedAt,
-        view.Assignment.UnassignedAt, view.Assignment.IsActive);
+        view.Assignment.UnassignedAt, view.Assignment.IsActive)
+        { RetailerStatus = view.Retailer.Status };
 
     [GeneratedRegex("^[A-Z0-9]{2,4}$", RegexOptions.CultureInvariant)]
     private static partial Regex RegionCodeRegex();

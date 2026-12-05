@@ -10,7 +10,7 @@ public sealed record IdentityScope(
 }
 
 /// <summary>A scoped entity reference with its code and display name (F08 /me labels).</summary>
-public sealed record ScopeLabel(Guid Id, string Code, string Name);
+public sealed record ScopeLabel(Guid Id, string Code, string Name, string? Address = null);
 
 /// <summary>Human-readable labels for the current user's scope, returned alongside the ID scope.</summary>
 public sealed record IdentityScopeLabels(

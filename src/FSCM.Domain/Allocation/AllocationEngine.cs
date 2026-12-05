@@ -73,7 +73,9 @@ public sealed record AllocationFilterTrace(
     AllocationFilterReason Reason,
     DateTimeOffset? EstimatedArrivalAt = null,
     decimal? RemainingShelfLifeHours = null,
-    decimal? RequiredShelfLifeHours = null);
+    decimal? RequiredShelfLifeHours = null,
+    decimal? AvailableQuantity = null,
+    decimal? DistanceMeters = null);
 
 public sealed record AllocationScoreTrace(
     int Iteration,
@@ -334,7 +336,8 @@ public sealed class AllocationEngine
         decimal? remainingShelfLifeHours = null,
         decimal? requiredShelfLifeHours = null) =>
         new(candidate.BatchId, candidate.BatchCode, candidate.WarehouseId, candidate.WarehouseCode,
-            stage, passed, reason, estimatedArrivalAt, remainingShelfLifeHours, requiredShelfLifeHours);
+            stage, passed, reason, estimatedArrivalAt, remainingShelfLifeHours, requiredShelfLifeHours,
+            candidate.AvailableQuantity, candidate.EstimatedArrivalAt.HasValue ? candidate.DistanceMeters : null);
 
     private static decimal Round(decimal value) =>
         Math.Round(value, 6, MidpointRounding.AwayFromZero);

@@ -27,6 +27,7 @@ public sealed class BatchQrLabelConfiguration : IEntityTypeConfiguration<BatchQr
         builder.HasIndex(entity => entity.QrCode).IsUnique();
         builder.HasIndex(entity => entity.GoodsReceiptId);
         builder.HasOne<WarehousePallet>().WithMany().HasForeignKey(entity => entity.CurrentPalletId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<InventoryLock>().WithMany().HasForeignKey(entity => entity.InventoryLockId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<Batch>()
             .WithMany()
             .HasForeignKey(entity => entity.BatchId)

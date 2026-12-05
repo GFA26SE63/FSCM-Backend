@@ -22,8 +22,13 @@ public sealed partial class StocktakeService(AppDbContext db, TimeProvider clock
         : ReportingScopeQueries.ManagedWarehouses(db, actor);
 
     public async Task<StocktakeWarehouse[]> WarehousesAsync(Guid actor, string role, CancellationToken ct) =>
-        await Warehouses(actor, role).Where(w => w.IsActive).OrderBy(w => w.Code)
-            .Select(w => new StocktakeWarehouse(w.Id, w.Code, w.Name)).ToArrayAsync(ct);
+        await (from warehouse in Warehouses(actor, role)
+            join region in db.RegionRecords.AsNoTracking() on warehouse.RegionId equals region.Id into regions
+            from region in regions.DefaultIfEmpty()
+            where warehouse.IsActive
+            orderby warehouse.Code
+            select new StocktakeWarehouse(warehouse.Id, warehouse.Code, warehouse.Name, warehouse.RegionId,
+                region == null ? null : region.Name)).ToArrayAsync(ct);
 
     private async Task EnsureScopeAsync(Guid warehouseId, Guid actor, string role, CancellationToken ct)
     {
@@ -48,16 +53,25 @@ public sealed partial class StocktakeService(AppDbContext db, TimeProvider clock
     }
 
     public async Task<StocktakePage> ListAsync(Guid actor, string role, Guid? warehouseId, string? status,
-        int page, int pageSize, CancellationToken ct)
+        int page, int pageSize, CancellationToken ct, Guid? regionId = null, string? search = null)
     {
         if (page < 1 || pageSize is < 1 or > 100 || page > int.MaxValue / pageSize)
             throw InventoryOperationException.Validation("Trang phải từ 1; số dòng mỗi trang từ 1 đến 100.");
         if (!string.IsNullOrEmpty(status) && !new[] { "Draft", "Submitted", "Approved", "Rejected", "Cancelled" }.Contains(status))
             throw InventoryOperationException.Validation("Trạng thái kiểm kê không hợp lệ.");
         if (warehouseId is { } selected) await EnsureScopeAsync(selected, actor, role, ct);
-        var scope = Warehouses(actor, role).Select(w => w.Id);
+        var warehouses = Warehouses(actor, role);
+        if (regionId is { } region) warehouses = warehouses.Where(w => w.RegionId == region);
+        var scope = warehouses.Select(w => w.Id);
         var query = db.Set<Stocktake>().AsNoTracking().Where(d => scope.Contains(d.WarehouseId)
             && (warehouseId == null || d.WarehouseId == warehouseId) && (status == null || status == "" || d.Status == status));
+        var term = search?.Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(term))
+        {
+            var matchingWarehouses = warehouses.Where(w => w.Name.ToLower().Contains(term) || w.Code.ToLower().Contains(term))
+                .Select(w => w.Id);
+            query = query.Where(d => d.Code.ToLower().Contains(term) || matchingWarehouses.Contains(d.WarehouseId));
+        }
         var total = await query.CountAsync(ct);
         var documents = await query.Include(d => d.Lines).OrderByDescending(d => d.CreatedAt).ThenBy(d => d.Id)
             .Skip((page - 1) * pageSize).Take(pageSize).ToArrayAsync(ct);
@@ -103,8 +117,10 @@ public sealed partial class StocktakeService(AppDbContext db, TimeProvider clock
             if (!await db.WarehouseRecords.AnyAsync(w => w.Id == data.WarehouseId && w.IsActive, ct))
                 throw InventoryOperationException.Conflict("Kho đã ngừng hoạt động.");
             var now = clock.GetUtcNow();
+            var businessDate = DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(7)).DateTime);
+            var number = await BusinessDocumentNumbers.NextAsync(db, "KK", businessDate, ct);
             var document = new Stocktake { Id = id, OperationId = data.OperationId, RequestHash = requestHash,
-                Code = $"KK-{id:N}", WarehouseId = data.WarehouseId, CreatedByUserId = actor,
+                Code = FormattableString.Invariant($"KK-{businessDate:yyyyMMdd}-{number:D4}"), WarehouseId = data.WarehouseId, CreatedByUserId = actor,
                 Note = note, CreatedAt = now, UpdatedAt = now, SnapshotAt = now };
             foreach (var batchId in data.BatchIds)
                 document.Lines.Add(await SnapshotAsync(batchId, document.WarehouseId, ct));

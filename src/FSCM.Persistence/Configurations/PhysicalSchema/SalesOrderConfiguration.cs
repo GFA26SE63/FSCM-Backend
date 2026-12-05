@@ -11,6 +11,8 @@ public sealed class SalesOrderConfiguration : IEntityTypeConfiguration<SalesOrde
     {
         builder.ToTable("SALES_ORDER");
         builder.HasKey(entity => entity.Id);
+        builder.HasOne<UserAccount>().WithMany().HasForeignKey(entity => entity.ResponsibleSalesUserIdAtOrder)
+            .OnDelete(DeleteBehavior.Restrict);
         builder.Property(entity => entity.Id).HasColumnType("uuid").IsRequired();
         builder.Property(entity => entity.OrderCode).HasMaxLength(40).IsRequired();
         builder.Property(entity => entity.RetailerId).HasColumnType("uuid").IsRequired();
