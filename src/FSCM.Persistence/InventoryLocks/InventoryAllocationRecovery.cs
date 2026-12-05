@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using System.Text.Json;
 using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.Complaints;
@@ -24,7 +25,7 @@ public sealed partial class InventoryAllocationRecovery(AppDbContext db, IInvent
     RefundService refunds, OrderNotificationService notifications, TimeProvider clock,
     IShipmentStore shipmentStore) : IInventoryAllocationRecovery
 {
-    private const string Recovered = "LockedAllocationRecovered";
+    internal const string Recovered = "LockedAllocationRecovered";
     private const string CollectionRefunded = "AllocationRecoveryCollectionRefunded";
     private sealed record Held(Reservation Hold, Allocation Allocation, SalesOrderLine Line, SalesOrder Order);
     private sealed record Selected(Held Source, decimal Quantity);
@@ -111,7 +112,10 @@ public sealed partial class InventoryAllocationRecovery(AppDbContext db, IInvent
         var now = clock.GetUtcNow();
         var oldAmount = selected.Sum(row => row.Source.Allocation.NetAmount / row.Source.Allocation.AllocatedQuantity * row.Quantity);
         var report = new AllocationRecoveryResult(reportId, lockId, order.Id, order.OrderCode, "NeedsHandling",
-            oldAmount, 0, oldAmount, 0, 0, 0, null, "", now, []);
+            oldAmount, 0, oldAmount, 0, 0, 0, null, "", now, [])
+        {
+            AffectedSkus = selected.Select(row => row.Source.Line.SkuSnapshot).Distinct().Order().ToArray()
+        };
         if (order.Status is not (OrderStatuses.Quoted or OrderStatuses.PaymentPending or OrderStatuses.ConvertedToPo or OrderStatuses.Picking) ||
             !await CanChangeAsync(selected.Select(row => row.Source.Allocation.Id).ToArray(), ct))
         {
@@ -141,9 +145,14 @@ public sealed partial class InventoryAllocationRecovery(AppDbContext db, IInvent
             var reduction = parts.Sum(row => row.PreviousAmount - row.ChargedAmount);
             var payment = await db.PaymentRecords.SingleOrDefaultAsync(row => row.SalesOrderId == order.Id, ct);
             if (payment is null)
+            {
+                // Pending quotes may have no picking rows to flush the replacement allocations.
+                await db.SaveChangesAsync(ct);
                 await RevisePendingQuoteAsync(order, reduction, ct);
+            }
             order.Version++; order.UpdatedAt = now;
-            report = report with { Outcome = "Replaced", Parts = parts,
+            report = report with { Outcome = "Replaced", Parts = parts, AdjustsAcceptedPrice = payment is not null,
+                PreviousAmount = parts.Sum(row => row.PreviousAmount),
                 ReplacementAmount = parts.Sum(row => row.ReplacementAmount), ChargedAmount = parts.Sum(row => row.ChargedAmount),
                 CompanyDifference = parts.Sum(row => row.CompanyDifference),
                 Message = "Lô đã chọn không thể giao nên hệ thống đã phân bổ lô thay thế; giá không tăng so với giá đã chấp nhận." };
@@ -239,13 +248,35 @@ public sealed partial class InventoryAllocationRecovery(AppDbContext db, IInvent
             CreatedAt = report.OccurredAt, NewValues = JsonSerializer.Serialize(report) });
         await db.SaveChangesAsync(ct);
         await notifications.PublishRetailerAsync(report.OrderId,
-            report.Outcome == "Replaced" ? "AllocationReplaced" : report.Outcome == "Cancelled" ? "AllocationCancelled" : "AllocationNeedsHandling",
+            EventType(report.Outcome),
             report.Outcome == "Replaced" ? "Đơn hàng đã được thay lô" : report.Outcome == "Cancelled" ? "Đơn hàng đã hủy do thiếu hàng thay thế" : "Lô hàng cần được xử lý",
-            $"Đơn {report.OrderCode}: {report.Message}" +
+            $"Đơn {report.OrderCode}: {Describe(report)}" +
             (report.DebtReduction > 0 ? $" Giảm công nợ {report.DebtReduction:0} VND." : ""), report.Id, null, ct);
         if (report.RefundId.HasValue)
             await notifications.PublishRetailerAsync(report.OrderId, "AllocationRefundCreated", "Đã lập phiếu hoàn tiền",
                 $"Đơn {report.OrderCode} được hoàn {report.RefundAmount:0} VND. Phiếu hoàn đang chờ xử lý và xác minh.", report.RefundId, null, ct);
+    }
+
+    internal static string EventType(string outcome) => outcome switch
+    {
+        "Replaced" => "AllocationReplaced",
+        "Cancelled" => "AllocationCancelled",
+        _ => "AllocationNeedsHandling"
+    };
+
+    internal static string Describe(AllocationRecoveryResult report)
+    {
+        if (report.Parts.Count == 0)
+            return report.AffectedSkus.Count == 0 ? report.Message :
+                $"{report.Message} SKU bị ảnh hưởng: {string.Join(", ", report.AffectedSkus)}.";
+
+        var changes = report.Parts
+            .GroupBy(row => (row.Sku, row.OriginalBatchCode, row.ReplacementBatchCode))
+            .Select(group => FormattableString.Invariant(
+                $"{group.Key.Sku}: {group.Key.OriginalBatchCode} → {group.Key.ReplacementBatchCode} ({group.Sum(row => row.Quantity):0.##} thùng)"));
+        var reduction = report.PreviousAmount - report.ChargedAmount;
+        return $"{report.Message} {string.Join(" · ", changes)}." +
+            (reduction > 0 ? $" Giảm giá {reduction.ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))} ₫." : "");
     }
 
     private async Task RefreshResolutionAsync(Guid batchId, CancellationToken ct)

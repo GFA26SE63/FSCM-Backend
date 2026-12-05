@@ -904,6 +904,8 @@ public sealed class OrderService(
         AllocationRunCode = view.AllocationContext?.RunCode,
         OfficialPricedAt = view.AllocationContext?.PricedAt,
         Payment = ToPaymentSummary(view.Payment),
+        AllocationRecoveryPriceReduction = view.AllocationRecoveryPriceReduction,
+        CancelledByAllocationRecovery = view.CancelledByAllocationRecovery,
         AllocationAudit = view.AllocationContext?.Audit,
         // Locked price breakdown (F60): sum of the per-batch snapshot, never recomputed.
         QuantityPromotionTotal = decimal.Round(view.AllocationContext?.Fragments

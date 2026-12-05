@@ -62,7 +62,7 @@ public sealed partial class InventoryAllocationRecovery
             }
             else
             {
-                Scale(allocation, kept, oldUnit);
+                Scale(allocation, kept, Math.Min(template.NetAmount, Money(oldUnit * kept)));
                 // A previously accepted manual lot offer may have moved only the physical hold.
                 allocation.BatchId = oldBatchId;
                 allocation.WarehouseId = oldBatch.WarehouseId;
@@ -72,6 +72,8 @@ public sealed partial class InventoryAllocationRecovery
             sequence = Math.Max(sequence, db.AllocationRecords.Local.Where(row => row.SalesOrderLineId == allocation.SalesOrderLineId)
                 .Select(row => row.AllocationSequence).DefaultIfEmpty(0).Max());
             var replacements = new List<Allocation>();
+            var remainingQuantity = kept;
+            var previousRunningAmount = kept == 0 ? 0 : allocation.NetAmount;
             foreach (var part in planned.Where(row => row.Source == source))
             {
                 var replacement = JsonSerializer.Deserialize<Allocation>(JsonSerializer.Serialize(template))!;
@@ -94,8 +96,12 @@ public sealed partial class InventoryAllocationRecovery
                 replacement.DiscountSourceCode = part.Price.ShelfLifeDiscountPerUnit > 0 ? $"HSD-V{part.Price.DiscountTableVersion}" :
                     template.DiscountSourceType == "ShelfLife" ? null : template.DiscountSourceCode;
                 replacement.PricedAt = clock.GetUtcNow();
-                Scale(replacement, part.Decision.Quantity, Math.Min(oldUnit, part.Price.FinalNetUnitPrice));
-                var previousAmount = Money(oldUnit * replacement.AllocatedQuantity);
+                remainingQuantity += part.Decision.Quantity;
+                var runningAmount = remainingQuantity == template.AllocatedQuantity
+                    ? template.NetAmount : Math.Min(template.NetAmount, Money(oldUnit * remainingQuantity));
+                var previousAmount = runningAmount - previousRunningAmount;
+                previousRunningAmount = runningAmount;
+                Scale(replacement, part.Decision.Quantity, Math.Min(previousAmount, part.Price.Amount));
                 var companyDifference = Math.Max(0, part.Price.Amount - replacement.NetAmount);
                 replacement.PricingExplanation = $"Thay lô bị khóa. {part.Price.Explanation} Kho chịu {companyDifference:0} VND; giữ giá không tăng.";
                 if (replacement.PricingExplanation.Length > 500) replacement.PricingExplanation = replacement.PricingExplanation[..500];
@@ -108,7 +114,13 @@ public sealed partial class InventoryAllocationRecovery
                 replacements.Add(replacement);
                 result.Add(new(allocation.Id, oldBatchId, oldBatch.BatchCode, replacement.Id, replacement.BatchId,
                     part.Candidate.Batch.BatchCode, source.Source.Line.SkuSnapshot, replacement.AllocatedQuantity,
-                    previousAmount, part.Price.Amount, replacement.NetAmount, companyDifference));
+                    previousAmount, part.Price.Amount, replacement.NetAmount, companyDifference)
+                {
+                    OriginalExpirationDate = oldBatch.ExpirationDate,
+                    ReplacementExpirationDate = part.Candidate.Batch.ExpirationDate,
+                    OriginalShelfLifeDiscountPerUnit = template.ShelfLifeDiscountPerUnit,
+                    ReplacementShelfLifeDiscountPerUnit = part.Price.ShelfLifeDiscountPerUnit
+                });
             }
             await UpdatePickingAsync(source.Source, kept, replacements, actor, ct);
         }
@@ -117,11 +129,11 @@ public sealed partial class InventoryAllocationRecovery
 
     private static decimal Money(decimal value) => decimal.Round(value, 0, MidpointRounding.AwayFromZero);
 
-    private static void Scale(Allocation allocation, decimal quantity, decimal chargedUnit)
+    private static void Scale(Allocation allocation, decimal quantity, decimal netAmount)
     {
         allocation.AllocatedQuantity = quantity;
         allocation.GrossAmount = Money(allocation.UnitPrice * quantity);
-        allocation.NetAmount = Money(chargedUnit * quantity);
+        allocation.NetAmount = netAmount;
         allocation.DiscountAmount = allocation.GrossAmount - allocation.NetAmount;
         allocation.DiscountPercent = allocation.GrossAmount == 0 ? 0 :
             decimal.Round(allocation.DiscountAmount / allocation.GrossAmount * 100, 2, MidpointRounding.AwayFromZero);

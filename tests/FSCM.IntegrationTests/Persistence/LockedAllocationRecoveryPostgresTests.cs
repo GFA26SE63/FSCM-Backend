@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FSCM.Application;
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.InventoryLocks;
@@ -81,6 +82,7 @@ public sealed class LockedAllocationRecoveryPostgresTests
             (Method: "Prepaid", Discount: 60_000m, Collected: 100_000m, Expected: 90_000m, Refund: 10_000m, Supply: 6m, Locked: 2m),
             (Method: "Prepaid", Discount: 60_000m, Collected: 100_000m, Expected: 100_000m, Refund: 0m, Supply: 4m, Locked: 2m),
             (Method: "Prepaid", Discount: 60_000m, Collected: 100_000m, Expected: 80_000m, Refund: 20_000m, Supply: 5m, Locked: 2m),
+            (Method: "Credit", Discount: 60_000m, Collected: 0m, Expected: 80_000m, Refund: 0m, Supply: 7m, Locked: 2m),
             (Method: "Prepaid", Discount: 0m, Collected: 100_000m, Expected: 0m, Refund: 100_000m, Supply: 0m, Locked: 2m)
         };
         var createdBatches = 0;
@@ -127,6 +129,26 @@ public sealed class LockedAllocationRecoveryPostgresTests
             var quote = await db.SalesOrderQuoteRecords.SingleAsync(row => row.SalesOrderId == order.Id);
             quote.TotalAmount = 100_000;
             await db.SaveChangesAsync();
+            if (test.Supply == 7)
+            {
+                AddBatch("PENDING-", test.Supply);
+                await db.SaveChangesAsync();
+                await sp.GetRequiredService<InventoryLockService>().CreateAsync(admin, SystemRoles.Admin,
+                    new(original.Id, test.Locked, "Damaged", null), default);
+                var orders = sp.GetRequiredService<OrderService>();
+                var pending = await orders.GetAsync(order.Id, retailerUser, SystemRoles.Retailer, default);
+                Assert.Equal(test.Expected, pending.OfficialAmount);
+                Assert.Equal(test.Expected, Assert.Single(pending.Lines).OfficialNetAmount);
+                Assert.Equal(0, pending.AllocationRecoveryPriceReduction);
+                var revisedQuote = Assert.Single(await sp.GetRequiredService<QuoteService>()
+                    .ListForOrderAsync(order.Id, retailerUser, SystemRoles.Retailer, default));
+                await sp.GetRequiredService<QuoteService>().AcceptAsync(quote.Id, revisedQuote.Version, test.Method,
+                    retailerUser, SystemRoles.Retailer, default);
+                var accepted = await orders.GetAsync(order.Id, retailerUser, SystemRoles.Retailer, default);
+                Assert.Equal(test.Expected, accepted.OfficialAmount);
+                Assert.Equal(0, accepted.AllocationRecoveryPriceReduction);
+                continue;
+            }
             await sp.GetRequiredService<QuoteService>().AcceptAsync(quote.Id, quote.Version, test.Method,
                 retailerUser, SystemRoles.Retailer, default);
             db.ChangeTracker.Clear();
@@ -223,6 +245,9 @@ public sealed class LockedAllocationRecoveryPostgresTests
                 Assert.True((await db.InventoryLockRecords.AsNoTracking().SingleAsync(row => row.Id == locked.Id)).RequiresResolution);
                 var blocked = Assert.Single(await sp.GetRequiredService<IInventoryAllocationRecovery>().ListAsync(locked.Id, admin, SystemRoles.Admin, default));
                 Assert.Equal("NeedsHandling", blocked.Outcome);
+                var detail = await sp.GetRequiredService<OrderService>().GetAsync(order.Id, retailerUser, SystemRoles.Retailer, default);
+                Assert.Contains(detail.History, row => row.ToStatus == "AllocationNeedsHandling" &&
+                    row.Reason!.Contains("SKU001"));
                 Assert.Empty(await db.ManualRefundRecords.Where(row => row.SalesOrderId == order.Id).ToArrayAsync());
                 continue;
             }
@@ -245,6 +270,12 @@ public sealed class LockedAllocationRecoveryPostgresTests
                     }
                 }
                 Assert.Equal(test.Expected, detail.Lines.Sum(row => row.Allocations.Sum(a => a.NetAmount)));
+                Assert.Contains(detail.History, row => row.ToStatus == "AllocationReplaced" &&
+                    row.Reason!.Contains($"SKU001: {original.BatchCode} → {replacement.BatchCode}"));
+                Assert.Equal(100_000, detail.OfficialAmount);
+                Assert.Equal(test.Expected, detail.Lines.SelectMany(row => row.AllocationFragments).Sum(row => row.NetAmount));
+                Assert.Equal(100_000 - test.Expected, detail.AllocationRecoveryPriceReduction);
+                Assert.False(detail.CancelledByAllocationRecovery);
                 var currentPrices = await db.AllocationRecords.AsNoTracking().Where(row => row.SalesOrderLineId == line.Id &&
                     row.Status == AllocationInventoryStatuses.Reserved && row.BatchId != original.Id && row.Id != unaffectedId).ToArrayAsync();
                 Assert.All(currentPrices, row => Assert.Equal(test.Discount > 0 ? "HSD-V999" : null, row.DiscountSourceCode));
@@ -283,16 +314,41 @@ public sealed class LockedAllocationRecoveryPostgresTests
                     await sp.GetRequiredService<IPaymentPlanService>().CreateForDeliveredOrderAsync(entity, admin, now, default);
                 await db.SaveChangesAsync();
             }
-            else Assert.Empty(active);
+            else
+            {
+                Assert.Empty(active);
+                var orders = sp.GetRequiredService<OrderService>();
+                var detail = await orders.GetAsync(order.Id, retailerUser, SystemRoles.Retailer, default);
+                Assert.True(detail.CancelledByAllocationRecovery);
+                Assert.Empty(detail.Lines.SelectMany(row => row.AllocationFragments));
+                Assert.Contains(detail.History, row => row.ToStatus == "AllocationCancelled" && row.Reason!.Contains("SKU001"));
+
+                // Older cancellation events did not snapshot the SKU, but still refer to the inventory lock.
+                var legacyAudit = await db.AuditLogRecords.SingleAsync(row => row.EntityId == order.Id &&
+                    row.Action == "LockedAllocationRecovered");
+                var oldReport = JsonSerializer.Deserialize<AllocationRecoveryResult>(legacyAudit.NewValues!)!;
+                legacyAudit.NewValues = JsonSerializer.Serialize(oldReport with { AffectedSkus = [] });
+                await db.SaveChangesAsync();
+                var timeline = await orders.GetTimelineAsync(order.Id, retailerUser, SystemRoles.Retailer, default);
+                Assert.Contains(timeline.Events, row => row.ToStatus == "AllocationCancelled" && row.Reason!.Contains("SKU001"));
+            }
             var refunds = await db.ManualRefundRecords.AsNoTracking().Where(row => row.SalesOrderId == order.Id).ToArrayAsync();
             Assert.Equal(test.Refund, refunds.Sum(row => row.Amount));
             Assert.All(refunds, row => Assert.Equal("PendingRefund", row.Status));
             var notices = await db.NotificationRecords.AsNoTracking().Where(row => row.SalesOrderId == order.Id).ToArrayAsync();
-            Assert.Contains(notices, row => row.Type == (replacement is null ? "AllocationCancelled" : "AllocationReplaced"));
+            Assert.Contains(notices, row => row.Type == (replacement is null ? "AllocationCancelled" : "AllocationReplaced") &&
+                row.Message.Contains("SKU001"));
             if (test.Refund > 0) Assert.Contains(notices, row => row.Type == "AllocationRefundCreated");
             Assert.False((await db.InventoryLockRecords.AsNoTracking().SingleAsync(row => row.Id == locked.Id)).RequiresResolution);
             var recovery = sp.GetRequiredService<IInventoryAllocationRecovery>();
             var history = await recovery.ListAsync(locked.Id, admin, SystemRoles.Admin, default);
+            Assert.All(Assert.Single(history).Parts, part =>
+            {
+                Assert.Equal(original.ExpirationDate, part.OriginalExpirationDate);
+                Assert.NotNull(part.ReplacementExpirationDate);
+                Assert.Equal(50_000, part.OriginalShelfLifeDiscountPerUnit);
+                Assert.Equal(test.Discount, part.ReplacementShelfLifeDiscountPerUnit);
+            });
             var eventId = Assert.Single(history).Id;
             var replay = await recovery.RecoverAsync(locked.Id, admin, SystemRoles.Admin, default);
             Assert.Equal(eventId, Assert.Single(replay).Id);
