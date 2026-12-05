@@ -1080,7 +1080,8 @@ public sealed class OrderService(
         OrderStatuses.QuoteRejected,
         OrderStatuses.QuoteExpired,
         OrderStatuses.PaymentPending,
-        OrderStatuses.ConvertedToPo
+        OrderStatuses.ConvertedToPo,
+        OrderStatuses.DeliveryRejected
     ];
 
     private sealed record CapturePlan(

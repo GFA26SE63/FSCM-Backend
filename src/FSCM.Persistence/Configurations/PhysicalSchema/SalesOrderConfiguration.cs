@@ -48,7 +48,7 @@ public sealed class SalesOrderConfiguration : IEntityTypeConfiguration<SalesOrde
         builder.HasIndex(entity => new { entity.CreatedByUserId, entity.ServerReceivedAt });
         builder.ToTable(table =>
         {
-            table.HasCheckConstraint("CK_SALES_ORDER_Status", "\"Status\" BETWEEN 0 AND 14");
+            table.HasCheckConstraint("CK_SALES_ORDER_Status", "\"Status\" BETWEEN 0 AND 15");
             table.HasCheckConstraint("CK_SALES_ORDER_PaymentMethod", "\"PaymentMethod\" IS NULL OR \"PaymentMethod\" BETWEEN 0 AND 1");
         });
         builder.HasOne<Retailer>()
