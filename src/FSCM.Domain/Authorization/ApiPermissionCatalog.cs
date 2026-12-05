@@ -114,6 +114,8 @@ public static class ApiPermissionCatalog
         new("InventoryLocks", "Get", "Admin", "Operator", "WarehouseKeeper"),
         new("InventoryLocks", "Create", "Admin", "Operator", "WarehouseKeeper"),
         new("InventoryLocks", "Release", "Admin", "Operator", "WarehouseKeeper"),
+        new("InventoryLocks", "Recover", "Admin"),
+        new("InventoryLocks", "AllocationHistory", "Admin"),
         new("LoyaltyCards", "List", "Admin", "Operator"),
         new("LoyaltyCards", "Me", "Admin", "Operator", "Retailer"),
         new("LoyaltyCards", "Get", "Admin", "Operator"),

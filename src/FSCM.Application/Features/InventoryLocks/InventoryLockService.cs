@@ -13,7 +13,8 @@ namespace FSCM.Application.Features.InventoryLocks;
 /// (and the order is sent to "needs handling"), avoiding double-counting lock vs reserved.
 /// Physical OnHand is only reduced later by a write-off document (F47).
 /// </summary>
-public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider timeProvider, InventoryReasonSettings? reasonSettings = null)
+public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider timeProvider,
+    InventoryReasonSettings? reasonSettings = null, IInventoryAllocationRecovery? recovery = null)
 {
     public async Task<InventoryLockResult> CreateAsync(
         Guid actorUserId, string actorRole, CreateInventoryLockData data, CancellationToken cancellationToken)
@@ -40,6 +41,7 @@ public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider
             throw InventoryLockOperationException.Validation("Lý do khóa hàng đã ngừng sử dụng. Vui lòng chọn lý do khác.");
 
         InventoryLock primary;
+        var recoveryIds = new List<Guid>();
         var now = timeProvider.GetUtcNow();
         if (targetCode is null)
         {
@@ -47,6 +49,7 @@ public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider
             if (quantity <= 0)
                 throw InventoryLockOperationException.Conflict("Lô đã khóa toàn bộ hoặc không còn hàng trong kho.");
             primary = AddLock(context, quantity, reason, note, actorUserId, now);
+            if (primary.RequiresResolution) recoveryIds.Add(primary.Id);
         }
         else
         {
@@ -71,6 +74,7 @@ public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider
                 hold.PalletId = target.Pallet?.Id;
                 hold.PalletLockGroupId = groupId;
                 locks.Add(hold);
+                if (hold.RequiresResolution) recoveryIds.Add(hold.Id);
                 foreach (var label in group)
                 {
                     label.InventoryLockId = hold.Id;
@@ -80,6 +84,9 @@ public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider
             primary = locks.Single(hold => hold.BatchId == data.BatchId);
         }
         await store.SaveChangesAsync(cancellationToken);
+        if (recovery is not null)
+            foreach (var id in recoveryIds)
+                await recovery.RecoverAsync(id, actorUserId, actorRole, cancellationToken);
         return ToResult((await store.FindAsync(primary.Id, cancellationToken))!);
     }
 

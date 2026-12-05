@@ -119,7 +119,12 @@ public sealed class RefundService(IRefundStore store, IPaymentStore paymentStore
                 "A rejection note is required so the Operator can correct the evidence.");
         var hash = Hash(id, data.ExpectedVersion, data.Approved, note);
         var prior = await store.FindByOperationKeyAsync(operationKey, cancellationToken);
-        if (prior is not null) return Replay(prior, hash, prior.Refund.VerificationRequestHash);
+        if (prior is not null)
+        {
+            var replay = Replay(prior, hash, prior.Refund.VerificationRequestHash);
+            await PublishVerificationAsync(replay, data.Approved, cancellationToken);
+            return replay;
+        }
         await MutateAsync(id, data.ExpectedVersion, actorUserId, refund =>
         {
             if (refund.Status != RefundStatuses.AwaitingVerification)
@@ -140,17 +145,22 @@ public sealed class RefundService(IRefundStore store, IPaymentStore paymentStore
             refund.VerificationRequestHash = hash;
         }, data.Approved ? "RefundVerified" : "RefundEvidenceRejected", cancellationToken);
         var result = await Reload(id, cancellationToken);
+        await PublishVerificationAsync(result, data.Approved, cancellationToken);
+        return result;
+    }
+
+    private async Task PublishVerificationAsync(RefundResult result, bool approved, CancellationToken cancellationToken)
+    {
         if (notifications is not null)
         {
             await notifications.PublishRetailerAsync(result.SalesOrderId,
-                data.Approved ? "RefundCompleted" : "RefundEvidenceRejected",
-                data.Approved ? "Khoản hoàn tiền đã được xác nhận" : "Bằng chứng hoàn tiền cần bổ sung",
-                data.Approved
+                approved ? "RefundCompleted" : "RefundEvidenceRejected",
+                approved ? "Khoản hoàn tiền đã được xác nhận" : "Bằng chứng hoàn tiền cần bổ sung",
+                approved
                     ? $"Khoản hoàn {result.Amount:0.##} VND cho đơn {result.OrderCode} đã được Admin xác nhận."
                     : $"Bằng chứng hoàn tiền cho đơn {result.OrderCode} chưa hợp lệ và sẽ được Operator bổ sung.",
                 result.Id, $"/retailer/orders/{result.SalesOrderId}", cancellationToken);
         }
-        return result;
     }
 
     /// <summary>S3-101-4: refund amounts owed after a claim adjustment that have no refund record yet.</summary>
