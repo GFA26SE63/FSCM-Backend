@@ -8,7 +8,7 @@ internal sealed class EnumCodeConverter(string family) : ValueConverter<string, 
     private static readonly IReadOnlyDictionary<string, string[]> Values =
         new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
-            ["SalesOrderStatus"] = ["Allocating", "Quoted", "AllocationFailed", "OutOfStock", "AllocationConflict", "Withdrawn", "QuoteRejected", "QuoteExpired", "PaymentPending", "ConvertedToPo", "Picking", "Issued", "Delivering", "Delivered", "Completed"],
+            ["SalesOrderStatus"] = ["Allocating", "Quoted", "AllocationFailed", "OutOfStock", "AllocationConflict", "Withdrawn", "QuoteRejected", "QuoteExpired", "PaymentPending", "ConvertedToPo", "Picking", "Issued", "Delivering", "Delivered", "Completed", "DeliveryRejected"],
             ["PaymentMethod"] = ["Prepaid", "Credit"],
             ["QuoteStatus"] = ["Issued", "Accepted", "Rejected", "Expired"],
             ["PaymentStatus"] = ["Unpaid", "PartiallyPaid", "Paid", "Overdue", "Cancelled"],
