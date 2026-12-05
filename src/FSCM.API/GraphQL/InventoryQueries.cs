@@ -63,6 +63,11 @@ public sealed partial class SystemQuery
         [Service] IHttpContextAccessor http, CancellationToken ct) =>
         service.GetAsync(id, CurrentUser.Id(http), CurrentUser.Role(http), ct);
 
+    [Authorize(Policy = "operation:InventoryLocks.AllocationHistory")]
+    public Task<IReadOnlyList<AllocationRecoveryResult>> InventoryAllocationHistory(Guid lockId,
+        [Service] IInventoryAllocationRecovery recovery, [Service] IHttpContextAccessor http, CancellationToken ct) =>
+        recovery.ListAsync(lockId, CurrentUser.Id(http), CurrentUser.Role(http), ct);
+
     [Authorize(Policy = "operation:Disposals.Candidates")]
     public Task<DisposalCandidate[]> DisposalCandidates([Service] AppDbContext db, [Service] TimeProvider clock,
         [Service] IHttpContextAccessor http, CancellationToken ct) =>

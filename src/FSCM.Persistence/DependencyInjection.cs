@@ -109,6 +109,7 @@ public static class DependencyInjection
         services.AddScoped<IBatchExpiryStore, InventoryStore>();
         services.AddScoped<IInventoryOutboxStore, InventoryOutboxStore>();
         services.AddScoped<IInventoryLockStore, InventoryLockStore>();
+        services.AddScoped<IInventoryAllocationRecovery, InventoryAllocationRecovery>();
         services.AddScoped<ILoyaltyStore, LoyaltyStore>();
         services.AddScoped<IRewardStore, RewardStore>();
         services.AddScoped<IRedemptionStore, RedemptionStore>();

@@ -170,7 +170,8 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
                     on list.PurchaseOrderId equals po.Id
                 join warehouse in dbContext.WarehouseRecords.AsNoTracking()
                     on list.WarehouseId equals warehouse.Id
-                where po.SalesOrderId == orderId
+                where po.SalesOrderId == orderId && dbContext.PickingItemRecords.Any(item =>
+                    item.PickingListId == list.Id && item.Status != "Cancelled")
                 select new
                 {
                     list.WarehouseId,

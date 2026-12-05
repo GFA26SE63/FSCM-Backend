@@ -60,7 +60,7 @@ public sealed partial class BusinessReportStore
             join run in db.AllocationRunRecords.AsNoTracking() on x.Quote.AllocationRunId equals run.Id
             join allocation in db.AllocationRecords.AsNoTracking() on x.Line.Id equals allocation.SalesOrderLineId
             join batch in db.BatchRecords.AsNoTracking() on allocation.BatchId equals batch.Id
-            where allocation.DiscountAmount > 0 && allocation.PostPromotionUnitPrice.HasValue
+            where allocation.Status != "Released" && allocation.DiscountAmount > 0 && allocation.PostPromotionUnitPrice.HasValue
                 && db.InventoryTransactionRecords.Any(entry => entry.SourceId == allocation.Id
                     && entry.SourceType == InventoryTransactionSourceTypes.Allocation
                     && entry.TransactionType == InventoryTransactionTypes.OrderReserve && entry.ReferenceCode == run.RunCode)

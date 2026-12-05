@@ -21,7 +21,7 @@ public sealed class PurchaseOrderGateStore(AppDbContext db) : IPurchaseOrderGate
         var lineIds = await db.SalesOrderLineRecords.Where(item => item.SalesOrderId == orderId)
             .Select(item => item.Id).ToArrayAsync(ct);
         var allocations = await db.AllocationRecords
-            .Where(item => lineIds.Contains(item.SalesOrderLineId))
+            .Where(item => lineIds.Contains(item.SalesOrderLineId) && item.Status != "Released")
             .OrderBy(item => item.AllocationSequence).ToArrayAsync(ct);
         var warehouseIds = allocations.Select(item => item.WarehouseId).Distinct().ToArray();
         var warehouseCodes = await db.WarehouseRecords.Where(item => warehouseIds.Contains(item.Id))

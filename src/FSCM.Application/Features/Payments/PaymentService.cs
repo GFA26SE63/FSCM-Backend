@@ -5,6 +5,7 @@ using System.Text.Json;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Notifications;
 using FSCM.Application.Features.Loyalty;
+using FSCM.Application.Features.InventoryLocks;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 
@@ -20,7 +21,8 @@ public sealed class PaymentService(
     LoyaltyAccrualService? loyalty = null,
     RetailerDebtPayOsService? debtPayOsService = null,
     RetailerCreditPolicy? creditPolicy = null,
-    IPayOsLinkLifetimeSource? linkLifetime = null)
+    IPayOsLinkLifetimeSource? linkLifetime = null,
+    IInventoryAllocationRecovery? allocationRecovery = null)
 {
     private static readonly TimeSpan VietnamOffset = TimeSpan.FromHours(7);
 
@@ -747,6 +749,8 @@ public sealed class PaymentService(
             // A concurrent replay, cancellation or checkout replacement may have committed first.
             await store.ExecuteInTransactionAsync(ProcessAsync, cancellationToken);
         }
+        if (paidOrderId.HasValue && allocationRecovery is not null)
+            await allocationRecovery.SettleCollectedSurplusAsync(paidOrderId.Value, cancellationToken);
         if (paidOrderId.HasValue && purchaseOrderGateService is not null)
             await purchaseOrderGateService.TryCreateAsync(paidOrderId.Value, cancellationToken);
         if (paidOrderId.HasValue && notifications is not null)

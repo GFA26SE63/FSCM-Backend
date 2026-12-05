@@ -123,7 +123,8 @@ public sealed partial class WarehouseWorkService
         shipment.Version++;
         shipment.UpdatedAt = now;
         var expectedWarehouses = await db.PickingListRecords.AsNoTracking()
-            .Where(row => db.PurchaseOrderRecords.Any(po => po.Id == row.PurchaseOrderId && po.SalesOrderId == order.Id))
+            .Where(row => db.PurchaseOrderRecords.Any(po => po.Id == row.PurchaseOrderId && po.SalesOrderId == order.Id) &&
+                db.PickingItemRecords.Any(item => item.PickingListId == row.Id && item.Status != PickingItemStatuses.Cancelled))
             .Select(row => row.WarehouseId).Distinct().ToArrayAsync(ct);
         var siblings = await db.ShipmentRecords.AsNoTracking().Where(row => row.SalesOrderId == order.Id &&
             row.Id != shipment.Id && row.ReplacementCaseId == null && row.RetryOfShipmentId == null).ToArrayAsync(ct);

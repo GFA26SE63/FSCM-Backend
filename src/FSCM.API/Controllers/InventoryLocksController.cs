@@ -37,6 +37,16 @@ public sealed class InventoryLocksController(InventoryLockService service) : Con
         service.ReleaseAsync(lockId, GetActorUserId(), GetActorRole(),
             new ReleaseInventoryLockData(request.ExpectedVersion, request.Note), cancellationToken);
 
+    [HttpPost("{lockId:guid}/allocation/retry")]
+    public Task<IReadOnlyList<AllocationRecoveryResult>> Recover(Guid lockId,
+        [FromServices] IInventoryAllocationRecovery recovery, CancellationToken cancellationToken) =>
+        recovery.RecoverAsync(lockId, GetActorUserId(), GetActorRole(), cancellationToken);
+
+    [HttpGet("{lockId:guid}/allocation-history")]
+    public Task<IReadOnlyList<AllocationRecoveryResult>> AllocationHistory(Guid lockId,
+        [FromServices] IInventoryAllocationRecovery recovery, CancellationToken cancellationToken) =>
+        recovery.ListAsync(lockId, GetActorUserId(), GetActorRole(), cancellationToken);
+
     private Guid GetActorUserId() => Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)
         ? userId : throw InventoryLockOperationException.Validation("Authenticated user identifier is invalid.");
 
