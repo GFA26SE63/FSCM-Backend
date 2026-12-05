@@ -101,6 +101,10 @@ public sealed class GoodsReceiptApiTests
         Assert.False(inventoryItem.TryGetProperty("heldQuantity", out _));
         Assert.Equal(20m, inventoryItem.GetProperty("onHandQuantity").GetDecimal());
         Assert.Equal(20m, inventoryItem.GetProperty("availableQuantity").GetDecimal());
+        Assert.Equal(90 * 24, inventoryItem.GetProperty("shelfLifeHours").GetInt32());
+        var batchDetail = await client.GetFromJsonAsync<JsonElement>(
+            $"/api/v1/inventory/batches/{store.Batches.Single().Id}");
+        Assert.Equal(90 * 24, batchDetail.GetProperty("shelfLifeHours").GetInt32());
 
         var health = await client.GetAsync("/api/v1/inventory/expiry/health");
         Assert.Equal(HttpStatusCode.OK, health.StatusCode);
@@ -136,6 +140,7 @@ public sealed class GoodsReceiptApiTests
             Sku = "SKU001",
             Name = "Sữa tươi tiệt trùng",
             Status = "Published",
+            ShelfLifeHours = 90 * 24,
             NearDateThresholdHours = 168
         };
         public List<GoodsReceipt> Receipts { get; } = [];
@@ -173,12 +178,12 @@ public sealed class GoodsReceiptApiTests
         public Task<IReadOnlyCollection<BatchInventoryView>> ListInventoryAsync(Guid actorUserId, string actorRole, Guid? warehouseId, Guid? productId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyCollection<BatchInventoryView>>(Balance is null ? [] : [
                 new BatchInventoryView(Batches.Single(), Balance, Warehouse.Code, Warehouse.Name,
-                    Product.Sku, Product.Name, Product.NearDateThresholdHours, 0m, false)
+                    Product.Sku, Product.Name, Product.NearDateThresholdHours, 0m, false, Product.ShelfLifeHours)
             ]);
         public Task<BatchInventoryView?> FindBatchInventoryAsync(Guid batchId, CancellationToken cancellationToken) =>
             Task.FromResult<BatchInventoryView?>(Balance?.BatchId == batchId
                 ? new BatchInventoryView(Batches.Single(), Balance, Warehouse.Code, Warehouse.Name,
-                    Product.Sku, Product.Name, Product.NearDateThresholdHours, 0m, false)
+                    Product.Sku, Product.Name, Product.NearDateThresholdHours, 0m, false, Product.ShelfLifeHours)
                 : null);
         public Task<IReadOnlyCollection<InventoryHistoryView>> ListHistoryAsync(Guid actorUserId, string actorRole, Guid? warehouseId, Guid? batchId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyCollection<InventoryHistoryView>>([]);
