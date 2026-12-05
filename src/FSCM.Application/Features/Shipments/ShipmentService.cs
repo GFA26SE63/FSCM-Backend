@@ -504,7 +504,8 @@ public sealed partial class ShipmentService(
                 item.Status is ShipmentStatuses.Issued or ShipmentStatuses.Delivering
                     or ShipmentStatuses.Received or ShipmentStatuses.ClosedUndelivered ||
                 item.Status == ShipmentStatuses.Exception && item.ReceivedAt.HasValue);
-            if (allIssued && view.Order.Status is not (OrderStatuses.Delivering or OrderStatuses.Delivered or OrderStatuses.Completed) &&
+            if (allIssued && view.Order.Status is not (OrderStatuses.Delivering or OrderStatuses.Delivered or OrderStatuses.Completed
+                    or OrderStatuses.DeliveryRejected) &&
                 await EveryWarehouseHasPartAsync(view.Order.Id, siblings, transactionCancellationToken))
             {
                 var order = await store.FindOrderForUpdateAsync(view.Order.Id, transactionCancellationToken)

@@ -319,6 +319,12 @@ public static class OrderStatuses
     public const string Delivering = "Delivering";
     public const string Delivered = "Delivered";
 
+    /// <summary>Every delivery part is closed and the retailer received nothing. Terminal.</summary>
+    public const string DeliveryRejected = "DeliveryRejected";
+
+    public static string AfterAllPartsClosed(decimal totalReceived) =>
+        totalReceived > 0 ? Delivered : DeliveryRejected;
+
     /// <summary>
     /// Everything about the order is settled: every warehouse part was received, the money is in,
     /// and nothing is in dispute. This is the end of the commercial line and the only moment an

@@ -332,6 +332,12 @@ public sealed class PaymentService(
                 view.Payment.Status = PaymentStatuses.Paid;
                 view.Payment.PaidDate ??= DateOnly.FromDateTime(now.ToOffset(VietnamOffset).DateTime);
             }
+            // Nothing delivered and nothing collected: the obligation is void, not "paid".
+            if (view.Order.Status == OrderStatuses.DeliveryRejected && adjusted == 0 && view.Payment.ConfirmedAmount == 0)
+            {
+                view.Payment.Status = PaymentStatuses.Cancelled;
+                view.Payment.PaidDate = null;
+            }
             if (view.Payment.ConfirmedAmount < adjusted)
             {
                 if (view.Payment.Status != PaymentStatuses.PartiallyPaid)
