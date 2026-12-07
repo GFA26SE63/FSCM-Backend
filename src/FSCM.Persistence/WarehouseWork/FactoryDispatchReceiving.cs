@@ -17,7 +17,8 @@ public sealed record PrepareFactoryDispatchReceiptRequest(Guid DispatchNoteId);
 /// <summary>A pallet the receipt (PNK) must receive; <see cref="Received"/> once its carton check was confirmed on this PNK.</summary>
 /// <remarks><see cref="Missing"/>: the whole pallet was recorded as "Thiếu" (never arrived); it counts as handled.</remarks>
 public sealed record FactoryExpectedPallet(Guid PalletId, string PalletCode, string BatchCode, string Sku, string ProductName,
-    int CartonCount, DateOnly ExpirationDate, bool Received = false, DateTimeOffset? ReceivedAt = null, bool Missing = false);
+    int CartonCount, DateOnly ExpirationDate, bool Received = false, DateTimeOffset? ReceivedAt = null, bool Missing = false,
+    int AcceptedCount = 0, int DamagedCount = 0, int MissingCount = 0, int ExcessCount = 0);
 
 /// <summary>Records a whole pallet of the dispatch note as missing: every carton "Thiếu" with the same reason.</summary>
 public sealed record MissingPalletRequest(string PalletCode, int ExpectedVersion, string Reason);
@@ -57,7 +58,21 @@ public sealed partial class WarehouseWorkService
         var keys = pallets.Where(p => p.DispatchNoteId.HasValue).Select(p => FactoryDispatchKey(p.DispatchNoteId!.Value)).Distinct().ToArray();
         var receipts = keys.Length == 0 ? new Dictionary<string, Guid>() : await Documents.AsNoTracking()
             .Where(d => keys.Contains(d.OperationKey)).ToDictionaryAsync(d => d.OperationKey, d => d.Id, ct);
-        return GroupFactoryDispatches(pallets, key => receipts.TryGetValue(key, out var id) ? id : null);
+        var groups = GroupFactoryDispatches(pallets, key => receipts.TryGetValue(key, out var id) ? id : null);
+        var open = Documents.AsNoTracking().Where(d => d.Status == "Open" && d.OperationKey.StartsWith("factory-dispatch:") && !keys.Contains(d.OperationKey));
+        if (role is not (FSCM.Domain.Authorization.SystemRoles.Admin or FSCM.Domain.Authorization.SystemRoles.Operator))
+            open = open.Where(d => ReportingScopeQueries.ManagedWarehouses(db, actor).Any(w => w.Id == d.WarehouseId));
+        var resumable = new List<FactoryInboundDispatch>();
+        foreach (var document in await open.ToArrayAsync(ct))
+        {
+            var expected = await ExpectationOf(document, ct);
+            if (expected is null || !expected.Pallets.Any(row => IsCartonLine(row.PalletCode))) continue;
+            resumable.Add(new FactoryInboundDispatch(document.OperationKey, expected.DispatchNoteId, expected.DispatchCode,
+                document.WarehouseId, document.CreatedAt, expected.VehicleNumber, expected.DriverName,
+                expected.Pallets.Select(row => new FactoryInboundPallet(row.PalletId, row.PalletCode, document.WarehouseId,
+                    document.CreatedAt, row.BatchCode, row.Sku, row.ProductName, row.CartonCount, row.ExpirationDate)).ToArray(), document.Id));
+        }
+        return groups.Concat(resumable).OrderByDescending(x => x.DispatchedAt).ToArray();
     }
 
     /// <summary>Opens (or reopens) the single PNK that receives every pending pallet of one factory dispatch note.</summary>
@@ -86,7 +101,9 @@ public sealed partial class WarehouseWorkService
             await Access(warehouseId, actor, role, ct);
             var first = pallets[0];
             var code = first.DispatchCode ?? request.DispatchNoteId.ToString("N");
-            var document = await New("Receipt", "Factory", warehouseId, key, request, actor, $"Nhận phiếu xuất {code} · {pallets.Length} pallet", ct);
+            var quantity = pallets.Any(p => IsCartonLine(p.PalletCode))
+                ? $"{pallets.Sum(p => p.CartonCount)} thùng carton" : $"{pallets.Length} pallet";
+            var document = await New("Receipt", "Factory", warehouseId, key, request, actor, $"Nhận phiếu xuất {code} · {quantity}", ct);
             Documents.Add(document);
             var expectation = new FactoryReceiptExpectation(request.DispatchNoteId, code, first.VehicleNumber, first.DriverName,
                 pallets.Select(p => new FactoryExpectedPallet(p.PalletId, p.PalletCode, p.BatchCode, p.Sku, p.ProductName,
@@ -119,11 +136,35 @@ public sealed partial class WarehouseWorkService
             .Where(p => ids.Contains(p.Id) && p.Status == "Received" && p.ReceiptDocumentId == d.Id)
             .Select(p => new { p.Id, p.ReceivedAt, p.ReceiptInspectionJson })
             .ToDictionaryAsync(p => p.Id, ct);
+        var excess = new Dictionary<Guid, int>();
+        if (expectation.Pallets.Any(row => IsCartonLine(row.PalletCode)))
+        {
+            var countRecords = await db.AuditLogRecords.AsNoTracking().Where(row =>
+                row.EntityId == d.Id && row.Action == CartonCountAction && row.NewValues != null).Select(row => row.NewValues).ToArrayAsync(ct);
+            foreach (var jsonRecord in countRecords)
+            {
+                using var record = JsonDocument.Parse(jsonRecord!);
+                excess[record.RootElement.GetProperty("PalletId").GetGuid()] = record.RootElement.GetProperty("ExcessCount").GetInt32();
+            }
+        }
         return expectation with
         {
             Pallets = expectation.Pallets.Select(p => received.TryGetValue(p.PalletId, out var r)
-                ? p with { Received = true, ReceivedAt = r.ReceivedAt, Missing = IsWholePalletMissing(r.ReceiptInspectionJson) }
+                ? WithCartonCounts(p, r.ReceivedAt, r.ReceiptInspectionJson, excess.GetValueOrDefault(p.PalletId))
                 : p with { Received = false, ReceivedAt = null, Missing = false }).ToArray(),
+        };
+    }
+
+    private static FactoryExpectedPallet WithCartonCounts(FactoryExpectedPallet line, DateTimeOffset? receivedAt, string? json, int excess)
+    {
+        var rows = ReceiptInspection.Read(json ?? "[]");
+        return line with
+        {
+            Received = true, ReceivedAt = receivedAt, Missing = IsWholePalletMissing(json),
+            AcceptedCount = rows.Count(row => row.Disposition == "Accepted"),
+            DamagedCount = rows.Count(row => row.Disposition == "Damaged"),
+            MissingCount = rows.Count(row => row.Disposition == "Missing"),
+            ExcessCount = excess
         };
     }
 
@@ -158,6 +199,7 @@ public sealed partial class WarehouseWorkService
                 ?? throw PickingOperationException.Conflict($"Pallet không thuộc phiếu xuất {expectation.DispatchCode}.");
             if (pallet.Received)
                 throw PickingOperationException.Conflict("Pallet đã có kết quả nhận; không đánh dấu thiếu được nữa.");
+            if (IsCartonLine(code)) throw PickingOperationException.Validation("Nhập số thùng theo dòng phiếu xuất.");
             var manifest = await factory.ManifestAsync(code, ct);
             var inspection = manifest.Cartons.Select(c => new ReceiptCartonInspection(c.Code, "Missing", reason, null)).ToArray();
             var result = await ReceiveFactoryPallet(d, code, request.ExpectedVersion, actor, ct, inspection);
@@ -184,6 +226,8 @@ public sealed partial class WarehouseWorkService
         var expectation = await ExpectationOf(document, ct);
         if (expectation is null || expectation.AllReceived) return;
         var missing = expectation.Pallets.Where(p => !p.Received).Select(p => p.PalletCode).ToArray();
+        if (missing.Any(IsCartonLine))
+            throw PickingOperationException.Conflict($"Còn {missing.Length} dòng chưa kiểm đếm. Xác nhận số thùng trước khi hoàn tất PNK.");
         throw PickingOperationException.Conflict($"Còn {missing.Length} pallet chưa nhận: {string.Join(", ", missing)}. Quét và xác nhận đủ pallet trước khi hoàn tất PNK.");
     }
 }

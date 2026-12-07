@@ -13,7 +13,9 @@ public sealed record FactoryBatchView(FactoryProductionBatch Batch, string Sku, 
 public sealed record PalletManifest(FactoryPallet Pallet, FactoryProductionBatch Batch, string Sku, string ProductName, FactoryCarton[] Cartons,
     FactoryReplacementSource? Replacement = null);
 public sealed record FactoryReplacementSource(Guid OriginalDispatchId, Guid OriginalPalletId, Guid OriginalReceiptId, string DispatchCode);
-public sealed record FactoryReplacementDispatch(Guid Id, string Code, Guid OriginalPalletId, int CartonCount, string[] PalletCodes);
+public sealed record FactoryReplacementLine(string Code, string BatchCode, int CartonCount);
+public sealed record FactoryReplacementDispatch(Guid Id, string Code, Guid OriginalPalletId, int CartonCount, string[] PalletCodes,
+    FactoryReplacementLine[]? Lines = null);
 
 public sealed record FactoryTraceEvent(string CartonId, string Code, string Kind, string Reason, string Status, Guid WarehouseId, DateTimeOffset? ScannedAt);
 public sealed record FactoryCartonStock(string CartonId, Guid WarehouseId, string Status, Guid StockBatchId);
@@ -61,6 +63,7 @@ public sealed class FactoryTraceabilityService(AppDbContext db, IFactoryGateway 
         var current = await db.BatchQrLabelRecords.AsNoTracking().Where(x => codes.Contains(x.QrCode) &&
             (globalScope || allowed.Contains(x.CurrentWarehouseId)))
             .Select(x => new FactoryCartonStock(x.QrCode, x.CurrentWarehouseId, x.Status, x.BatchId)).ToArrayAsync(ct);
-        return new(source.Batch, source.Sku, source.Pallet, source.Carton, source.Unit, source.Units, history, current);
+        var pallet = source.Pallet is { } group && group.Code.StartsWith("PID-", StringComparison.Ordinal) ? group : null;
+        return new(source.Batch, source.Sku, pallet, source.Carton, source.Unit, source.Units, history, current);
     }
 }
