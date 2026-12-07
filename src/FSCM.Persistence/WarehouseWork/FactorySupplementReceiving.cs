@@ -5,10 +5,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace FSCM.Persistence.WarehouseWork;
 
-public sealed record FactorySupplementRequest(Guid RequestId, string OriginalPalletCode, string[] CartonCodes, string Reason);
+public sealed record FactorySupplementRequest(Guid RequestId, string OriginalPalletCode, string[] CartonCodes, string Reason, int? ReceivedCount = null);
 public sealed record FactorySupplementHistory(Guid ReceiptId, string ReceiptCode, string OriginalPalletCode,
     string PalletCode, string[] CoveredCodes, string[] ReceivedCodes, string? TraceabilitySyncStatus = null,
-    string? DispatchCode = null);
+    string? DispatchCode = null, int? ClosedDispatchCartonCount = null);
 
 public sealed partial class WarehouseWorkService
 {
@@ -36,9 +36,10 @@ public sealed partial class WarehouseWorkService
 
         var reason = data.Reason?.Trim();
         var codes = data.CartonCodes?.Select(code => code?.Trim() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
-        if (string.IsNullOrWhiteSpace(reason) || reason.Length > 300 || codes.Count == 0 || codes.Contains("") ||
-            codes.Count != data.CartonCodes!.Length || string.IsNullOrWhiteSpace(request.PalletCode))
-            throw PickingOperationException.Validation("Nhập pallet, các tem thực nhận khác nhau và lý do nhận bổ sung.");
+        var byCarton = data.ReceivedCount.HasValue;
+        if (string.IsNullOrWhiteSpace(reason) || reason.Length > 300 || (!byCarton && codes.Count == 0) || codes.Contains("") ||
+            codes.Count != (data.CartonCodes?.Length ?? 0) || string.IsNullOrWhiteSpace(request.PalletCode))
+            throw PickingOperationException.Validation("Nhập dòng hàng, số thùng thực nhận và lý do đối chiếu.");
         Version(original, request.ExpectedVersion);
         var source = await db.Set<FactoryPallet>().AsNoTracking().SingleOrDefaultAsync(row =>
             row.Code == data.OriginalPalletCode && row.ReceiptDocumentId == id, ct)
@@ -51,6 +52,20 @@ public sealed partial class WarehouseWorkService
         foreach (var previous in historyForPallet) outstanding.ExceptWith(previous.CoveredCodes);
 
         var manifest = await factory.ManifestAsync(request.PalletCode.Trim(), ct);
+        if (byCarton && (!IsCartonLine(manifest.Pallet.Code) || manifest.Replacement is null || original.Status != "Posted"))
+            throw PickingOperationException.Conflict("Chọn dòng xuất bù cho phiếu nhập gốc đã ghi sổ.");
+        if (!byCarton && IsCartonLine(manifest.Pallet.Code))
+            throw PickingOperationException.Validation("Nhập số thùng thực nhận cho dòng xuất bù.");
+        if (byCarton)
+        {
+            var received = data.ReceivedCount!.Value;
+            if (received < 0 || received > manifest.Cartons.Length)
+                throw PickingOperationException.Validation("Số thùng đạt vượt số thùng trên dòng xuất bù.");
+            if (received == manifest.Cartons.Length && codes.Count == 0)
+                codes.UnionWith(manifest.Cartons.Select(carton => carton.Code));
+            if (codes.Count != received)
+                throw PickingOperationException.Validation("Khi nhận thiếu, nhập đủ mã thùng thực nhận.");
+        }
         if (manifest.Replacement is { } link && (link.OriginalReceiptId != id || link.OriginalPalletId != source.Id))
             throw PickingOperationException.Conflict("Pallet xuất bù thuộc phiếu nhập hoặc pallet gốc khác.");
         var late = manifest.Pallet.Id == source.Id;
@@ -69,6 +84,8 @@ public sealed partial class WarehouseWorkService
             throw PickingOperationException.Conflict("Có tem đã được ghi tăng tồn trước đó.");
         if (!late && manifest.Replacement is null && matchingCodes.Count > outstanding.Count(originalMissing.Contains))
             throw PickingOperationException.Conflict("Cần pallet có PXN bù liên kết để thay thùng hỏng đã tiêu hủy.");
+        if (byCarton && previouslyReceived is not null)
+            throw PickingOperationException.Conflict("Dòng xuất bù đã được đối chiếu trên phiếu nhập bổ sung.");
         if (!late && previouslyReceived is not null && !matchingCodes.IsSubsetOf(ReceiptInspection
             .Read(previouslyReceived.ReceiptInspectionJson ?? "[]").Where(row => row.Disposition == "Missing").Select(row => row.CartonCode)))
             throw PickingOperationException.Conflict("Chỉ nhận tiếp các tem từng báo thiếu trên pallet thay thế.");
@@ -76,8 +93,9 @@ public sealed partial class WarehouseWorkService
         if (product.Status != "Published" || product.Sku != manifest.Sku)
             throw PickingOperationException.Conflict("Sản phẩm chưa đủ điều kiện nhận bổ sung.");
 
+        var sourceCode = byCarton ? originalBatch.Code : source.Code;
         var supplement = await New("Receipt", "Factory", original.WarehouseId, key, request, actor,
-            $"Nhận bổ sung cho {original.Code} · {source.Code} · {reason}", ct);
+            $"Nhận bổ sung cho {original.Code} · {sourceCode} · {reason}", ct);
         Documents.Add(supplement);
         if (previouslyReceived is not null)
         {
@@ -86,7 +104,7 @@ public sealed partial class WarehouseWorkService
         }
         else
         {
-            if (manifest.Cartons.Length > outstanding.Count)
+            if (!byCarton && manifest.Cartons.Length > outstanding.Count)
                 throw PickingOperationException.Conflict("Số thùng theo phiếu xuất bù vượt phần thiếu còn mở.");
             var inspection = manifest.Cartons.Select(row => matchingCodes.Contains(row.Code)
                 ? new ReceiptCartonInspection(row.Code, "Accepted", null, null)
@@ -100,8 +118,8 @@ public sealed partial class WarehouseWorkService
         var covered = manifest.Replacement is null ? outstanding.Where(originalMissing.Contains) : outstanding;
         var history = new FactorySupplementHistory(supplement.Id, supplement.Code, source.Code, manifest.Pallet.Code,
             late ? matchingCodes.Order().ToArray() : covered.Order().Take(matchingCodes.Count).ToArray(), matchingCodes.Order().ToArray(),
-            DispatchCode: manifest.Replacement?.DispatchCode);
-        db.Add(new FactoryReceiptSupplementSync
+            DispatchCode: manifest.Replacement?.DispatchCode, ClosedDispatchCartonCount: byCarton ? manifest.Cartons.Length : null);
+        if (matchingCodes.Count > 0) db.Add(new FactoryReceiptSupplementSync
         {
             ReceiptDocumentId = supplement.Id, ReceiptCode = supplement.Code, OriginalReceiptDocumentId = original.Id,
             OriginalPalletId = source.Id, ReceivedPalletId = manifest.Pallet.Id, WarehouseId = original.WarehouseId,

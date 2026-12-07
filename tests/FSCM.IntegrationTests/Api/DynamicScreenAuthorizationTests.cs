@@ -21,6 +21,21 @@ namespace FSCM.IntegrationTests.Api;
 public sealed class DynamicScreenAuthorizationTests
 {
     [Fact]
+    public async Task Factory_carton_receipt_uses_the_existing_warehouse_receiving_grant()
+    {
+        using var factory = new IdentityAuthorizationTests.IdentityApiFactory();
+        using var client = factory.CreateClient();
+        var path = $"/api/v1/warehouse-documents/{Guid.NewGuid()}/receive-cartons";
+        var malformedCount = new { expectedVersion = "invalid" };
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(path, malformedCount)).StatusCode);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", factory.CreateToken(factory.WarehouseKeeper));
+        factory.SetPermissions(SystemRoles.WarehouseKeeper, "warehouse-inbound");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path, malformedCount)).StatusCode);
+        factory.SetPermissions(SystemRoles.WarehouseKeeper, "warehouse-inbound", "api:WarehouseDocuments.ReceivePallet");
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, malformedCount)).StatusCode);
+    }
+
+    [Fact]
     public async Task Allocation_comparison_is_available_to_admin_and_returns_a_report_and_validation()
     {
         using var fixture = new IdentityAuthorizationTests.IdentityApiFactory();

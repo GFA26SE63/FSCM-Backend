@@ -166,6 +166,11 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
         TransferReceiptSupplementRequest? TransferSupplement = null);
     public sealed record RemoveCartonRequest(string CartonCode, string? ReplacementCode, string Reason, int ExpectedVersion,
         string? QuarantineLocation = null);
+    [HttpPost("{id:guid}/receive-cartons")]
+    [ActionName(nameof(ReceivePallet))]
+    [Authorize(Policy = "operation:WarehouseDocuments.ReceivePallet")]
+    public async Task<WarehouseWorkResult> ReceiveCartons(Guid id, FactoryCartonCountRequest request, CancellationToken ct) =>
+        await Get(await service.ReceiveFactoryCartonCountAsync(id, request, Actor, Role, ct), ct);
     [HttpGet("{id:guid}/picking-pallet")]
     public Task<WarehousePalletDetail> PickingPallet(Guid id, string code, CancellationToken ct) =>
         service.PickingPalletAsync(id, code, Actor, Role, ct);

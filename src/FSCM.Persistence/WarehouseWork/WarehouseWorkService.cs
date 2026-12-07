@@ -361,7 +361,9 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
                 throw PickingOperationException.Conflict("Phiếu chưa đủ điều kiện ghi sổ.");
             var lines = await Lines.Where(x => x.DocumentId == workId).ToArrayAsync(ct);
             var cartons = await Cartons.Where(x => x.DocumentId == workId).ToArrayAsync(ct);
-            if (lines.Length == 0) throw PickingOperationException.Conflict("Phiếu chưa nhận hàng; quét ít nhất một pallet.");
+            if (lines.Length == 0 && !(d.Reason == "Factory" && d.GoodsReceiptId is null &&
+                (await ExpectationOf(d, ct)) is { AllReceived: true } expectation && expectation.Pallets.All(p => IsCartonLine(p.PalletCode))))
+                throw PickingOperationException.Conflict("Phiếu chưa có kết quả nhận hàng.");
             foreach (var l in lines)
                 if (cartons.Count(x => x.LineId == l.Id && x.ScannedAt.HasValue) != l.Quantity)
                     throw PickingOperationException.Conflict("Phải quét đủ từng carton trên phiếu trước khi ghi sổ.");
@@ -500,7 +502,8 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         var cartonIds = manifest.Cartons.Select(c => c.Id).ToArray();
         var cachedCartonIds = await db.Set<FactoryCarton>().Where(c => cartonIds.Contains(c.Id)).Select(c => c.Id).ToArrayAsync(ct);
         foreach (var carton in manifest.Cartons.Where(c => !cachedCartonIds.Contains(c.Id))) db.Add(carton);
-        await StockFactoryCartonsAsync(d, manifest with { Batch = fb }, accepted, actor, ct);
+        if (accepted.Count > 0 || !IsCartonLine(p.Code))
+            await StockFactoryCartonsAsync(d, manifest with { Batch = fb }, accepted, actor, ct);
         p.ReceiptInspectionJson = inspectionJson;
         p.Status = "Received"; p.ReceiptDocumentId = d.Id; p.ReceivedAt = clock.GetUtcNow(); p.Version++;
         db.Add(new FactoryReceiptSync { PalletId = p.Id, ReceiptDocumentId = d.Id, WarehouseId = d.WarehouseId, ReceivedAt = p.ReceivedAt.Value, ReceiptInspectionJson = inspectionJson });
@@ -540,11 +543,12 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             line = await NewLine(d.Id, batch, 0, ct); line.SourceLotCode = fb.Code; Lines.Add(line);
         }
         line.Quantity += quantity;
-        var storagePallet = accepted.Count > 0 ? await FactoryStoragePallet(d.WarehouseId, manifest.Pallet.Code, ct) : null;
+        var storagePallet = accepted.Count > 0 && !IsCartonLine(manifest.Pallet.Code)
+            ? await FactoryStoragePallet(d.WarehouseId, manifest.Pallet.Code, ct) : null;
         foreach (var c in manifest.Cartons.Where(c => accepted.Contains(c.Code)))
         {
             var label = new BatchQrLabel { Id = Guid.NewGuid(), BatchId = batch.Id, CurrentWarehouseId = d.WarehouseId,
-                QrCode = c.Code, Quantity = 1, Status = QrLabelStatuses.Available, Version = 1, CurrentPalletId = storagePallet!.Id,
+                QrCode = c.Code, Quantity = 1, Status = QrLabelStatuses.Available, Version = 1, CurrentPalletId = storagePallet?.Id,
                 GeneratedAt = fb.CreatedAt, UpdatedAt = clock.GetUtcNow() };
             label.RootLabelId = label.Id; db.BatchQrLabelRecords.Add(label);
             Cartons.Add(new() { Id = Guid.NewGuid(), DocumentId = d.Id, LineId = line.Id, CartonId = c.Code,

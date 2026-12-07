@@ -38,6 +38,7 @@ public sealed partial class WarehouseWorkService
         return Atomic(async () =>
         {
             if (string.IsNullOrWhiteSpace(request.PalletCode)) throw PickingOperationException.Validation("Chọn pallet cần nhận.");
+            if (IsCartonLine(request.PalletCode.Trim())) throw PickingOperationException.Validation("Mở phiếu nhập từ phiếu xuất nhà máy.");
             var manifest = await factory.ManifestAsync(request.PalletCode.Trim(), ct);
             if (manifest.Replacement is not null)
                 throw PickingOperationException.Conflict("Pallet xuất bù phải được nhận bổ sung trên phiếu nhập gốc.");

@@ -10,7 +10,7 @@ public sealed record PalletReceiptReport(string PalletCode, ReceiptCartonInspect
     string[]? MissingCartonCodes = null, FactorySupplementHistory[]? Supplements = null,
     string? ReceiptCode = null, string? ReceiptStatus = null, FactoryReplacementDispatch[]? ReplacementDispatches = null,
     string? BatchCode = null, string[]? ReplacementCartonCodes = null,
-    string[]? OutstandingReplacementCartonCodes = null);
+    string[]? OutstandingReplacementCartonCodes = null, string? Sku = null);
 
 public sealed partial class WarehouseWorkService
 {
@@ -20,6 +20,7 @@ public sealed partial class WarehouseWorkService
         await Access(d.WarehouseId, actor, role, ct);
         if (d.Kind != "Receipt" || d.Reason != "Factory" || d.GoodsReceiptId != null || d.Status != "Open")
             throw PickingOperationException.Conflict("Chỉ kiểm đếm trên phiếu nhập nhà máy đang mở.");
+        if (IsCartonLine(code.Trim())) throw PickingOperationException.Validation("Nhập số thùng theo dòng phiếu xuất.");
         var manifest = await factory.ManifestAsync(code.Trim(), ct);
         if (manifest.Replacement is not null)
             throw PickingOperationException.Conflict("Pallet xuất bù phải được nhận bổ sung trên phiếu nhập gốc.");
@@ -35,6 +36,7 @@ public sealed partial class WarehouseWorkService
         if (d.Kind != "Receipt" || d.Reason != "Factory" || d.GoodsReceiptId != null)
             throw PickingOperationException.Conflict("Phiếu không nhận pallet nhà máy.");
         if (request.Cartons is null || string.IsNullOrWhiteSpace(request.PalletCode)) throw PickingOperationException.Validation("Thiếu pallet hoặc kết quả kiểm đếm.");
+        if (IsCartonLine(request.PalletCode.Trim())) throw PickingOperationException.Validation("Nhập số thùng theo dòng phiếu xuất.");
         await RequireReceiptScan(id, request, actor, ct);
         var alreadyReceived = await db.Set<FactoryPallet>().AnyAsync(p => p.Code == request.PalletCode.Trim()
             && p.ReceiptDocumentId == id && p.Status == "Received", ct);
@@ -67,8 +69,8 @@ public sealed partial class WarehouseWorkService
         var legacyCartons = legacyRows.ToLookup(row => row.PalletId, row => new ReceiptCartonInspection(
             row.CartonId, row.ReceiptDisposition ?? "Accepted", row.ReceiptReason, row.QuarantineLocation));
         var batchIds = pallets.Select(pallet => pallet.ProductionBatchId).Distinct().ToArray();
-        var batchCodes = await db.Set<FactoryProductionBatch>().AsNoTracking().Where(batch => batchIds.Contains(batch.Id))
-            .ToDictionaryAsync(batch => batch.Id, batch => batch.Code, ct);
+        var batches = await db.Set<FactoryProductionBatch>().AsNoTracking().Where(batch => batchIds.Contains(batch.Id))
+            .ToDictionaryAsync(batch => batch.Id, ct);
         var canReplace = d.Kind == "Receipt" && d.Reason == "Factory" && d.Status is "Open" or "Posted" &&
             !d.OperationKey.StartsWith("factory-supplement:") && d.GoodsReceiptId is null;
         var disposedCodes = canReplace && d.Status == "Posted" ? await FactoryDisposedCartonsAsync(pallets, ct) : [];
@@ -96,8 +98,8 @@ public sealed partial class WarehouseWorkService
                 ? ReplacementCartonCodes(cartons, disposedCodes).ToArray() : [];
             return new PalletReceiptReport(pallet.Code, cartons, missing, received, d.Code, d.Status,
                 dispatches.Where(row => row.OriginalPalletId == pallet.Id).ToArray(),
-                batchCodes.GetValueOrDefault(pallet.ProductionBatchId), replacement,
-                replacement.Except(received.SelectMany(row => row.CoveredCodes)).ToArray());
+                batches.GetValueOrDefault(pallet.ProductionBatchId)?.Code, replacement,
+                replacement.Except(received.SelectMany(row => row.CoveredCodes)).ToArray(), batches.GetValueOrDefault(pallet.ProductionBatchId)?.Sku);
         }).ToArray();
     }
 }
