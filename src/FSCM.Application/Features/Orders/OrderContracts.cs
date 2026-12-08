@@ -299,6 +299,7 @@ public sealed record OrderTimelineResult(
 public static class OrderStatuses
 {
     public const string Allocating = "Allocating";
+    public const string AwaitingAllocationApproval = "AwaitingAllocationApproval";
     public const string Quoted = "Quoted";
     public const string AllocationFailed = "AllocationFailed";
     public const string OutOfStock = "OutOfStock";

@@ -381,8 +381,17 @@ namespace FSCM.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb");
 
+                    b.Property<DateTimeOffset?>("ApprovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ApprovedByUserId")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("AttemptNumber")
                         .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("BatchCutoffAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
@@ -425,6 +434,8 @@ namespace FSCM.Persistence.Migrations
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("BatchCutoffAt");
 
                     b.HasIndex("RetryOfAllocationRunId");
 
@@ -3549,7 +3560,7 @@ namespace FSCM.Persistence.Migrations
                     b.Property<Guid>("SalesOrderId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("SalesOrderQuoteId")
+                    b.Property<Guid?>("SalesOrderQuoteId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("Status")
@@ -5060,7 +5071,7 @@ namespace FSCM.Persistence.Migrations
                         {
                             t.HasCheckConstraint("CK_SALES_ORDER_PaymentMethod", "\"PaymentMethod\" IS NULL OR \"PaymentMethod\" BETWEEN 0 AND 1");
 
-                            t.HasCheckConstraint("CK_SALES_ORDER_Status", "\"Status\" BETWEEN 0 AND 15");
+                            t.HasCheckConstraint("CK_SALES_ORDER_Status", "\"Status\" BETWEEN 0 AND 16");
                         });
                 });
 

@@ -64,7 +64,8 @@ public sealed class RealTimeRecoveryTests
             NetReservedQuantity = 0m;
             throw conflict ? new AllocationConcurrencyException("conflict") : new InvalidOperationException("interrupted");
         }
-        public Task MarkFailedAsync(Guid order, Guid actor, string status, string reason, DateTimeOffset now, CancellationToken ct)
+        public Task MarkFailedAsync(Guid order, Guid actor, string status, string reason, DateTimeOffset now, CancellationToken ct,
+            DateTimeOffset? cutoff = null)
         {
             MarkFailedCalls++;
             FailedOrderId = order;

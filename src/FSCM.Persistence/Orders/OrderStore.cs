@@ -186,7 +186,8 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
 
     public Task<OrderView?> FindByCodeAsync(
         string orderCode, bool forUpdate, CancellationToken cancellationToken) =>
-        LoadAsync(dbContext.SalesOrderRecords.Where(item => item.OrderCode == orderCode), forUpdate, cancellationToken);
+        LoadAsync(dbContext.SalesOrderRecords.Where(item => item.OrderCode == orderCode ||
+            dbContext.PurchaseOrderRecords.Any(po => po.SalesOrderId == item.Id && po.PurchaseOrderCode == orderCode)), forUpdate, cancellationToken);
 
     public async Task<(IReadOnlyCollection<OrderView> Items, int TotalCount)> ListAsync(
         Guid actorUserId,
@@ -201,6 +202,7 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
         {
             var search = filter.Search.Trim().ToUpper();
             query = query.Where(item => item.OrderCode.ToUpper().Contains(search) ||
+                dbContext.PurchaseOrderRecords.Any(po => po.SalesOrderId == item.Id && po.PurchaseOrderCode.ToUpper().Contains(search)) ||
                 item.RetailerCodeSnapshot.ToUpper().Contains(search) ||
                 item.RetailerNameSnapshot.ToUpper().Contains(search));
         }
@@ -282,6 +284,7 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
         };
 
     public void AddOrder(SalesOrder order) => dbContext.SalesOrderRecords.Add(order);
+    public void AddPurchaseOrder(PurchaseOrder order) => dbContext.PurchaseOrderRecords.Add(order);
     public void AddLine(SalesOrderLine line) => dbContext.SalesOrderLineRecords.Add(line);
     public void AddAllocation(Allocation allocation) => dbContext.AllocationRecords.Add(allocation);
     public void AddPromotion(OrderPromotion promotion) => dbContext.OrderPromotionRecords.Add(promotion);

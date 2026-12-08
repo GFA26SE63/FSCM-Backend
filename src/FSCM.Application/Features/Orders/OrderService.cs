@@ -5,6 +5,7 @@ using System.Text.Json;
 using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Picking;
+using FSCM.Application.Features.Quotes;
 using FSCM.Application.Features.Payments;
 using FSCM.Application.Features.Notifications;
 using FSCM.Application.Features.Loyalty;
@@ -71,6 +72,8 @@ public sealed class OrderService(
         await EnsureServiceRadiusAsync(normalized.RetailerId, normalized.Lines, cancellationToken);
 
         var orderCode = await store.NextOrderCodeAsync(cancellationToken);
+        var retailerPo = actorRole == SystemRoles.Retailer;
+        if (retailerPo) orderCode = "PO-" + orderCode[3..];
         var plan = await BuildCaptureAsync(
             normalized, retailerContext, salesUserId, orderCode, requestHash, now, cancellationToken,
             actorRole == SystemRoles.Sales ? salesUserId : retailerContext.ResponsibleSalesUserId);
@@ -78,7 +81,7 @@ public sealed class OrderService(
         {
             await store.ExecuteInTransactionAsync(async transactionCancellationToken =>
             {
-                Persist(plan);
+                Persist(plan, retailerPo);
                 await store.SaveChangesAsync(transactionCancellationToken);
             }, cancellationToken);
         }
@@ -93,7 +96,7 @@ public sealed class OrderService(
         }
 
         store.ClearTracking();
-        if (realTimeAllocationService is not null)
+        if (!retailerPo && realTimeAllocationService is not null)
             await realTimeAllocationService.AllocateAsync(plan.Order.Id, salesUserId, cancellationToken);
         return await GetAsync(plan.Order.Id, salesUserId, actorRole, cancellationToken);
     }
@@ -288,7 +291,7 @@ public sealed class OrderService(
 
     private async Task ResumeAllocationAsync(SalesOrder order, Guid actor, CancellationToken ct)
     {
-        if (realTimeAllocationService is not null && order.Status is
+        if (!order.OrderCode.StartsWith("PO-", StringComparison.Ordinal) && realTimeAllocationService is not null && order.Status is
             (OrderStatuses.Allocating or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict))
         {
             store.ClearTracking();
@@ -302,6 +305,24 @@ public sealed class OrderService(
         if (view.Order.Status is not (OrderStatuses.Allocating or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict))
             return MaskForRole(ToDetail(view), role);
         EnsureOrderVersion(view.Order, version);
+        if (view.Order.OrderCode.StartsWith("PO-", StringComparison.Ordinal))
+        {
+            if (view.Order.Status == OrderStatuses.Allocating) return MaskForRole(ToDetail(view), role);
+            await store.ExecuteInTransactionAsync(async token =>
+            {
+                await store.LockOrderAsync(orderId, token);
+                var tracked = await store.FindAsync(orderId, true, token)
+                    ?? throw OrderOperationException.NotFound("Không tìm thấy PO.");
+                EnsureOrderVersion(tracked.Order, version);
+                var fromStatus = tracked.Order.Status;
+                var now = timeProvider.GetUtcNow();
+                ApplyTransition(tracked.Order, OrderStatuses.Allocating, actor, null, now);
+                store.AddHistory(NewHistory(orderId, fromStatus, OrderStatuses.Allocating, actor, "Đưa PO về đợt phân bổ kế tiếp.", now));
+                await store.SaveChangesAsync(token);
+            }, ct);
+            store.ClearTracking();
+            return await GetAsync(orderId, actor, role, ct);
+        }
         if (realTimeAllocationService is null) throw OrderOperationException.Conflict("Allocation service is unavailable.");
         await ResumeAllocationAsync(view.Order, actor, ct);
         return await GetAsync(orderId, actor, role, ct);
@@ -422,9 +443,7 @@ public sealed class OrderService(
                 throw OrderOperationException.Forbidden("Sales can only withdraw their own allocating or out-of-stock order.");
             }
 
-            // A shortage is also pre-commit: allocation did not reserve a partial order.
-            // Once Quoted (reservation held), the retailer rejects the quote instead.
-            if (view.Order.Status != OrderStatuses.Allocating && !salesShortage)
+            if (view.Order.Status is not (OrderStatuses.Allocating or OrderStatuses.AwaitingAllocationApproval) && !salesShortage)
             {
                 throw OrderOperationException.Conflict(
                     "Only an order that has not been quoted can be withdrawn; reject the quote instead.");
@@ -652,9 +671,17 @@ public sealed class OrderService(
         return new(order, lines, promotions, history, audit);
     }
 
-    private void Persist(CapturePlan plan)
+    private void Persist(CapturePlan plan, bool retailerPo = false)
     {
         store.AddOrder(plan.Order);
+        if (retailerPo)
+            store.AddPurchaseOrder(new()
+            {
+                Id = Guid.NewGuid(), SalesOrderId = plan.Order.Id, PurchaseOrderCode = plan.Order.OrderCode,
+                Status = PurchaseOrderStatuses.Requested, PaymentMethod = plan.Order.PaymentMethod ?? OrderPaymentMethods.Prepaid,
+                IssuedByUserId = plan.Order.CreatedByUserId,
+                IssuedAt = plan.Order.CreatedAt, CreatedAt = plan.Order.CreatedAt, UpdatedAt = plan.Order.CreatedAt, Version = 1
+            });
         foreach (var line in plan.Lines) store.AddLine(line);
         foreach (var promotion in plan.Promotions) store.AddPromotion(promotion);
         store.AddHistory(plan.History);
@@ -856,7 +883,7 @@ public sealed class OrderService(
             Lines = detail.Lines.Select(line => line with
             {
                 Mlor = maskedMlor,
-                Allocations = line.Allocations.Select(allocation => allocation with
+                Allocations = detail.Status == OrderStatuses.AwaitingAllocationApproval ? [] : line.Allocations.Select(allocation => allocation with
                 {
                     DistanceMeters = 0,
                     ShelfLifeScore = 0,
@@ -1026,6 +1053,7 @@ public sealed class OrderService(
     {
         OrderStatuses.Withdrawn or OrderStatuses.QuoteRejected or OrderStatuses.QuoteExpired => "NotApplicable",
         OrderStatuses.Allocating => "Allocating",
+        OrderStatuses.AwaitingAllocationApproval => "AwaitingApproval",
         OrderStatuses.OutOfStock or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict => "Failed",
         _ => "Allocated"
     };
@@ -1072,6 +1100,7 @@ public sealed class OrderService(
     private static readonly HashSet<string> OrderStatusSet =
     [
         OrderStatuses.Allocating,
+        OrderStatuses.AwaitingAllocationApproval,
         OrderStatuses.Quoted,
         OrderStatuses.AllocationFailed,
         OrderStatuses.OutOfStock,

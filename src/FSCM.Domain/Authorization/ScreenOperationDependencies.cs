@@ -22,7 +22,8 @@ public static class ScreenOperationDependencies
             .Where(mapping => role is SystemRoles.Admin or SystemRoles.Operator ||
                 (mapping.Api is not ("api:Payments.ListPayOsReconciliations" or "api:Payments.ResolvePayOsReconciliation") &&
                  mapping.Api is not ("api:WarehouseDocuments.PreviewPickingLotPrice" or "api:BusinessReports.PickingLotDifferences") &&
-                 !mapping.Api.StartsWith("api:ProductionRecalls.", StringComparison.Ordinal)))
+                 !mapping.Api.StartsWith("api:ProductionRecalls.", StringComparison.Ordinal) &&
+                 !mapping.Api.StartsWith("api:PurchaseOrderBatches.", StringComparison.Ordinal)))
             .Select(mapping =>
             new FSCM.Domain.Entities.ScreenApiMapping
             { BusinessRole = role, ScreenCode = mapping.Screen, ApiCode = mapping.Api })).ToArray();
@@ -61,6 +62,7 @@ public static class ScreenOperationDependencies
             ? ["mobile-rt-order-create"] : ["mobile-sales-order-create"],
         "Orders" or "Quotes" => Orders(role),
         "Allocation" => ["allocation", "orders", "warehouse-outbound", "mobile-wk-picking"],
+        "PurchaseOrderBatches" => ["allocation"],
         "Payments" when action is "ListPayOsReconciliations" or "ResolvePayOsReconciliation" => ["debts"],
         "Payments" => Payments(role),
         "RetailerReceivables" => ["mobile-rt-payments"],

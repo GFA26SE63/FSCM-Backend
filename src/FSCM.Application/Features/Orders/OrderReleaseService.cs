@@ -13,11 +13,7 @@ public sealed record OrderReleaseOutcome(
 /// Gives back everything an order was holding, so a cancelled order stops standing between live
 /// stock and the next run (F94).
 ///
-/// Two models can hold stock in this schema: the older per-order <c>Allocation</c> and an
-/// allocation made by a daily run. Nothing writes the older one any more - every order that goes
-/// through a run holds its stock through <c>AllocationRunAllocation</c> instead - so a release that
-/// only walks the order's own allocation rows walks an empty list and silently frees nothing. That
-/// is what this service exists to do properly.
+/// Tentative allocations are closed independently of the active reservations that affect stock.
 ///
 /// Releasing has to be part of the same transaction as the cancellation. An order marked cancelled
 /// whose stock is still held is worse than either half alone: the quantity is invisible to the next
@@ -42,6 +38,7 @@ public sealed class OrderReleaseService(IOrderReleaseStore store, TimeProvider t
         CancellationToken cancellationToken)
     {
         var removed = await RemoveFromPickingSheetsAsync(salesOrderId, cancellationToken);
+        await store.LeaveTentativePlanAsync(salesOrderId, cancellationToken);
         var held = await store.ListHeldAllocationsAsync(salesOrderId, cancellationToken);
         var now = timeProvider.GetUtcNow();
         var quantity = 0m;

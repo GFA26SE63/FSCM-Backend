@@ -9,11 +9,25 @@ namespace FSCM.Persistence.AllocationRuns;
 public sealed class RealTimeAllocationStore(AppDbContext db) : IRealTimeAllocationStore
 {
     public async Task<IReadOnlyCollection<(Guid Id, Guid Actor)>> ListRecoverableAsync(DateTimeOffset before, CancellationToken ct) =>
-        (await db.SalesOrderRecords.AsNoTracking().Where(o => o.Status == OrderStatuses.Allocating && o.UpdatedAt < before)
+        (await db.SalesOrderRecords.AsNoTracking().Where(o => o.Status == OrderStatuses.Allocating &&
+                !o.OrderCode.StartsWith("PO-") && o.UpdatedAt < before)
             .OrderBy(o => o.UpdatedAt).ThenBy(o => o.Id).Take(50).Select(o => new { o.Id, o.CreatedByUserId }).ToArrayAsync(ct))
             .Select(o => (o.Id, o.CreatedByUserId)).ToArray();
 
-    public async Task MarkFailedAsync(Guid orderId, Guid actorId, string status, string reason, DateTimeOffset now, CancellationToken ct)
+    public async Task<IReadOnlyDictionary<Guid, decimal>> PlannedQuantitiesAsync(DateTimeOffset cutoff, Guid[] batchIds, CancellationToken ct) =>
+        await (from allocation in db.AllocationRecords.AsNoTracking()
+            join line in db.SalesOrderLineRecords on allocation.SalesOrderLineId equals line.Id
+            join order in db.SalesOrderRecords on line.SalesOrderId equals order.Id
+            where allocation.Status == "Tentative" && batchIds.Contains(allocation.BatchId)
+                && (order.Status == OrderStatuses.AwaitingAllocationApproval || order.Status == OrderStatuses.Quoted)
+                && db.AllocationRunRecords.Any(run => run.SalesOrderId == order.Id && run.BatchCutoffAt == cutoff
+                    && run.Status == AllocationRunStatuses.Succeeded)
+            group allocation by allocation.BatchId into batch
+            select new { BatchId = batch.Key, Quantity = batch.Sum(row => row.AllocatedQuantity) })
+            .ToDictionaryAsync(row => row.BatchId, row => row.Quantity, ct);
+
+    public async Task MarkFailedAsync(Guid orderId, Guid actorId, string status, string reason, DateTimeOffset now, CancellationToken ct,
+        DateTimeOffset? cutoff = null)
     {
         await ExecuteInTransactionAsync(async token =>
         {
@@ -27,7 +41,7 @@ public sealed class RealTimeAllocationStore(AppDbContext db) : IRealTimeAllocati
             db.AllocationRunRecords.Add(new AllocationRun { Id = Guid.NewGuid(), SalesOrderId = orderId,
                 RunCode = $"ALT-{order.OrderCode}-{attempt:00}", AttemptNumber = attempt,
                 Status = status == OrderStatuses.AllocationConflict ? "Conflict" : "TechnicalFailed",
-                FailureReason = reason, TechnicalErrorCode = status, StartedAt = now, CompletedAt = now,
+                FailureReason = reason, TechnicalErrorCode = status, StartedAt = now, CompletedAt = now, BatchCutoffAt = cutoff,
                 AlgorithmSettings = "{}", Version = 1, CreatedAt = now, UpdatedAt = now });
             db.OrderStatusHistoryRecords.Add(new() { Id = Guid.NewGuid(), SalesOrderId = orderId,
                 FromStatus = old, ToStatus = status, ChangedByUserId = actorId, Reason = reason, ChangedAt = now });

@@ -7,7 +7,7 @@ public sealed class PurchaseOrder
     public Guid Id { get; set; }
     public string PurchaseOrderCode { get; set; } = string.Empty;
     public Guid SalesOrderId { get; set; }
-    public Guid SalesOrderQuoteId { get; set; }
+    public Guid? SalesOrderQuoteId { get; set; }
     public string Status { get; set; } = string.Empty;
     public string PaymentMethod { get; set; } = string.Empty;
     public DateTimeOffset IssuedAt { get; set; }

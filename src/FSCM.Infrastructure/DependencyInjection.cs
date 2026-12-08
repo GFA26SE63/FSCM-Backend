@@ -51,12 +51,12 @@ public static class DependencyInjection
         services.AddSingleton<IImageStorage, AzureBlobImageStorage>();
 
         services.AddHostedService<DateTrackerHostedService>();
-        // Review 2 flow allocates each SO in real time. The legacy scheduled run still targets
-        // archived RUN_* tables and must not start alongside real-time reservation.
+        // The legacy daily worker targets archived RUN_* tables. Retailer POs use the batch worker below.
         services.Configure<AllocationRunOptions>(configuration.GetSection(AllocationRunOptions.SectionName));
         services.AddHostedService<InventoryOutboxHostedService>();
         services.AddHostedService<OrderDeadlineHostedService>();
         services.AddHostedService<AllocationRecoveryHostedService>();
+        services.AddHostedService<PurchaseOrderBatchHostedService>();
         services.AddSingleton<IPayOsGateway>(_ => new PayOsGateway(configuration));
 
         services.AddHttpClient("OpenAI", client =>

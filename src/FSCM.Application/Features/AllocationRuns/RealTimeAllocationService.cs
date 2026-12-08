@@ -30,9 +30,12 @@ public sealed record RealTimeAllocationContext(SalesOrder Order, IReadOnlyCollec
 
 public interface IRealTimeAllocationStore
 {
+    Task<IReadOnlyDictionary<Guid, decimal>> PlannedQuantitiesAsync(DateTimeOffset cutoff, Guid[] batchIds, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyDictionary<Guid, decimal>>(new Dictionary<Guid, decimal>());
     Task<IReadOnlyCollection<(Guid Id, Guid Actor)>> ListRecoverableAsync(DateTimeOffset before, CancellationToken ct) =>
         Task.FromResult<IReadOnlyCollection<(Guid, Guid)>>([]);
-    Task MarkFailedAsync(Guid orderId, Guid actorId, string status, string reason, DateTimeOffset now, CancellationToken ct) => Task.CompletedTask;
+    Task MarkFailedAsync(Guid orderId, Guid actorId, string status, string reason, DateTimeOffset now, CancellationToken ct,
+        DateTimeOffset? cutoff = null) => Task.CompletedTask;
     Task<RealTimeAllocationContext?> LoadForUpdateAsync(Guid orderId, CancellationToken cancellationToken);
     Task<(string OrderCode, string Status)> ReadOrderStateAsync(
         Guid orderId, CancellationToken cancellationToken);
@@ -60,17 +63,23 @@ public sealed class RealTimeAllocationService(
     OrderNotificationService? notifications = null,
     ILogger<RealTimeAllocationService>? logger = null,
     IWarehouseConfigurationStore? configurations = null)
-    : IRealTimeAllocationService
+    : IRealTimeAllocationService, IPurchaseOrderPlanner
 {
-    public async Task AllocateAsync(Guid orderId, Guid actorUserId, CancellationToken cancellationToken)
+    public Task AllocateAsync(Guid orderId, Guid actorUserId, CancellationToken cancellationToken) =>
+        AllocateAsync(orderId, actorUserId, null, cancellationToken);
+
+    Task IPurchaseOrderPlanner.PlanPurchaseOrderAsync(Guid orderId, Guid actorUserId, DateTimeOffset cutoff, CancellationToken cancellationToken) =>
+        AllocateAsync(orderId, actorUserId, cutoff, cancellationToken);
+
+    private async Task AllocateAsync(Guid orderId, Guid actorUserId, DateTimeOffset? cutoff, CancellationToken cancellationToken)
     {
         for (var attempt = 1; attempt <= 3; attempt++)
         {
             try
             {
-                await store.ExecuteInTransactionAsync(token => AllocateOnceAsync(orderId, actorUserId, token), cancellationToken);
+                await store.ExecuteInTransactionAsync(token => AllocateOnceAsync(orderId, actorUserId, cutoff, token), cancellationToken);
                 store.ClearTracking();
-                if (notifications is not null)
+                if (cutoff is null && notifications is not null)
                 {
                     var state = await store.ReadOrderStateAsync(orderId, cancellationToken);
                     if (state.Status == OrderStatuses.Quoted)
@@ -101,7 +110,7 @@ public sealed class RealTimeAllocationService(
                 await store.MarkFailedAsync(orderId, actorUserId,
                     e is AllocationConcurrencyException ? OrderStatuses.AllocationConflict : OrderStatuses.AllocationFailed,
                     e is AllocationConcurrencyException ? "Tồn kho thay đổi sau 3 lần thử. Gửi lại yêu cầu để phân bổ lại."
-                        : "Không thể hoàn tất phân bổ. Gửi lại yêu cầu để thử lại.", timeProvider.GetUtcNow(), cancellationToken);
+                        : "Không thể hoàn tất phân bổ. Gửi lại yêu cầu để thử lại.", timeProvider.GetUtcNow(), cancellationToken, cutoff);
                 return;
             }
         }
@@ -109,11 +118,14 @@ public sealed class RealTimeAllocationService(
         throw new AllocationConcurrencyException("Allocation conflicted three times.");
     }
 
-    private async Task AllocateOnceAsync(Guid orderId, Guid actorUserId, CancellationToken cancellationToken)
+    private async Task AllocateOnceAsync(Guid orderId, Guid actorUserId, DateTimeOffset? cutoff, CancellationToken cancellationToken)
     {
         var context = await store.LoadForUpdateAsync(orderId, cancellationToken)
             ?? throw new InvalidOperationException("Sales order was not found for allocation.");
         if (context.Order.Status is not (OrderStatuses.Allocating or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict)) return;
+        var isPurchaseOrder = context.Order.OrderCode.StartsWith("PO-", StringComparison.Ordinal);
+        if (isPurchaseOrder != cutoff.HasValue || cutoff.HasValue && (context.Order.UpdatedAt > cutoff.Value ||
+            context.Order.Status != OrderStatuses.Allocating)) return;
 
         var now = timeProvider.GetUtcNow();
         var weights = await policy.WeightsAsync(cancellationToken);
@@ -122,7 +134,7 @@ public sealed class RealTimeAllocationService(
         var run = new AllocationRun
         {
             Id = Guid.NewGuid(), RunCode = $"ALT-{context.Order.OrderCode}-{context.NextAttemptNumber:00}",
-            SalesOrderId = context.Order.Id, AttemptNumber = context.NextAttemptNumber,
+            SalesOrderId = context.Order.Id, AttemptNumber = context.NextAttemptNumber, BatchCutoffAt = cutoff,
             Status = AllocationRunStatuses.Processing, AlgorithmSettings = "{\"mode\":\"fefo-weighted-greedy\"}",
             StartedAt = now, Version = 1, CreatedAt = now, UpdatedAt = now
         };
@@ -130,7 +142,11 @@ public sealed class RealTimeAllocationService(
 
         var selected = new List<(SalesOrderLine Line, AllocationDecision Decision)>();
         // Capture the same issuable quantity shown on the batch before this run reserves any stock.
-        var remainingByBatch = context.Candidates.ToDictionary(item => item.Batch.Id, item => item.IssuableQuantityAt(now));
+        var planned = cutoff is DateTimeOffset slot
+            ? await store.PlannedQuantitiesAsync(slot, context.Candidates.Select(item => item.Batch.Id).ToArray(), cancellationToken)
+            : new Dictionary<Guid, decimal>();
+        var remainingByBatch = context.Candidates.ToDictionary(item => item.Batch.Id,
+            item => Math.Max(0, item.IssuableQuantityAt(now) - planned.GetValueOrDefault(item.Batch.Id)));
         foreach (var line in context.Lines.OrderBy(item => item.LineNumber))
         {
             var productCandidates = context.Candidates
@@ -167,7 +183,7 @@ public sealed class RealTimeAllocationService(
             foreach (var decision in result.Allocations) { selected.Add((line, decision)); remainingByBatch[decision.BatchId] -= decision.Quantity; }
         }
 
-        foreach (var group in selected.GroupBy(item => item.Decision.BatchId))
+        foreach (var group in selected.Where(_ => !isPurchaseOrder).GroupBy(item => item.Decision.BatchId))
         {
             var candidate = context.Candidates.Single(item => item.Batch.Id == group.Key);
             var quantity = group.Sum(item => item.Decision.Quantity);
@@ -228,7 +244,7 @@ public sealed class RealTimeAllocationService(
                 DiscountSourceCode = priced.ShelfLifeDiscountPerUnit > 0
                     ? $"HSD-V{priced.DiscountTableVersion}"
                     : row.Line.DiscountSourceCode,
-                Status = AllocationInventoryStatuses.Reserved, CreatedAt = now,
+                Status = isPurchaseOrder ? AllocationInventoryStatuses.Tentative : AllocationInventoryStatuses.Reserved, CreatedAt = now,
                 PostPromotionUnitPrice = priced.BaseNetUnitPrice,
                 ShelfLifeDiscountPerUnit = priced.ShelfLifeDiscountPerUnit,
                 RemainingShelfLifePercent = priced.RemainingPercent,
@@ -240,6 +256,7 @@ public sealed class RealTimeAllocationService(
                 PricedAt = now
             };
             store.AddAllocation(allocation);
+            if (isPurchaseOrder) continue;
             store.AddReservation(new Reservation { Id = Guid.NewGuid(), AllocationId = allocation.Id, BatchId = allocation.BatchId, Quantity = allocation.AllocatedQuantity, Status = ReservationStatuses.Active, ReservedAt = now });
             store.AddTransaction(new InventoryTransaction { Id = Guid.NewGuid(), BatchId = allocation.BatchId, WarehouseId = allocation.WarehouseId, ProductId = row.Line.ProductId, CreatedByUserId = actorUserId, TransactionType = InventoryTransactionTypes.OrderReserve, SourceType = InventoryTransactionSourceTypes.Allocation, SourceId = allocation.Id, ReferenceCode = run.RunCode, ReservedQuantityDelta = allocation.AllocatedQuantity, PhysicalQuantityAfter = candidate.Balance.PhysicalQuantity, ReservedQuantityAfter = candidate.Balance.ReservedQuantity, AvailableQuantityAfter = candidate.Balance.AvailableQuantity, Note = "Đặt trước tồn kho tự động theo SO", OccurredAt = now });
         }
@@ -262,7 +279,7 @@ public sealed class RealTimeAllocationService(
                     .Select(item => $"HSD-V{item.DiscountTableVersion}")
                     .Distinct());
             }
-            line.FinalPricePendingAllocation = false;
+            line.FinalPricePendingAllocation = isPurchaseOrder;
             line.EstimatedArrivalAt = selected.Where(item => item.Line.Id == line.Id)
                 .Max(item => item.Decision.EstimatedArrivalAt);
         }
@@ -270,9 +287,18 @@ public sealed class RealTimeAllocationService(
         context.Order.SubtotalAmount = context.Lines.Sum(item => item.GrossAmount);
         context.Order.DiscountAmount = context.Lines.Sum(item => item.DiscountAmount);
         context.Order.FinalAmount = context.Lines.Sum(item => item.NetAmount);
-        context.Order.Status = OrderStatuses.Quoted; context.Order.FinalPricePendingAllocation = false;
+        context.Order.Status = isPurchaseOrder ? OrderStatuses.AwaitingAllocationApproval : OrderStatuses.Quoted;
+        context.Order.FinalPricePendingAllocation = isPurchaseOrder;
         context.Order.Version++; context.Order.UpdatedAt = now;
         run.Status = AllocationRunStatuses.Succeeded; run.CompletedAt = now; run.SnapshotCompletedAt = now; run.UpdatedAt = now;
+        if (isPurchaseOrder)
+        {
+            store.AddHistory(History(context.Order.Id, OrderStatuses.Allocating, context.Order.Status,
+                actorUserId, "Đã lập phương án phân bổ theo đợt.", now));
+            await store.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
         var quoteWindow = configurations is null ? null : await configurations.FindCurrentConfigurationAsync(
             BusinessConfigurationKeys.QuoteResponseWindowMinutes, cancellationToken);
         var responseMinutes = quoteWindow is null

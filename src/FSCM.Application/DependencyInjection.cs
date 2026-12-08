@@ -45,7 +45,9 @@ public static class DependencyInjection
         services.AddScoped<AllocationDeliveryGuard>();
         services.AddScoped<AllocationPlanner>();
         services.AddScoped<AllocationPricingService>();
-        services.AddScoped<IRealTimeAllocationService, RealTimeAllocationService>();
+        services.AddScoped<RealTimeAllocationService>();
+        services.AddScoped<IRealTimeAllocationService>(sp => sp.GetRequiredService<RealTimeAllocationService>());
+        services.AddScoped<IPurchaseOrderPlanner>(sp => sp.GetRequiredService<RealTimeAllocationService>());
         services.AddScoped<ImageUploadService>();
         services.AddScoped<WriteOffService>();
         services.AddScoped<CatalogService>();
