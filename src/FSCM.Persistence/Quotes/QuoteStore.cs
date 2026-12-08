@@ -1,6 +1,7 @@
 using FSCM.Application.Features.Quotes;
 using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.Inventory;
+using FSCM.Application.Features.Orders;
 using FSCM.Domain.Allocation;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
@@ -26,10 +27,11 @@ public sealed class QuoteStore(AppDbContext db) : IQuoteStore
         var order = await db.SalesOrderRecords.SingleAsync(item => item.Id == quote.SalesOrderId, ct);
         var retailer = await db.RetailerRecords.AsNoTracking()
             .SingleAsync(item => item.Id == order.RetailerId, ct);
-        var purchaseOrder = quote.PurchaseOrderId.HasValue
-            ? await db.PurchaseOrderRecords.AsNoTracking()
-                .SingleOrDefaultAsync(item => item.Id == quote.PurchaseOrderId.Value, ct)
-            : null;
+        var purchaseOrder = OrderRequestCodes.IsPending(order.OrderCode)
+            ? await db.PurchaseOrderRecords.SingleOrDefaultAsync(item => item.SalesOrderId == order.Id, ct)
+            : quote.PurchaseOrderId.HasValue
+                ? await db.PurchaseOrderRecords.SingleOrDefaultAsync(item => item.Id == quote.PurchaseOrderId.Value, ct)
+                : null;
         return new QuoteView(quote, order, retailer, purchaseOrder);
     }
 

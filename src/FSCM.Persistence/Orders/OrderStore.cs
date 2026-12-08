@@ -185,9 +185,15 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
         LoadAsync(dbContext.SalesOrderRecords.Where(item => item.Id == orderId), forUpdate, cancellationToken);
 
     public Task<OrderView?> FindByCodeAsync(
-        string orderCode, bool forUpdate, CancellationToken cancellationToken) =>
-        LoadAsync(dbContext.SalesOrderRecords.Where(item => item.OrderCode == orderCode ||
+        string orderCode, bool forUpdate, CancellationToken cancellationToken)
+    {
+        var salesCode = orderCode.StartsWith(OrderRequestCodes.Prefix, StringComparison.Ordinal)
+            ? "SO-" + orderCode[3..]
+            : null;
+        return LoadAsync(dbContext.SalesOrderRecords.Where(item => item.OrderCode == orderCode ||
+            (salesCode != null && item.OrderCode == salesCode) ||
             dbContext.PurchaseOrderRecords.Any(po => po.SalesOrderId == item.Id && po.PurchaseOrderCode == orderCode)), forUpdate, cancellationToken);
+    }
 
     public async Task<(IReadOnlyCollection<OrderView> Items, int TotalCount)> ListAsync(
         Guid actorUserId,
@@ -201,7 +207,11 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
         if (!string.IsNullOrWhiteSpace(filter.Search))
         {
             var search = filter.Search.Trim().ToUpper();
+            var salesCode = search.StartsWith(OrderRequestCodes.Prefix, StringComparison.Ordinal)
+                ? "SO-" + search[3..]
+                : null;
             query = query.Where(item => item.OrderCode.ToUpper().Contains(search) ||
+                (salesCode != null && item.OrderCode.StartsWith(salesCode)) ||
                 dbContext.PurchaseOrderRecords.Any(po => po.SalesOrderId == item.Id && po.PurchaseOrderCode.ToUpper().Contains(search)) ||
                 item.RetailerCodeSnapshot.ToUpper().Contains(search) ||
                 item.RetailerNameSnapshot.ToUpper().Contains(search));
@@ -284,7 +294,6 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
         };
 
     public void AddOrder(SalesOrder order) => dbContext.SalesOrderRecords.Add(order);
-    public void AddPurchaseOrder(PurchaseOrder order) => dbContext.PurchaseOrderRecords.Add(order);
     public void AddLine(SalesOrderLine line) => dbContext.SalesOrderLineRecords.Add(line);
     public void AddAllocation(Allocation allocation) => dbContext.AllocationRecords.Add(allocation);
     public void AddPromotion(OrderPromotion promotion) => dbContext.OrderPromotionRecords.Add(promotion);

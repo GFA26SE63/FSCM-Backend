@@ -10,7 +10,7 @@ public sealed class RealTimeAllocationStore(AppDbContext db) : IRealTimeAllocati
 {
     public async Task<IReadOnlyCollection<(Guid Id, Guid Actor)>> ListRecoverableAsync(DateTimeOffset before, CancellationToken ct) =>
         (await db.SalesOrderRecords.AsNoTracking().Where(o => o.Status == OrderStatuses.Allocating &&
-                !o.OrderCode.StartsWith("PO-") && o.UpdatedAt < before)
+                !o.OrderCode.StartsWith(OrderRequestCodes.Prefix) && !o.OrderCode.StartsWith(OrderRequestCodes.LegacyPrefix) && o.UpdatedAt < before)
             .OrderBy(o => o.UpdatedAt).ThenBy(o => o.Id).Take(50).Select(o => new { o.Id, o.CreatedByUserId }).ToArrayAsync(ct))
             .Select(o => (o.Id, o.CreatedByUserId)).ToArray();
 

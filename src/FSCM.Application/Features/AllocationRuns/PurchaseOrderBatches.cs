@@ -24,8 +24,11 @@ public static class PurchaseOrderCutoffs
 }
 
 public sealed record QueuedPurchaseOrder(Guid OrderId, Guid ActorId, DateTimeOffset QueuedAt);
-public sealed record PurchaseOrderBatchLine(Guid OrderId, string PurchaseOrderCode, string RetailerName,
-    string Status, string? Failure, decimal ProposedTotal);
+public sealed record PurchaseOrderBatchLine(Guid OrderId, string RequestCode, string RetailerName,
+    string Status, string? Failure, decimal ProposedTotal)
+{
+    public string PurchaseOrderCode => RequestCode;
+}
 public sealed record PurchaseOrderBatch(DateTimeOffset CutoffAt, bool CanApprove, PurchaseOrderBatchLine[] Orders);
 
 public interface IPurchaseOrderPlanner

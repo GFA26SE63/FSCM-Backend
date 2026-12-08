@@ -131,7 +131,6 @@ public interface IOrderStore
         Guid actorUserId, string actorRole, OrderListQuery query, CancellationToken cancellationToken);
     Task<bool> CanViewAsync(OrderView order, Guid actorUserId, string actorRole, CancellationToken cancellationToken);
     void AddOrder(SalesOrder order);
-    void AddPurchaseOrder(PurchaseOrder order) { }
     void AddLine(SalesOrderLine line);
     void AddAllocation(Allocation allocation);
     void AddPromotion(OrderPromotion promotion);

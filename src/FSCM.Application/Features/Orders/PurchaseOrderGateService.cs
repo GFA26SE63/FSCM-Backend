@@ -27,9 +27,8 @@ public interface IPurchaseOrderGateStore
 }
 
 /// <summary>
-/// The only gate that converts an accepted quotation into a PO. Credit orders pass immediately;
-/// prepaid orders pass only after the payment provider confirms the full amount. Picking records
-/// are created from the exact reserved allocations, so warehouse work cannot start from a draft SO.
+/// Starts warehouse fulfillment once an accepted order meets its payment requirements.
+/// Assisted orders still issue their PO at this gate. Retailer requests already have an issued PO.
 /// </summary>
 public sealed class PurchaseOrderGateService(IPurchaseOrderGateStore store, TimeProvider timeProvider,
     AllocationDeliveryGuard? deliveryGuard = null)
@@ -40,7 +39,8 @@ public sealed class PurchaseOrderGateService(IPurchaseOrderGateStore store, Time
         {
             var view = await store.LoadForUpdateAsync(orderId, token)
                 ?? throw new InvalidOperationException("Sales order was not found for PO conversion.");
-            if (view.PurchaseOrder?.Status == PurchaseOrderStatuses.Issued) return;
+            var issued = view.PurchaseOrder?.Status == PurchaseOrderStatuses.Issued;
+            if (issued && view.Order.Status is not (OrderStatuses.Quoted or OrderStatuses.PaymentPending)) return;
             if (view.Quote.Status != SalesOrderQuoteStatuses.Accepted)
                 throw new InvalidOperationException("An accepted quotation is required before PO conversion.");
             if (view.Order.PaymentMethod is not (OrderPaymentMethods.Prepaid or OrderPaymentMethods.Credit))
@@ -74,7 +74,7 @@ public sealed class PurchaseOrderGateService(IPurchaseOrderGateStore store, Time
                 UpdatedAt = now
             };
             if (view.PurchaseOrder is null) store.AddPurchaseOrder(po);
-            else
+            else if (!issued)
             {
                 po.SalesOrderQuoteId = view.Quote.Id;
                 po.Status = PurchaseOrderStatuses.Issued;
@@ -82,9 +82,18 @@ public sealed class PurchaseOrderGateService(IPurchaseOrderGateStore store, Time
                 po.UpdatedAt = now;
                 po.Version++;
             }
-            view.Quote.PurchaseOrderId = po.Id;
-            view.Quote.Version++;
-            view.Quote.UpdatedAt = now;
+            else if (po.PaymentMethod != view.Order.PaymentMethod)
+            {
+                po.PaymentMethod = view.Order.PaymentMethod;
+                po.UpdatedAt = now;
+                po.Version++;
+            }
+            if (!issued)
+            {
+                view.Quote.PurchaseOrderId = po.Id;
+                view.Quote.Version++;
+                view.Quote.UpdatedAt = now;
+            }
 
             foreach (var warehouseGroup in view.Allocations.GroupBy(item => item.WarehouseId))
             {
