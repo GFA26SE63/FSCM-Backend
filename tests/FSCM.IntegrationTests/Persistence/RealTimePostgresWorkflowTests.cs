@@ -39,6 +39,19 @@ public sealed class PostgresWorkflowFactAttribute : FactAttribute
 
 public sealed class RealTimePostgresWorkflowTests
 {
+    [Theory]
+    [InlineData("2026-12-08T08:59:59+07:00", "2026-12-08T02:00:00Z")]
+    [InlineData("2026-12-08T09:00:00+07:00", "2026-12-08T02:00:00Z")]
+    [InlineData("2026-12-08T09:00:01+07:00", "2026-12-08T06:00:00Z")]
+    [InlineData("2026-12-08T13:00:01+07:00", "2026-12-08T10:00:00Z")]
+    [InlineData("2026-12-08T17:00:01+07:00", "2026-12-09T02:00:00Z")]
+    public void Purchase_order_cutoff_uses_the_next_Vietnam_time_slot(string submitted, string expected)
+    {
+        var cutoff = PurchaseOrderCutoffs.For(DateTimeOffset.Parse(submitted));
+        Assert.Equal(DateTimeOffset.Parse(expected), cutoff);
+        Assert.True(PurchaseOrderCutoffs.IsCutoff(cutoff));
+    }
+
     private sealed class CollectionPhotoStorage : IImageStorage
     {
         public const string Key = "claim/collection-proof.jpg";
@@ -146,6 +159,115 @@ public sealed class RealTimePostgresWorkflowTests
             s.CheckAsync(retailer, [product], retailerUser, SystemRoles.Retailer, default));
         Assert.Equal(96m, Assert.Single(retailerAvailability.Items).EligibleQuantity);
         Assert.Empty(Assert.Single(retailerAvailability.Items).Warehouses);
+
+        var slot = PurchaseOrderCutoffs.For(DateTimeOffset.UtcNow.AddDays(-1));
+        async Task<OrderDetailResult> QueuePo(int quantity, DateTimeOffset? fixtureSlot = null)
+        {
+            var order = await Call<OrderService, OrderDetailResult>(service => service.CreateAsync(
+                new(Guid.NewGuid(), retailer, OrderPaymentMethods.Prepaid, null, null, "Batched PO E2E", [new(product, quantity)]),
+                retailerUser, default, SystemRoles.Retailer));
+            Assert.StartsWith("PO-", order.OrderCode);
+            Assert.Equal(OrderStatuses.Allocating, order.Status);
+            await Db(async db =>
+            {
+                var po = await db.PurchaseOrderRecords.SingleAsync(row => row.SalesOrderId == order.Id);
+                Assert.Equal(order.OrderCode, po.PurchaseOrderCode);
+                Assert.Null(po.SalesOrderQuoteId);
+                Assert.Empty(await db.SalesOrderQuoteRecords.Where(row => row.SalesOrderId == order.Id).ToArrayAsync());
+                var captured = await db.SalesOrderRecords.SingleAsync(row => row.Id == order.Id);
+                captured.UpdatedAt = (fixtureSlot ?? slot).AddMinutes(-1);
+                await db.SaveChangesAsync();
+            });
+            return order;
+        }
+        async Task<decimal> Reserved() => await Call<AppDbContext, decimal>(db => db.InventoryBalanceRecords
+            .Where(balance => db.BatchRecords.Any(batch => batch.Id == balance.BatchId && batch.ProductId == product))
+            .SumAsync(balance => balance.ReservedQuantity));
+        var poOrder = await QueuePo(60);
+        var nextPo = await QueuePo(60);
+        Assert.Equal(0, await Reserved());
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var planner = scope.ServiceProvider.GetRequiredService<IRealTimeAllocationService>();
+            await planner.PlanPurchaseOrderAsync(poOrder.Id, retailerUser, slot, default);
+            await planner.PlanPurchaseOrderAsync(nextPo.Id, retailerUser, slot, default);
+        }
+        Assert.Equal(0, await Reserved());
+        var batch = Assert.Single(await Call<IPurchaseOrderBatches, PurchaseOrderBatch[]>(service => service.ListAsync(default)));
+        Assert.True(batch.CanApprove);
+        Assert.Contains(batch.Orders, row => row.OrderId == poOrder.Id && row.Status == OrderStatuses.AwaitingAllocationApproval);
+        Assert.Contains(batch.Orders, row => row.OrderId == nextPo.Id && row.Status == OrderStatuses.OutOfStock);
+        Assert.Equal(1, await Call<IPurchaseOrderBatches, int>(service => service.ApproveAsync(slot, op, default)));
+        Assert.Equal(0, await Call<IPurchaseOrderBatches, int>(service => service.ApproveAsync(slot, op, default)));
+        Assert.Equal(0, await Reserved());
+        var quote = Assert.Single(await Call<QuoteService, IReadOnlyCollection<SalesOrderQuoteResult>>(service =>
+            service.ListForOrderAsync(poOrder.Id, retailerUser, SystemRoles.Retailer, default)));
+        var acceptedPo = await Call<QuoteService, SalesOrderQuoteResult>(service => service.AcceptAsync(quote.Id,
+            quote.Version, OrderPaymentMethods.Prepaid, retailerUser, SystemRoles.Retailer, default));
+        Assert.StartsWith("SO-", acceptedPo.OrderCode);
+        Assert.Equal(poOrder.OrderCode, acceptedPo.PurchaseOrderCode);
+        Assert.Equal(60, await Reserved());
+        await Call<QuoteService, SalesOrderQuoteResult>(service => service.AcceptAsync(quote.Id,
+            quote.Version, OrderPaymentMethods.Prepaid, retailerUser, SystemRoles.Retailer, default));
+        Assert.Equal(60, await Reserved());
+        await Db(async db =>
+        {
+            var po = await db.PurchaseOrderRecords.SingleAsync(row => row.SalesOrderId == poOrder.Id);
+            Assert.Empty(await db.PickingListRecords.Where(row => row.PurchaseOrderId == po.Id).ToArrayAsync());
+            var payment = await db.PaymentRecords.SingleAsync(row => row.SalesOrderId == poOrder.Id);
+            payment.FinalApprovedAt = DateTimeOffset.UtcNow.AddDays(-2);
+            await db.SaveChangesAsync();
+        });
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<OrderReleaseService>().ReleaseAsync(
+                poOrder.Id, retailerUser, acceptedPo.OrderCode, default);
+            await scope.ServiceProvider.GetRequiredService<AppDbContext>().SaveChangesAsync();
+        }
+        Assert.Equal(0, await Reserved());
+
+        var driftSlot = slot.AddDays(-1);
+        var driftPo = await QueuePo(12, driftSlot);
+        await using (var scope = provider.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<IRealTimeAllocationService>()
+                .PlanPurchaseOrderAsync(driftPo.Id, retailerUser, driftSlot, default);
+        Assert.Equal(1, await Call<IPurchaseOrderBatches, int>(service => service.ApproveAsync(driftSlot, op, default)));
+        var driftQuote = Assert.Single(await Call<QuoteService, IReadOnlyCollection<SalesOrderQuoteResult>>(service =>
+            service.ListForOrderAsync(driftPo.Id, retailerUser, SystemRoles.Retailer, default)));
+        var physical = new Dictionary<Guid, decimal>();
+        await Db(async db =>
+        {
+            var affected = await (from allocation in db.AllocationRecords
+                join line in db.SalesOrderLineRecords on allocation.SalesOrderLineId equals line.Id
+                join balance in db.InventoryBalanceRecords on allocation.BatchId equals balance.BatchId
+                where line.SalesOrderId == driftPo.Id
+                select balance).Distinct().ToArrayAsync();
+            foreach (var balance in affected)
+            {
+                physical.Add(balance.BatchId, balance.PhysicalQuantity);
+                balance.PhysicalQuantity = balance.AvailableQuantity = 0;
+                balance.Version++;
+            }
+            await db.SaveChangesAsync();
+        });
+        await Assert.ThrowsAsync<QuoteOperationException>(() =>
+            Call<QuoteService, SalesOrderQuoteResult>(service => service.AcceptAsync(driftQuote.Id,
+                driftQuote.Version, OrderPaymentMethods.Prepaid, retailerUser, SystemRoles.Retailer, default)));
+        Assert.Equal(0, await Reserved());
+        await Db(async db =>
+        {
+            var order = await db.SalesOrderRecords.SingleAsync(row => row.Id == driftPo.Id);
+            Assert.Equal(driftPo.OrderCode, order.OrderCode);
+            Assert.Equal(OrderStatuses.Allocating, order.Status);
+            Assert.False(await db.PaymentRecords.AnyAsync(row => row.SalesOrderId == driftPo.Id));
+            order.Status = OrderStatuses.Withdrawn;
+            foreach (var balance in await db.InventoryBalanceRecords.Where(row => physical.Keys.Contains(row.BatchId)).ToArrayAsync())
+            {
+                balance.PhysicalQuantity = balance.AvailableQuantity = physical[balance.BatchId];
+                balance.Version++;
+            }
+            await db.SaveChangesAsync();
+        });
 
         async Task<OrderDetailResult> Create(int quantity, string expectedStatus = OrderStatuses.Quoted)
         {

@@ -14,6 +14,7 @@ public static class SalesOrderQuoteStatuses
 
 public static class PurchaseOrderStatuses
 {
+    public const string Requested = "Requested";
     public const string Issued = "Issued";
 }
 

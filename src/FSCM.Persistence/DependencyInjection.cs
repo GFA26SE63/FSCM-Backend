@@ -141,6 +141,7 @@ public static class DependencyInjection
         services.AddScoped<IRetailerStore, RetailerStore>();
         services.AddScoped<IRefundStore, RefundStore>();
         services.AddScoped<IQuoteStore, QuoteStore>();
+        services.AddScoped<IPurchaseOrderBatches, PurchaseOrderBatchStore>();
         services.AddScoped<ITerritoryStore, TerritoryStore>();
         services.AddScoped<IShelfLifeDiscountStore, ShelfLifeDiscountStore>();
         services.AddScoped<ITransitTableStore, TransitTableStore>();

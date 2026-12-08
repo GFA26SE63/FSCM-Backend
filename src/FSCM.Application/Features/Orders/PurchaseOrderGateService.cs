@@ -40,7 +40,7 @@ public sealed class PurchaseOrderGateService(IPurchaseOrderGateStore store, Time
         {
             var view = await store.LoadForUpdateAsync(orderId, token)
                 ?? throw new InvalidOperationException("Sales order was not found for PO conversion.");
-            if (view.PurchaseOrder is not null) return;
+            if (view.PurchaseOrder?.Status == PurchaseOrderStatuses.Issued) return;
             if (view.Quote.Status != SalesOrderQuoteStatuses.Accepted)
                 throw new InvalidOperationException("An accepted quotation is required before PO conversion.");
             if (view.Order.PaymentMethod is not (OrderPaymentMethods.Prepaid or OrderPaymentMethods.Credit))
@@ -59,7 +59,7 @@ public sealed class PurchaseOrderGateService(IPurchaseOrderGateStore store, Time
             var now = timeProvider.GetUtcNow();
             var actor = view.Quote.AcceptedByUserId
                 ?? throw new InvalidOperationException("Accepted quotation has no retailer actor.");
-            var po = new PurchaseOrder
+            var po = view.PurchaseOrder ?? new PurchaseOrder
             {
                 Id = Guid.NewGuid(),
                 PurchaseOrderCode = $"PO-{view.Order.OrderCode}-{view.Quote.RevisionNumber:00}",
@@ -73,7 +73,15 @@ public sealed class PurchaseOrderGateService(IPurchaseOrderGateStore store, Time
                 CreatedAt = now,
                 UpdatedAt = now
             };
-            store.AddPurchaseOrder(po);
+            if (view.PurchaseOrder is null) store.AddPurchaseOrder(po);
+            else
+            {
+                po.SalesOrderQuoteId = view.Quote.Id;
+                po.Status = PurchaseOrderStatuses.Issued;
+                po.PaymentMethod = view.Order.PaymentMethod;
+                po.UpdatedAt = now;
+                po.Version++;
+            }
             view.Quote.PurchaseOrderId = po.Id;
             view.Quote.Version++;
             view.Quote.UpdatedAt = now;

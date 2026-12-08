@@ -13,6 +13,9 @@ public sealed class AllocationRun
     public Guid? RetryOfAllocationRunId { get; set; }
     public DateOnly BusinessDate { get; set; }
     public DateTimeOffset CutoffAt { get; set; }
+    public DateTimeOffset? BatchCutoffAt { get; set; }
+    public Guid? ApprovedByUserId { get; set; }
+    public DateTimeOffset? ApprovedAt { get; set; }
     public string Status { get; set; } = string.Empty;
 
     /// <summary>Allocation weights and Dmax frozen at snapshot time, as JSON.</summary>

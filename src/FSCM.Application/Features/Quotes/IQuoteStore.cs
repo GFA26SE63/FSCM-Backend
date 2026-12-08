@@ -20,4 +20,8 @@ public interface IQuoteStore
     void AddPayment(Payment payment);
     void AddHistory(OrderStatusHistory history);
     Task SaveChangesAsync(CancellationToken cancellationToken);
+    Task<T> TransactAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct) => operation(ct);
+    Task<bool> ReservePurchaseOrderAsync(Guid orderId, Guid actor, string reference, DateTimeOffset now, CancellationToken ct) =>
+        throw new NotSupportedException();
+    Task ClearPurchaseOrderPlanAsync(Guid orderId, CancellationToken ct) => Task.CompletedTask;
 }

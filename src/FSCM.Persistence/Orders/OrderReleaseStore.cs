@@ -14,6 +14,15 @@ namespace FSCM.Persistence.Orders;
 /// </summary>
 public sealed class OrderReleaseStore(AppDbContext context) : IOrderReleaseStore
 {
+    public async Task LeaveTentativePlanAsync(Guid salesOrderId, CancellationToken ct)
+    {
+        var proposals = await (from line in context.SalesOrderLineRecords
+            join allocation in context.AllocationRecords on line.Id equals allocation.SalesOrderLineId
+            where line.SalesOrderId == salesOrderId && allocation.Status == AllocationInventoryStatuses.Tentative
+            select allocation).ToArrayAsync(ct);
+        foreach (var proposal in proposals) proposal.Status = AllocationInventoryStatuses.Released;
+    }
+
     public async Task<IReadOnlyCollection<OrderHeldAllocation>> ListHeldAllocationsAsync(
         Guid salesOrderId, CancellationToken cancellationToken)
     {

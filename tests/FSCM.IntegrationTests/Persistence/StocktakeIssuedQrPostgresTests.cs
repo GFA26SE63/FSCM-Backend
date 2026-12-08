@@ -88,7 +88,7 @@ public sealed class StocktakeIssuedQrPostgresTests
                 Status = "Completed", StartedAt = now, ConfirmedAt = now, ConfirmedByUserId = Keeper,
                 Version = 1, CreatedAt = now, UpdatedAt = now };
             db.AddRange(order, purchaseOrder, picking,
-                new SalesOrderQuote { Id = purchaseOrder.SalesOrderQuoteId, SalesOrderId = order.Id,
+                new SalesOrderQuote { Id = purchaseOrder.SalesOrderQuoteId!.Value, SalesOrderId = order.Id,
                     AllocationRunId = Guid.NewGuid(), RevisionNumber = 1, Status = "Accepted", IssuedAt = now,
                     ExpiresAt = now.AddHours(1), AcceptedByUserId = Admin, AcceptedAt = now,
                     PurchaseOrderId = purchaseOrder.Id, CreatedAt = now, UpdatedAt = now },

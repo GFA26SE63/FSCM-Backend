@@ -43,6 +43,14 @@ public sealed class QuoteService(
     {
         if (role != SystemRoles.Admin && !await store.CanRetailerAccessAsync(id, actor, ct))
             throw QuoteOperationException.Forbidden("Retailer cannot access this quote.");
+        var current = await store.FindAsync(id, false, ct);
+        if (current?.Order.OrderCode.StartsWith("PO-", StringComparison.Ordinal) == true ||
+            current?.Order.OrderCode.StartsWith("SO-", StringComparison.Ordinal) == true && current.PurchaseOrder is not null)
+        {
+            if (role != SystemRoles.Retailer || !await store.CanRetailerAccessAsync(id, actor, ct))
+                throw QuoteOperationException.Forbidden("Chỉ điểm bán sở hữu PO được chấp nhận báo giá.");
+            return await AcceptPurchaseOrderAsync(id, expectedVersion, NormalizePaymentMethod(paymentMethod), actor, ct);
+        }
         var view = await store.FindAsync(id, true, ct) ?? throw QuoteOperationException.NotFound("Quote was not found.");
         RequirePending(view.Quote, expectedVersion);
         RequireOrderAwaitingDecision(view.Order);
@@ -91,6 +99,78 @@ public sealed class QuoteService(
                 view.Quote.Id, $"/retailer/orders/{view.Order.Id}", ct);
         }
         return ToResult(await store.FindAsync(id, false, ct) ?? throw QuoteOperationException.Conflict("Accepted quote could not be reloaded."));
+    }
+
+    private async Task<SalesOrderQuoteResult> AcceptPurchaseOrderAsync(Guid id, int version, string method, Guid actor, CancellationToken ct)
+    {
+        var result = await store.TransactAsync(async token =>
+        {
+            var view = await store.FindAsync(id, true, token) ?? throw QuoteOperationException.NotFound("Không tìm thấy báo giá.");
+            if (view.Quote.Status == SalesOrderQuoteStatuses.Accepted && view.Quote.AcceptedByUserId == actor &&
+                view.Order.PaymentMethod == method) return (Error: (string?)null, Result: (SalesOrderQuoteResult?)ToResult(view));
+            RequirePending(view.Quote, version);
+            RequireOrderAwaitingDecision(view.Order);
+            if (view.PurchaseOrder is null || !view.Order.OrderCode.StartsWith("PO-", StringComparison.Ordinal))
+                throw QuoteOperationException.Conflict("Báo giá chưa gắn với một PO chờ xác nhận.");
+            var now = timeProvider.GetUtcNow();
+            string? error = null;
+            var expired = now > view.Quote.ExpiresAt;
+            if (expired) error = "Báo giá đã hết hạn.";
+            else
+            {
+                if (method == OrderPaymentMethods.Credit)
+                {
+                    try { await creditPolicy.EnsureEligibleAsync(view.Retailer, view.Quote.TotalAmount, token); }
+                    catch (PaymentOperationException exception) { throw QuoteOperationException.Conflict(exception.Message); }
+                }
+                if (deliveryGuard is not null)
+                {
+                    try { await deliveryGuard.ValidateAsync(view.Order.Id, token); }
+                    catch (OrderOperationException exception) { error = exception.Message; }
+                }
+                if (error is null && !await store.ReservePurchaseOrderAsync(view.Order.Id, actor, view.PurchaseOrder.PurchaseOrderCode, now, token))
+                    error = "Tồn kho đã thay đổi. PO sẽ được phân bổ lại trong đợt kế tiếp.";
+            }
+            if (error is not null)
+            {
+                await store.ClearPurchaseOrderPlanAsync(view.Order.Id, token);
+                view.Quote.Status = SalesOrderQuoteStatuses.Expired;
+                view.Quote.Version++;
+                view.Quote.UpdatedAt = now;
+                view.Order.Status = expired ? OrderStatuses.QuoteExpired : OrderStatuses.Allocating;
+                view.Order.FinalPricePendingAllocation = !expired;
+                view.Order.UpdatedAt = now;
+                view.Order.Version++;
+                store.AddHistory(History(view.Order.Id, OrderStatuses.Quoted, view.Order.Status, actor, error, now));
+                await store.SaveChangesAsync(token);
+                return (Error: (string?)error, Result: (SalesOrderQuoteResult?)null);
+            }
+
+            view.Quote.Status = SalesOrderQuoteStatuses.Accepted;
+            view.Quote.AcceptedByUserId = actor;
+            view.Quote.AcceptedAt = now;
+            view.Quote.Version++;
+            view.Quote.UpdatedAt = now;
+            view.Order.OrderCode = "SO-" + view.PurchaseOrder.PurchaseOrderCode[3..];
+            view.Order.AcceptedAt = now;
+            view.Order.PaymentMethod = method;
+            view.Order.CreditTermDays = method == OrderPaymentMethods.Credit ? view.Retailer.CreditTermDays : 0;
+            view.Order.Status = method == OrderPaymentMethods.Credit ? OrderStatuses.Quoted : OrderStatuses.PaymentPending;
+            view.Order.UpdatedAt = now;
+            view.Order.Version++;
+            store.AddHistory(History(view.Order.Id, OrderStatuses.Quoted, view.Order.Status, actor,
+                $"Điểm bán chấp nhận báo giá, giữ tồn và xác nhận {view.Order.OrderCode}.", now));
+            await paymentPlanService.CreateForFinalApprovedOrderAsync(view.Order, actor, now, id.ToString("N"), token);
+            await store.SaveChangesAsync(token);
+            if (method == OrderPaymentMethods.Credit) await purchaseOrderGateService.TryCreateAsync(view.Order.Id, token);
+            return (Error: (string?)null, Result: (SalesOrderQuoteResult?)ToResult(
+                await store.FindAsync(id, false, token) ?? throw QuoteOperationException.NotFound("Không tìm thấy báo giá đã chấp nhận.")));
+        }, ct);
+        if (result.Error is not null) throw QuoteOperationException.Conflict(result.Error);
+        if (notifications is not null && result.Result is not null)
+            await notifications.PublishRetailerAsync(result.Result.SalesOrderId, "SalesOrderConfirmed", "Đã xác nhận đơn bán hàng",
+                $"Đã giữ hàng cho {result.Result.OrderCode}.", id, null, ct);
+        return result.Result!;
     }
 
     public async Task<SalesOrderQuoteResult> RejectAsync(Guid id, int expectedVersion, string reason, Guid actor, string role, CancellationToken ct)

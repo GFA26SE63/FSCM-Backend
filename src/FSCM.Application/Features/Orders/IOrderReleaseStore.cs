@@ -19,6 +19,7 @@ public sealed record OrderPickingShare(
 
 public interface IOrderReleaseStore
 {
+    Task LeaveTentativePlanAsync(Guid salesOrderId, CancellationToken ct) => Task.CompletedTask;
     /// <summary>
     /// The order's allocations that still hold stock, through the run model. Only active
     /// reservations are returned: one already released or consumed is not ours to touch.

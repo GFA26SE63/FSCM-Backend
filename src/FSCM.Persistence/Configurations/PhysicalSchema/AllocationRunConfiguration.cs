@@ -18,6 +18,7 @@ public sealed class AllocationRunConfiguration : IEntityTypeConfiguration<Alloca
         builder.Property(entity => entity.RetryOfAllocationRunId).HasColumnType("uuid").IsRequired(false);
         builder.Ignore(entity => entity.BusinessDate);
         builder.Ignore(entity => entity.CutoffAt);
+        builder.HasIndex(entity => entity.BatchCutoffAt);
         builder.Property(entity => entity.Status).HasConversion(new EnumCodeConverter("AllocationAttemptStatus")).HasColumnType("smallint").IsRequired();
         builder.Property(entity => entity.AlgorithmSettings).HasColumnType("jsonb").IsRequired();
         builder.Ignore(entity => entity.TransitTableVersion);
