@@ -28,6 +28,11 @@ public sealed record PurchaseOrderBatchLine(Guid OrderId, string PurchaseOrderCo
     string Status, string? Failure, decimal ProposedTotal);
 public sealed record PurchaseOrderBatch(DateTimeOffset CutoffAt, bool CanApprove, PurchaseOrderBatchLine[] Orders);
 
+public interface IPurchaseOrderPlanner
+{
+    Task PlanPurchaseOrderAsync(Guid orderId, Guid actorUserId, DateTimeOffset cutoff, CancellationToken ct);
+}
+
 public interface IPurchaseOrderBatches
 {
     Task<QueuedPurchaseOrder[]> ListDueAsync(DateTimeOffset now, CancellationToken ct);

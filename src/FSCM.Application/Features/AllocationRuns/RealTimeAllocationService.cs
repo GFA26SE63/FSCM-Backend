@@ -53,8 +53,6 @@ public interface IRealTimeAllocationStore
 public interface IRealTimeAllocationService
 {
     Task AllocateAsync(Guid orderId, Guid actorUserId, CancellationToken cancellationToken);
-    Task PlanPurchaseOrderAsync(Guid orderId, Guid actorUserId, DateTimeOffset cutoff, CancellationToken cancellationToken) =>
-        throw new NotSupportedException();
 }
 
 public sealed class RealTimeAllocationService(
@@ -65,12 +63,12 @@ public sealed class RealTimeAllocationService(
     OrderNotificationService? notifications = null,
     ILogger<RealTimeAllocationService>? logger = null,
     IWarehouseConfigurationStore? configurations = null)
-    : IRealTimeAllocationService
+    : IRealTimeAllocationService, IPurchaseOrderPlanner
 {
     public Task AllocateAsync(Guid orderId, Guid actorUserId, CancellationToken cancellationToken) =>
         AllocateAsync(orderId, actorUserId, null, cancellationToken);
 
-    public Task PlanPurchaseOrderAsync(Guid orderId, Guid actorUserId, DateTimeOffset cutoff, CancellationToken cancellationToken) =>
+    Task IPurchaseOrderPlanner.PlanPurchaseOrderAsync(Guid orderId, Guid actorUserId, DateTimeOffset cutoff, CancellationToken cancellationToken) =>
         AllocateAsync(orderId, actorUserId, cutoff, cancellationToken);
 
     private async Task AllocateAsync(Guid orderId, Guid actorUserId, DateTimeOffset? cutoff, CancellationToken cancellationToken)

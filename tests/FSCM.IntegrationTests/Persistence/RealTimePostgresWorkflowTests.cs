@@ -188,7 +188,7 @@ public sealed class RealTimePostgresWorkflowTests
         Assert.Equal(0, await Reserved());
         await using (var scope = provider.CreateAsyncScope())
         {
-            var planner = scope.ServiceProvider.GetRequiredService<IRealTimeAllocationService>();
+            var planner = scope.ServiceProvider.GetRequiredService<IPurchaseOrderPlanner>();
             await planner.PlanPurchaseOrderAsync(poOrder.Id, retailerUser, slot, default);
             await planner.PlanPurchaseOrderAsync(nextPo.Id, retailerUser, slot, default);
         }
@@ -229,7 +229,7 @@ public sealed class RealTimePostgresWorkflowTests
         var driftSlot = slot.AddDays(-1);
         var driftPo = await QueuePo(12, driftSlot);
         await using (var scope = provider.CreateAsyncScope())
-            await scope.ServiceProvider.GetRequiredService<IRealTimeAllocationService>()
+            await scope.ServiceProvider.GetRequiredService<IPurchaseOrderPlanner>()
                 .PlanPurchaseOrderAsync(driftPo.Id, retailerUser, driftSlot, default);
         Assert.Equal(1, await Call<IPurchaseOrderBatches, int>(service => service.ApproveAsync(driftSlot, op, default)));
         var driftQuote = Assert.Single(await Call<QuoteService, IReadOnlyCollection<SalesOrderQuoteResult>>(service =>

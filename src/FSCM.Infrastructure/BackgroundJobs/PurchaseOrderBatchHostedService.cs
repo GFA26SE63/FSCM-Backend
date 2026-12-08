@@ -21,7 +21,7 @@ public sealed class PurchaseOrderBatchHostedService(IServiceScopeFactory scopes,
                 foreach (var order in due)
                 {
                     await using var attempt = scopes.CreateAsyncScope();
-                    await attempt.ServiceProvider.GetRequiredService<IRealTimeAllocationService>().PlanPurchaseOrderAsync(
+                    await attempt.ServiceProvider.GetRequiredService<IPurchaseOrderPlanner>().PlanPurchaseOrderAsync(
                         order.OrderId, order.ActorId, PurchaseOrderCutoffs.For(order.QueuedAt), stoppingToken);
                 }
             }

@@ -1,6 +1,5 @@
 using System.Security.Claims;
 using FSCM.Application.Features.AllocationRuns;
-using FSCM.Domain.Authorization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -8,7 +7,7 @@ namespace FSCM.API.Controllers;
 
 [ApiController]
 [Route("api/v1/allocation/purchase-order-batches")]
-[Authorize(Roles = SystemRoles.Admin + "," + SystemRoles.Operator)]
+[Authorize]
 public sealed class PurchaseOrderBatchesController(IPurchaseOrderBatches batches) : ControllerBase
 {
     [HttpGet]
