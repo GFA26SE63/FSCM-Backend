@@ -15,7 +15,8 @@ public sealed class PurchaseOrderBatchStore(AppDbContext db, TimeProvider clock,
     IWarehouseConfigurationStore configurations, OrderNotificationService notifications) : IPurchaseOrderBatches
 {
     private IQueryable<SalesOrder> Queued => db.SalesOrderRecords.Where(order =>
-        order.OrderCode.StartsWith("PO-") && order.Status == OrderStatuses.Allocating);
+        (order.OrderCode.StartsWith(OrderRequestCodes.Prefix) || order.OrderCode.StartsWith(OrderRequestCodes.LegacyPrefix)) &&
+        order.Status == OrderStatuses.Allocating);
 
     public async Task<QueuedPurchaseOrder[]> ListDueAsync(DateTimeOffset now, CancellationToken ct)
     {
@@ -32,19 +33,18 @@ public sealed class PurchaseOrderBatchStore(AppDbContext db, TimeProvider clock,
         if (cutoffs.Length == 0) return [];
         var queued = await Queued.MinAsync(order => (DateTimeOffset?)order.UpdatedAt, ct);
         var rows = await (from run in db.AllocationRunRecords.AsNoTracking()
-            join po in db.PurchaseOrderRecords on run.SalesOrderId equals po.SalesOrderId
             join order in db.SalesOrderRecords on run.SalesOrderId equals order.Id
             where run.BatchCutoffAt.HasValue && cutoffs.Contains(run.BatchCutoffAt.Value)
             select new { Cutoff = run.BatchCutoffAt!.Value, run.ApprovedAt, run.FailureReason, run.Status,
-                OrderStatus = order.Status, order.Id, po.PurchaseOrderCode, order.RetailerNameSnapshot, order.FinalAmount })
+                OrderStatus = order.Status, order.Id, order.OrderCode, order.RetailerNameSnapshot, order.FinalAmount })
             .ToArrayAsync(ct);
         return rows.GroupBy(row => row.Cutoff).OrderByDescending(group => group.Key)
             .Select(group => new PurchaseOrderBatch(group.Key,
                 (queued is null || queued > group.Key) && group.Any(row =>
                     row.ApprovedAt is null && row.Status == AllocationRunStatuses.Succeeded &&
                     row.OrderStatus == OrderStatuses.AwaitingAllocationApproval),
-                group.OrderBy(row => row.PurchaseOrderCode).Select(row => new PurchaseOrderBatchLine(row.Id,
-                    row.PurchaseOrderCode, row.RetailerNameSnapshot,
+                group.OrderBy(row => row.OrderCode).Select(row => new PurchaseOrderBatchLine(row.Id,
+                    OrderRequestCodes.Create(row.OrderCode), row.RetailerNameSnapshot,
                     row.Status == AllocationRunStatuses.Succeeded ? row.OrderStatus : row.Status,
                     row.FailureReason, row.FinalAmount)).ToArray())).ToArray();
     }
@@ -65,10 +65,9 @@ public sealed class PurchaseOrderBatchStore(AppDbContext db, TimeProvider clock,
                 throw AllocationRunOperationException.Conflict("Đợt chưa chạy xong.");
             var rows = await (from run in db.AllocationRunRecords
                 join order in db.SalesOrderRecords on run.SalesOrderId equals order.Id
-                join po in db.PurchaseOrderRecords on order.Id equals po.SalesOrderId
                 where run.BatchCutoffAt == cutoff && run.Status == AllocationRunStatuses.Succeeded &&
                     run.ApprovedAt == null && order.Status == OrderStatuses.AwaitingAllocationApproval
-                select new { Run = run, Order = order, Po = po }).ToArrayAsync(ct);
+                select new { Run = run, Order = order }).ToArrayAsync(ct);
             var now = clock.GetUtcNow();
             var orderIds = rows.Select(row => row.Order.Id).ToArray();
             var lines = (await db.SalesOrderLineRecords.Where(line => orderIds.Contains(line.SalesOrderId))
@@ -81,7 +80,7 @@ public sealed class PurchaseOrderBatchStore(AppDbContext db, TimeProvider clock,
                 var quote = new SalesOrderQuote
                 {
                     Id = Guid.NewGuid(), SalesOrderId = row.Order.Id, AllocationRunId = row.Run.Id,
-                    PurchaseOrderId = row.Po.Id, RevisionNumber = revision, Status = SalesOrderQuoteStatuses.Issued,
+                    RevisionNumber = revision, Status = SalesOrderQuoteStatuses.Issued,
                     TotalAmount = row.Order.FinalAmount, IssuedAt = now, ExpiresAt = now.AddMinutes(minutes),
                     Version = 1, CreatedAt = now, UpdatedAt = now
                 };
@@ -100,12 +99,12 @@ public sealed class PurchaseOrderBatchStore(AppDbContext db, TimeProvider clock,
                     FromStatus = OrderStatuses.AwaitingAllocationApproval, ToStatus = OrderStatuses.Quoted,
                     Reason = "Đã duyệt phương án và phát hành báo giá."
                 });
-                sent.Add((row.Order.Id, row.Po.PurchaseOrderCode, quote.Id));
+                sent.Add((row.Order.Id, OrderRequestCodes.Create(row.Order.OrderCode), quote.Id));
             }
             await db.SaveChangesAsync(ct);
             foreach (var row in sent)
                 await notifications.PublishRetailerAsync(row.OrderId, "QuoteIssued", "Báo giá mới đã sẵn sàng",
-                    $"PO {row.Code} đã được duyệt phân bổ và đang chờ bạn xác nhận.", row.QuoteId, null, ct);
+                    $"Yêu cầu {row.Code} đã được duyệt phân bổ và đang chờ bạn xác nhận.", row.QuoteId, null, ct);
             await transaction.CommitAsync(ct);
             return rows.Length;
         });

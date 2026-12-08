@@ -44,12 +44,12 @@ public sealed class QuoteService(
         if (role != SystemRoles.Admin && !await store.CanRetailerAccessAsync(id, actor, ct))
             throw QuoteOperationException.Forbidden("Retailer cannot access this quote.");
         var current = await store.FindAsync(id, false, ct);
-        if (current?.Order.OrderCode.StartsWith("PO-", StringComparison.Ordinal) == true ||
-            current?.Order.OrderCode.StartsWith("SO-", StringComparison.Ordinal) == true && current.PurchaseOrder is not null)
+        if (current is not null && (OrderRequestCodes.IsPending(current.Order.OrderCode) ||
+            current.Order.OrderCode.StartsWith("SO-", StringComparison.Ordinal) && current.PurchaseOrder is not null))
         {
             if (role != SystemRoles.Retailer || !await store.CanRetailerAccessAsync(id, actor, ct))
-                throw QuoteOperationException.Forbidden("Chỉ điểm bán sở hữu PO được chấp nhận báo giá.");
-            return await AcceptPurchaseOrderAsync(id, expectedVersion, NormalizePaymentMethod(paymentMethod), actor, ct);
+                throw QuoteOperationException.Forbidden("Chỉ điểm bán sở hữu yêu cầu được chấp nhận báo giá.");
+            return await AcceptOrderRequestAsync(id, expectedVersion, NormalizePaymentMethod(paymentMethod), actor, ct);
         }
         var view = await store.FindAsync(id, true, ct) ?? throw QuoteOperationException.NotFound("Quote was not found.");
         RequirePending(view.Quote, expectedVersion);
@@ -101,7 +101,7 @@ public sealed class QuoteService(
         return ToResult(await store.FindAsync(id, false, ct) ?? throw QuoteOperationException.Conflict("Accepted quote could not be reloaded."));
     }
 
-    private async Task<SalesOrderQuoteResult> AcceptPurchaseOrderAsync(Guid id, int version, string method, Guid actor, CancellationToken ct)
+    private async Task<SalesOrderQuoteResult> AcceptOrderRequestAsync(Guid id, int version, string method, Guid actor, CancellationToken ct)
     {
         var result = await store.TransactAsync(async token =>
         {
@@ -110,9 +110,10 @@ public sealed class QuoteService(
                 view.Order.PaymentMethod == method) return (Error: (string?)null, Result: (SalesOrderQuoteResult?)ToResult(view));
             RequirePending(view.Quote, version);
             RequireOrderAwaitingDecision(view.Order);
-            if (view.PurchaseOrder is null || !view.Order.OrderCode.StartsWith("PO-", StringComparison.Ordinal))
-                throw QuoteOperationException.Conflict("Báo giá chưa gắn với một PO chờ xác nhận.");
+            if (!OrderRequestCodes.IsPending(view.Order.OrderCode))
+                throw QuoteOperationException.Conflict("Yêu cầu đặt hàng không còn chờ xác nhận.");
             var now = timeProvider.GetUtcNow();
+            var poCode = view.PurchaseOrder?.PurchaseOrderCode ?? "PO-" + view.Order.OrderCode[3..];
             string? error = null;
             var expired = now > view.Quote.ExpiresAt;
             if (expired) error = "Báo giá đã hết hạn.";
@@ -128,8 +129,8 @@ public sealed class QuoteService(
                     try { await deliveryGuard.ValidateAsync(view.Order.Id, token); }
                     catch (OrderOperationException exception) { error = exception.Message; }
                 }
-                if (error is null && !await store.ReservePurchaseOrderAsync(view.Order.Id, actor, view.PurchaseOrder.PurchaseOrderCode, now, token))
-                    error = "Tồn kho đã thay đổi. PO sẽ được phân bổ lại trong đợt kế tiếp.";
+                if (error is null && !await store.ReservePurchaseOrderAsync(view.Order.Id, actor, poCode, now, token))
+                    error = "Tồn kho đã thay đổi. Yêu cầu sẽ được phân bổ lại trong đợt kế tiếp.";
             }
             if (error is not null)
             {
@@ -146,12 +147,25 @@ public sealed class QuoteService(
                 return (Error: (string?)error, Result: (SalesOrderQuoteResult?)null);
             }
 
+            var po = view.PurchaseOrder ?? new PurchaseOrder
+            {
+                Id = Guid.NewGuid(), SalesOrderId = view.Order.Id, PurchaseOrderCode = poCode, CreatedAt = now
+            };
+            po.SalesOrderQuoteId = id;
+            po.Status = PurchaseOrderStatuses.Issued;
+            po.PaymentMethod = method;
+            po.IssuedAt = now;
+            po.IssuedByUserId = actor;
+            po.UpdatedAt = now;
+            po.Version++;
+            if (view.PurchaseOrder is null) store.AddPurchaseOrder(po);
+            view.Quote.PurchaseOrderId = po.Id;
             view.Quote.Status = SalesOrderQuoteStatuses.Accepted;
             view.Quote.AcceptedByUserId = actor;
             view.Quote.AcceptedAt = now;
             view.Quote.Version++;
             view.Quote.UpdatedAt = now;
-            view.Order.OrderCode = "SO-" + view.PurchaseOrder.PurchaseOrderCode[3..];
+            view.Order.OrderCode = "SO-" + view.Order.OrderCode[3..];
             view.Order.AcceptedAt = now;
             view.Order.PaymentMethod = method;
             view.Order.CreditTermDays = method == OrderPaymentMethods.Credit ? view.Retailer.CreditTermDays : 0;
@@ -159,7 +173,7 @@ public sealed class QuoteService(
             view.Order.UpdatedAt = now;
             view.Order.Version++;
             store.AddHistory(History(view.Order.Id, OrderStatuses.Quoted, view.Order.Status, actor,
-                $"Điểm bán chấp nhận báo giá, giữ tồn và xác nhận {view.Order.OrderCode}.", now));
+                $"Điểm bán phát hành {poCode} khi chấp nhận báo giá. Đã xác nhận {view.Order.OrderCode} và giữ tồn.", now));
             await paymentPlanService.CreateForFinalApprovedOrderAsync(view.Order, actor, now, id.ToString("N"), token);
             await store.SaveChangesAsync(token);
             if (method == OrderPaymentMethods.Credit) await purchaseOrderGateService.TryCreateAsync(view.Order.Id, token);
@@ -211,5 +225,13 @@ public sealed class QuoteService(
         Id = Guid.NewGuid(), SalesOrderId = orderId, FromStatus = fromStatus, ToStatus = toStatus,
         ChangedByUserId = actor, Reason = reason, ChangedAt = now
     };
-    private static SalesOrderQuoteResult ToResult(QuoteView v) => new(v.Quote.Id, v.Order.Id, v.Order.OrderCode, v.Quote.AllocationRunId, v.Quote.RevisionNumber, v.Quote.Status, v.Quote.TotalAmount, v.Quote.IssuedAt, v.Quote.ExpiresAt, v.Quote.AcceptedAt, v.Quote.RejectionReason, v.Quote.PurchaseOrderId, v.PurchaseOrder?.PurchaseOrderCode, v.Quote.Version);
+    private static SalesOrderQuoteResult ToResult(QuoteView v)
+    {
+        var showPurchaseOrder = v.Quote.Status == SalesOrderQuoteStatuses.Accepted;
+        return new(v.Quote.Id, v.Order.Id, v.Order.OrderCode, v.Quote.AllocationRunId,
+            v.Quote.RevisionNumber, v.Quote.Status, v.Quote.TotalAmount, v.Quote.IssuedAt,
+            v.Quote.ExpiresAt, v.Quote.AcceptedAt, v.Quote.RejectionReason,
+            showPurchaseOrder ? v.Quote.PurchaseOrderId : null,
+            showPurchaseOrder ? v.PurchaseOrder?.PurchaseOrderCode : null, v.Quote.Version);
+    }
 }

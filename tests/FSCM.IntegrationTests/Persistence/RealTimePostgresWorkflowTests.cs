@@ -166,13 +166,11 @@ public sealed class RealTimePostgresWorkflowTests
             var order = await Call<OrderService, OrderDetailResult>(service => service.CreateAsync(
                 new(Guid.NewGuid(), retailer, OrderPaymentMethods.Prepaid, null, null, "Batched PO E2E", [new(product, quantity)]),
                 retailerUser, default, SystemRoles.Retailer));
-            Assert.StartsWith("PO-", order.OrderCode);
+            Assert.StartsWith("YC-", order.OrderCode);
             Assert.Equal(OrderStatuses.Allocating, order.Status);
             await Db(async db =>
             {
-                var po = await db.PurchaseOrderRecords.SingleAsync(row => row.SalesOrderId == order.Id);
-                Assert.Equal(order.OrderCode, po.PurchaseOrderCode);
-                Assert.Null(po.SalesOrderQuoteId);
+                Assert.False(await db.PurchaseOrderRecords.AnyAsync(row => row.SalesOrderId == order.Id));
                 Assert.Empty(await db.SalesOrderQuoteRecords.Where(row => row.SalesOrderId == order.Id).ToArrayAsync());
                 var captured = await db.SalesOrderRecords.SingleAsync(row => row.Id == order.Id);
                 captured.UpdatedAt = (fixtureSlot ?? slot).AddMinutes(-1);
@@ -196,16 +194,20 @@ public sealed class RealTimePostgresWorkflowTests
         var batch = Assert.Single(await Call<IPurchaseOrderBatches, PurchaseOrderBatch[]>(service => service.ListAsync(default)));
         Assert.True(batch.CanApprove);
         Assert.Contains(batch.Orders, row => row.OrderId == poOrder.Id && row.Status == OrderStatuses.AwaitingAllocationApproval);
+        Assert.Contains(batch.Orders, row => row.OrderId == poOrder.Id && row.RequestCode == poOrder.OrderCode);
         Assert.Contains(batch.Orders, row => row.OrderId == nextPo.Id && row.Status == OrderStatuses.OutOfStock);
         Assert.Equal(1, await Call<IPurchaseOrderBatches, int>(service => service.ApproveAsync(slot, op, default)));
         Assert.Equal(0, await Call<IPurchaseOrderBatches, int>(service => service.ApproveAsync(slot, op, default)));
         Assert.Equal(0, await Reserved());
         var quote = Assert.Single(await Call<QuoteService, IReadOnlyCollection<SalesOrderQuoteResult>>(service =>
             service.ListForOrderAsync(poOrder.Id, retailerUser, SystemRoles.Retailer, default)));
+        Assert.Null(quote.PurchaseOrderCode);
+        Assert.Null(quote.PurchaseOrderId);
         var acceptedPo = await Call<QuoteService, SalesOrderQuoteResult>(service => service.AcceptAsync(quote.Id,
             quote.Version, OrderPaymentMethods.Prepaid, retailerUser, SystemRoles.Retailer, default));
         Assert.StartsWith("SO-", acceptedPo.OrderCode);
-        Assert.Equal(poOrder.OrderCode, acceptedPo.PurchaseOrderCode);
+        Assert.Equal("PO-" + poOrder.OrderCode[3..], acceptedPo.PurchaseOrderCode);
+        Assert.Equal("SO-" + poOrder.OrderCode[3..], acceptedPo.OrderCode);
         Assert.Equal(60, await Reserved());
         await Call<QuoteService, SalesOrderQuoteResult>(service => service.AcceptAsync(quote.Id,
             quote.Version, OrderPaymentMethods.Prepaid, retailerUser, SystemRoles.Retailer, default));
@@ -213,10 +215,28 @@ public sealed class RealTimePostgresWorkflowTests
         await Db(async db =>
         {
             var po = await db.PurchaseOrderRecords.SingleAsync(row => row.SalesOrderId == poOrder.Id);
+            Assert.Equal(PurchaseOrderStatuses.Issued, po.Status);
+            Assert.Equal(retailerUser, po.IssuedByUserId);
+            Assert.Equal(quote.Id, po.SalesOrderQuoteId);
             Assert.Empty(await db.PickingListRecords.Where(row => row.PurchaseOrderId == po.Id).ToArrayAsync());
             var payment = await db.PaymentRecords.SingleAsync(row => row.SalesOrderId == poOrder.Id);
-            payment.FinalApprovedAt = DateTimeOffset.UtcNow.AddDays(-2);
+            payment.Status = PaymentStatuses.Paid;
+            payment.ConfirmedAmount = payment.AdjustedAmount;
             await db.SaveChangesAsync();
+        });
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var gate = scope.ServiceProvider.GetRequiredService<PurchaseOrderGateService>();
+            await gate.TryCreateAsync(poOrder.Id, default);
+            await gate.TryCreateAsync(poOrder.Id, default);
+        }
+        await Db(async db =>
+        {
+            var po = await db.PurchaseOrderRecords.SingleAsync(row => row.SalesOrderId == poOrder.Id);
+            Assert.Equal(acceptedPo.PurchaseOrderId, po.Id);
+            Assert.Equal(2, await db.PickingListRecords.CountAsync(row => row.PurchaseOrderId == po.Id));
+            var order = await db.SalesOrderRecords.SingleAsync(row => row.Id == poOrder.Id);
+            Assert.Equal(OrderStatuses.ConvertedToPo, order.Status);
         });
         await using (var scope = provider.CreateAsyncScope())
         {
@@ -259,6 +279,7 @@ public sealed class RealTimePostgresWorkflowTests
             var order = await db.SalesOrderRecords.SingleAsync(row => row.Id == driftPo.Id);
             Assert.Equal(driftPo.OrderCode, order.OrderCode);
             Assert.Equal(OrderStatuses.Allocating, order.Status);
+            Assert.False(await db.PurchaseOrderRecords.AnyAsync(row => row.SalesOrderId == driftPo.Id));
             Assert.False(await db.PaymentRecords.AnyAsync(row => row.SalesOrderId == driftPo.Id));
             order.Status = OrderStatuses.Withdrawn;
             foreach (var balance in await db.InventoryBalanceRecords.Where(row => physical.Keys.Contains(row.BatchId)).ToArrayAsync())

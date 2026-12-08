@@ -123,8 +123,8 @@ public sealed class RealTimeAllocationService(
         var context = await store.LoadForUpdateAsync(orderId, cancellationToken)
             ?? throw new InvalidOperationException("Sales order was not found for allocation.");
         if (context.Order.Status is not (OrderStatuses.Allocating or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict)) return;
-        var isPurchaseOrder = context.Order.OrderCode.StartsWith("PO-", StringComparison.Ordinal);
-        if (isPurchaseOrder != cutoff.HasValue || cutoff.HasValue && (context.Order.UpdatedAt > cutoff.Value ||
+        var isOrderRequest = OrderRequestCodes.IsPending(context.Order.OrderCode);
+        if (isOrderRequest != cutoff.HasValue || cutoff.HasValue && (context.Order.UpdatedAt > cutoff.Value ||
             context.Order.Status != OrderStatuses.Allocating)) return;
 
         var now = timeProvider.GetUtcNow();
@@ -183,7 +183,7 @@ public sealed class RealTimeAllocationService(
             foreach (var decision in result.Allocations) { selected.Add((line, decision)); remainingByBatch[decision.BatchId] -= decision.Quantity; }
         }
 
-        foreach (var group in selected.Where(_ => !isPurchaseOrder).GroupBy(item => item.Decision.BatchId))
+        foreach (var group in selected.Where(_ => !isOrderRequest).GroupBy(item => item.Decision.BatchId))
         {
             var candidate = context.Candidates.Single(item => item.Batch.Id == group.Key);
             var quantity = group.Sum(item => item.Decision.Quantity);
@@ -244,7 +244,7 @@ public sealed class RealTimeAllocationService(
                 DiscountSourceCode = priced.ShelfLifeDiscountPerUnit > 0
                     ? $"HSD-V{priced.DiscountTableVersion}"
                     : row.Line.DiscountSourceCode,
-                Status = isPurchaseOrder ? AllocationInventoryStatuses.Tentative : AllocationInventoryStatuses.Reserved, CreatedAt = now,
+                Status = isOrderRequest ? AllocationInventoryStatuses.Tentative : AllocationInventoryStatuses.Reserved, CreatedAt = now,
                 PostPromotionUnitPrice = priced.BaseNetUnitPrice,
                 ShelfLifeDiscountPerUnit = priced.ShelfLifeDiscountPerUnit,
                 RemainingShelfLifePercent = priced.RemainingPercent,
@@ -256,7 +256,7 @@ public sealed class RealTimeAllocationService(
                 PricedAt = now
             };
             store.AddAllocation(allocation);
-            if (isPurchaseOrder) continue;
+            if (isOrderRequest) continue;
             store.AddReservation(new Reservation { Id = Guid.NewGuid(), AllocationId = allocation.Id, BatchId = allocation.BatchId, Quantity = allocation.AllocatedQuantity, Status = ReservationStatuses.Active, ReservedAt = now });
             store.AddTransaction(new InventoryTransaction { Id = Guid.NewGuid(), BatchId = allocation.BatchId, WarehouseId = allocation.WarehouseId, ProductId = row.Line.ProductId, CreatedByUserId = actorUserId, TransactionType = InventoryTransactionTypes.OrderReserve, SourceType = InventoryTransactionSourceTypes.Allocation, SourceId = allocation.Id, ReferenceCode = run.RunCode, ReservedQuantityDelta = allocation.AllocatedQuantity, PhysicalQuantityAfter = candidate.Balance.PhysicalQuantity, ReservedQuantityAfter = candidate.Balance.ReservedQuantity, AvailableQuantityAfter = candidate.Balance.AvailableQuantity, Note = "Đặt trước tồn kho tự động theo SO", OccurredAt = now });
         }
@@ -279,7 +279,7 @@ public sealed class RealTimeAllocationService(
                     .Select(item => $"HSD-V{item.DiscountTableVersion}")
                     .Distinct());
             }
-            line.FinalPricePendingAllocation = isPurchaseOrder;
+            line.FinalPricePendingAllocation = isOrderRequest;
             line.EstimatedArrivalAt = selected.Where(item => item.Line.Id == line.Id)
                 .Max(item => item.Decision.EstimatedArrivalAt);
         }
@@ -287,11 +287,11 @@ public sealed class RealTimeAllocationService(
         context.Order.SubtotalAmount = context.Lines.Sum(item => item.GrossAmount);
         context.Order.DiscountAmount = context.Lines.Sum(item => item.DiscountAmount);
         context.Order.FinalAmount = context.Lines.Sum(item => item.NetAmount);
-        context.Order.Status = isPurchaseOrder ? OrderStatuses.AwaitingAllocationApproval : OrderStatuses.Quoted;
-        context.Order.FinalPricePendingAllocation = isPurchaseOrder;
+        context.Order.Status = isOrderRequest ? OrderStatuses.AwaitingAllocationApproval : OrderStatuses.Quoted;
+        context.Order.FinalPricePendingAllocation = isOrderRequest;
         context.Order.Version++; context.Order.UpdatedAt = now;
         run.Status = AllocationRunStatuses.Succeeded; run.CompletedAt = now; run.SnapshotCompletedAt = now; run.UpdatedAt = now;
-        if (isPurchaseOrder)
+        if (isOrderRequest)
         {
             store.AddHistory(History(context.Order.Id, OrderStatuses.Allocating, context.Order.Status,
                 actorUserId, "Đã lập phương án phân bổ theo đợt.", now));

@@ -5,7 +5,6 @@ using System.Text.Json;
 using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Picking;
-using FSCM.Application.Features.Quotes;
 using FSCM.Application.Features.Payments;
 using FSCM.Application.Features.Notifications;
 using FSCM.Application.Features.Loyalty;
@@ -72,8 +71,8 @@ public sealed class OrderService(
         await EnsureServiceRadiusAsync(normalized.RetailerId, normalized.Lines, cancellationToken);
 
         var orderCode = await store.NextOrderCodeAsync(cancellationToken);
-        var retailerPo = actorRole == SystemRoles.Retailer;
-        if (retailerPo) orderCode = "PO-" + orderCode[3..];
+        var retailerRequest = actorRole == SystemRoles.Retailer;
+        if (retailerRequest) orderCode = OrderRequestCodes.Create(orderCode);
         var plan = await BuildCaptureAsync(
             normalized, retailerContext, salesUserId, orderCode, requestHash, now, cancellationToken,
             actorRole == SystemRoles.Sales ? salesUserId : retailerContext.ResponsibleSalesUserId);
@@ -81,7 +80,7 @@ public sealed class OrderService(
         {
             await store.ExecuteInTransactionAsync(async transactionCancellationToken =>
             {
-                Persist(plan, retailerPo);
+                Persist(plan);
                 await store.SaveChangesAsync(transactionCancellationToken);
             }, cancellationToken);
         }
@@ -96,7 +95,7 @@ public sealed class OrderService(
         }
 
         store.ClearTracking();
-        if (!retailerPo && realTimeAllocationService is not null)
+        if (!retailerRequest && realTimeAllocationService is not null)
             await realTimeAllocationService.AllocateAsync(plan.Order.Id, salesUserId, cancellationToken);
         return await GetAsync(plan.Order.Id, salesUserId, actorRole, cancellationToken);
     }
@@ -291,7 +290,7 @@ public sealed class OrderService(
 
     private async Task ResumeAllocationAsync(SalesOrder order, Guid actor, CancellationToken ct)
     {
-        if (!order.OrderCode.StartsWith("PO-", StringComparison.Ordinal) && realTimeAllocationService is not null && order.Status is
+        if (!OrderRequestCodes.IsPending(order.OrderCode) && realTimeAllocationService is not null && order.Status is
             (OrderStatuses.Allocating or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict))
         {
             store.ClearTracking();
@@ -305,7 +304,7 @@ public sealed class OrderService(
         if (view.Order.Status is not (OrderStatuses.Allocating or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict))
             return MaskForRole(ToDetail(view), role);
         EnsureOrderVersion(view.Order, version);
-        if (view.Order.OrderCode.StartsWith("PO-", StringComparison.Ordinal))
+        if (OrderRequestCodes.IsPending(view.Order.OrderCode))
         {
             if (view.Order.Status == OrderStatuses.Allocating) return MaskForRole(ToDetail(view), role);
             await store.ExecuteInTransactionAsync(async token =>
@@ -671,17 +670,9 @@ public sealed class OrderService(
         return new(order, lines, promotions, history, audit);
     }
 
-    private void Persist(CapturePlan plan, bool retailerPo = false)
+    private void Persist(CapturePlan plan)
     {
         store.AddOrder(plan.Order);
-        if (retailerPo)
-            store.AddPurchaseOrder(new()
-            {
-                Id = Guid.NewGuid(), SalesOrderId = plan.Order.Id, PurchaseOrderCode = plan.Order.OrderCode,
-                Status = PurchaseOrderStatuses.Requested, PaymentMethod = plan.Order.PaymentMethod ?? OrderPaymentMethods.Prepaid,
-                IssuedByUserId = plan.Order.CreatedByUserId,
-                IssuedAt = plan.Order.CreatedAt, CreatedAt = plan.Order.CreatedAt, UpdatedAt = plan.Order.CreatedAt, Version = 1
-            });
         foreach (var line in plan.Lines) store.AddLine(line);
         foreach (var promotion in plan.Promotions) store.AddPromotion(promotion);
         store.AddHistory(plan.History);
