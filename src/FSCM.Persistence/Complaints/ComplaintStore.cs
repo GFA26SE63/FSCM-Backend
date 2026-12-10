@@ -1,6 +1,7 @@
 using FSCM.Application.Features.Complaints;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Payments;
+using FSCM.Application.Features.QrLabels;
 using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
@@ -168,6 +169,9 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
         var label = await (from l in db.BatchQrLabelRecords join b in db.BatchRecords on l.BatchId equals b.Id
                            where l.QrCode == data.LabelCode && b.ProductId == line.Product.Id select new { Label = l, Batch = b }).SingleOrDefaultAsync(ct)
             ?? throw ComplaintOperationException.NotFound("The label does not belong to this order SKU.");
+        if (issueType != "Shortage" && (label.Label.Status != QrLabelStatuses.Delivered ||
+            data.CartonCodes is null && label.Label.Quantity <= 1))
+            throw ComplaintOperationException.Validation("Hàng có tem riêng từng carton phải gửi danh sách QR đã nhận; chỉ tem gộp cũ được nhập số lượng.");
         // A multi-warehouse order has one receipt per shipment part, and a part received with a
         // shortage or damage is itself an Exception receipt - exactly the case a claim exists for.
         // The receipt line is therefore found by order line + batch (+ shipment when given).
@@ -246,7 +250,7 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             var linkedCount = await (from link in db.ReceiptConfirmationQrLabelRecords
                 join carton in db.BatchQrLabelRecords on link.BatchQrLabelId equals carton.Id
                 where link.ReceiptConfirmationId == receipt.Id && carton.BatchId == receiptItem.BatchId
-                    && carton.Quantity == 1 && codes.Contains(carton.QrCode)
+                    && carton.Quantity == 1 && carton.Status == QrLabelStatuses.Delivered && codes.Contains(carton.QrCode)
                 select carton.QrCode).Distinct().CountAsync(ct);
             if (linkedCount != codes.Length)
                 throw ComplaintOperationException.Validation("Có QR thùng không thuộc phần hàng đã nhận của chuyến giao.");

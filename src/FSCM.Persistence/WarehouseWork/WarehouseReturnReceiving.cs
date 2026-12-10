@@ -92,6 +92,8 @@ public sealed partial class WarehouseWorkService
                 where link.ReceiptConfirmationId == source.Claim.ReceiptConfirmationId && label.BatchId == source.Item.BatchId &&
                       label.CurrentWarehouseId == shipment.WarehouseId && label.Status == QrLabelStatuses.Delivered
                 select new WarehouseReturnCarton(label.Id, label.BatchId, label.QrCode, label.Quantity, null, null, null)).ToArrayAsync(ct);
+            if (source.Item.CartonCodes is { Length: > 0 } selectedCodes)
+                cartons = cartons.Where(row => selectedCodes.Contains(row.QrCode, StringComparer.Ordinal)).ToArray();
             if (shipment.RetryOfShipmentId is { } rootId)
             {
                 var root = await db.ShipmentRecords.AsNoTracking().SingleAsync(row => row.Id == rootId, ct);
@@ -126,6 +128,7 @@ public sealed partial class WarehouseWorkService
         var code = request.QrCode?.Trim();
         var index = Array.FindIndex(cartons, row => string.Equals(row.QrCode, code, StringComparison.OrdinalIgnoreCase));
         if (index < 0) throw PickingOperationException.Validation("Tem không thuộc phiếu hàng về.");
+        await EnsureClaimCartonSelectionAsync(receipt, [cartons[index]], ct);
         var note = request.Note?.Trim();
         var location = request.Location?.Trim();
         if (request.Disposition is not (AcceptedReturn or QuarantinedReturn or MissingReturn) ||
@@ -172,6 +175,7 @@ public sealed partial class WarehouseWorkService
             request.RetryAt <= clock.GetUtcNow()))
             throw PickingOperationException.Validation("Lịch thu hồi lại cần ở tương lai và phiếu còn thiếu hàng.");
         var inspected = cartons.Where(row => row.Disposition is not null && !row.Posted).ToArray();
+        await EnsureClaimCartonSelectionAsync(receipt, inspected, ct);
         var finalized = cartons.Where(row => row.Posted || row.Disposition is null).ToList();
         var newlyReceived = new List<WarehouseReturnCarton>();
         var ids = inspected.Select(row => row.LabelId).ToArray();
@@ -241,6 +245,17 @@ public sealed partial class WarehouseWorkService
         await db.SaveChangesAsync(ct);
         return ReturnResult(receipt);
     }, ct);
+
+    private async Task EnsureClaimCartonSelectionAsync(WarehouseReturnReceipt receipt,
+        IEnumerable<WarehouseReturnCarton> cartons, CancellationToken ct)
+    {
+        if (receipt.SourceKind != ClaimReturn) return;
+        var codes = await db.ReceiptDiscrepancyItemRecords.Where(row => row.ReceiptDiscrepancyId == receipt.SourceId)
+            .Select(row => row.CartonCodes).SingleAsync(ct);
+        // Recheck old open receipts too: their saved carton list may predate selection enforcement.
+        if (codes is { Length: > 0 } && cartons.Any(row => !codes.Contains(row.QrCode, StringComparer.Ordinal)))
+            throw PickingOperationException.Validation("Tem không thuộc danh sách carton của yêu cầu đổi trả.");
+    }
 
     private async Task AddReturnedStockAsync(WarehouseReturnReceipt receipt, Guid batchId, decimal quantity,
         Guid actor, DateTimeOffset now, CancellationToken ct, bool checkProductionRecall = true)
