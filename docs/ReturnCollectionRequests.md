@@ -15,6 +15,8 @@ Example: original obligation 1,000,000 VND, confirmed collections 600,000, accep
 
 ## Integrity and permissions
 
+- Requests for received goods with individual carton labels must include one received QR per affected carton. Omitting the list is supported only for legacy grouped labels; shortage complaints still use a shipment reference because the missing goods have no QR to scan.
+- A warehouse claim return includes only the cartons selected on the request. Inspection and posting recheck that selection, including receipts opened before this validation was introduced. Cartons from another request cannot be substituted merely because their batch and quantity match.
 - Received shipment/allocation and its final net batch price are authoritative; unrelated QR labels are rejected.
 - Independent cumulative financial and physical quantity budgets include pending requests. Rejected/cancelled cases release their budgets. Actual/approved settlement overrides are included in financial budgeting.
 - RequestId with content hash prevents replay duplication; version checks protect approval/handling. Repeated handling with identical timestamp/quantity/evidence replays safely. Changed retries conflict.
