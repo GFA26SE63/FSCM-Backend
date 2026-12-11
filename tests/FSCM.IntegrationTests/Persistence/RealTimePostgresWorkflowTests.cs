@@ -185,6 +185,14 @@ public sealed class RealTimePostgresWorkflowTests
         var poOrder = await QueuePo(60);
         var nextPo = await QueuePo(60);
         Assert.Equal(0, await Reserved());
+        await Call<WarehouseConfigurationService, ConfigurationResult>(service => service.UpdateConfigurationAsync(
+            PurchaseOrderCutoffs.ConfigurationKey, "[\"08:30\",\"12:15\",\"18:45\"]", op, default));
+        Assert.Equal(new[] { "08:30", "12:15", "18:45" },
+            await Call<IPurchaseOrderBatches, string[]>(service => service.GetCutoffTimesAsync(default)));
+        Assert.Empty(await Call<IPurchaseOrderBatches, QueuedPurchaseOrder[]>(service => service.ListDueAsync(slot, default)));
+        var due = await Call<IPurchaseOrderBatches, QueuedPurchaseOrder[]>(service => service.ListDueAsync(slot.AddHours(6), default));
+        Assert.Contains(due, order => order.OrderId == poOrder.Id && order.CutoffAt ==
+            PurchaseOrderCutoffs.For(slot.AddMinutes(-1), ["08:30", "12:15", "18:45"]));
         await using (var scope = provider.CreateAsyncScope())
         {
             var planner = scope.ServiceProvider.GetRequiredService<IPurchaseOrderPlanner>();
@@ -197,6 +205,8 @@ public sealed class RealTimePostgresWorkflowTests
         Assert.Contains(batch.Orders, row => row.OrderId == poOrder.Id && row.Status == OrderStatuses.AwaitingAllocationApproval);
         Assert.Contains(batch.Orders, row => row.OrderId == poOrder.Id && row.RequestCode == poOrder.OrderCode);
         Assert.Contains(batch.Orders, row => row.OrderId == nextPo.Id && row.Status == OrderStatuses.OutOfStock);
+        Assert.DoesNotContain(slot.ToOffset(TimeSpan.FromHours(7)).ToString("HH:mm"),
+            await Call<IPurchaseOrderBatches, string[]>(service => service.GetCutoffTimesAsync(default)));
         Assert.Equal(1, await Call<IPurchaseOrderBatches, int>(service => service.ApproveAsync(slot, op, default)));
         Assert.Equal(0, await Call<IPurchaseOrderBatches, int>(service => service.ApproveAsync(slot, op, default)));
         Assert.Equal(0, await Reserved());

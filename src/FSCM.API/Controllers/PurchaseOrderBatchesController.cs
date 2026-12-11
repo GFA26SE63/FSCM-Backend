@@ -13,6 +13,9 @@ public sealed class PurchaseOrderBatchesController(IPurchaseOrderBatches batches
     [HttpGet]
     public Task<PurchaseOrderBatch[]> List(CancellationToken ct) => batches.ListAsync(ct);
 
+    [HttpGet("schedule")]
+    public Task<string[]> Schedule(CancellationToken ct) => batches.GetCutoffTimesAsync(ct);
+
     [HttpPost("approve")]
     public async Task<IActionResult> Approve(ApprovePurchaseOrderBatch request, CancellationToken ct)
     {

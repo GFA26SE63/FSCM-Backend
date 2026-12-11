@@ -276,7 +276,7 @@ public sealed class S1BMasterDataApiTests
         client.DefaultRequestHeaders.Authorization = Bearer(identity.Admin, identity);
         // Admin also sees the built-in configuration defaults.
         var expectedAdminRows = warehouseStore.Current.Count +
-            FSCM.Application.Features.WarehouseConfiguration.EmailTemplates.Defaults.Count + 4;
+            FSCM.Application.Features.WarehouseConfiguration.EmailTemplates.Defaults.Count + 5;
         var adminRows = await client.GetFromJsonAsync<JsonElement>("/api/v1/configurations");
         Assert.Equal(expectedAdminRows, adminRows.GetArrayLength());
         var quoteWindow = Assert.Single(adminRows.EnumerateArray(),

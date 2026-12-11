@@ -22,7 +22,7 @@ public sealed class PurchaseOrderBatchHostedService(IServiceScopeFactory scopes,
                 {
                     await using var attempt = scopes.CreateAsyncScope();
                     await attempt.ServiceProvider.GetRequiredService<IPurchaseOrderPlanner>().PlanPurchaseOrderAsync(
-                        order.OrderId, order.ActorId, PurchaseOrderCutoffs.For(order.QueuedAt), stoppingToken);
+                        order.OrderId, order.ActorId, order.CutoffAt, stoppingToken);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }

@@ -1,29 +1,55 @@
+using System.Globalization;
+using System.Text.Json;
+using FSCM.Application.Features.WarehouseConfiguration;
+
 namespace FSCM.Application.Features.AllocationRuns;
 
 public static class PurchaseOrderCutoffs
 {
     private static readonly TimeSpan VietnamOffset = TimeSpan.FromHours(7);
-    private static readonly int[] Hours = [9, 13, 17];
+    public const string ConfigurationKey = "allocation.cutoff_times";
+    public static IReadOnlyList<string> Defaults { get; } = Array.AsReadOnly(new[] { "09:00", "13:00", "17:00" });
 
-    public static DateTimeOffset For(DateTimeOffset submittedAt)
+    public static string[] Parse(JsonElement value)
+    {
+        const string error = "Cần đúng 3 giờ chốt HH:mm, không trùng nhau và tăng dần theo giờ Việt Nam.";
+        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() != 3)
+            throw WarehouseConfigurationOperationException.Validation(error);
+        var slots = value.EnumerateArray().Select(item => item.ValueKind == JsonValueKind.String ? item.GetString() : null).ToArray();
+        if (slots.Any(slot => slot is null || !TimeOnly.TryParseExact(slot, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)) ||
+            string.CompareOrdinal(slots[0], slots[1]) >= 0 || string.CompareOrdinal(slots[1], slots[2]) >= 0)
+            throw WarehouseConfigurationOperationException.Validation(error);
+        return slots.Select(slot => slot!).ToArray();
+    }
+
+    public static async Task<string[]> ReadAsync(IWarehouseConfigurationStore configurations, CancellationToken ct)
+    {
+        var current = await configurations.FindCurrentConfigurationAsync(ConfigurationKey, ct);
+        if (current is null) return Defaults.ToArray();
+        using var json = JsonDocument.Parse(current.ConfigValue);
+        return Parse(json.RootElement);
+    }
+
+    public static DateTimeOffset For(DateTimeOffset submittedAt, IReadOnlyList<string>? slots = null)
     {
         var local = submittedAt.ToOffset(VietnamOffset);
-        foreach (var hour in Hours)
+        slots ??= Defaults;
+        foreach (var slot in slots)
         {
-            var cutoff = new DateTimeOffset(local.Date.AddHours(hour), VietnamOffset);
+            var cutoff = new DateTimeOffset(local.Date.Add(TimeOnly.ParseExact(slot, "HH:mm", CultureInfo.InvariantCulture).ToTimeSpan()), VietnamOffset);
             if (cutoff >= local) return cutoff.ToUniversalTime();
         }
-        return new DateTimeOffset(local.Date.AddDays(1).AddHours(Hours[0]), VietnamOffset).ToUniversalTime();
+        return new DateTimeOffset(local.Date.AddDays(1).Add(TimeOnly.ParseExact(slots[0], "HH:mm", CultureInfo.InvariantCulture).ToTimeSpan()), VietnamOffset).ToUniversalTime();
     }
 
     public static bool IsCutoff(DateTimeOffset cutoff)
     {
         var local = cutoff.ToOffset(VietnamOffset);
-        return Hours.Any(hour => local.TimeOfDay == TimeSpan.FromHours(hour));
+        return Defaults.Any(slot => local.TimeOfDay == TimeOnly.ParseExact(slot, "HH:mm", CultureInfo.InvariantCulture).ToTimeSpan());
     }
 }
 
-public sealed record QueuedPurchaseOrder(Guid OrderId, Guid ActorId, DateTimeOffset QueuedAt);
+public sealed record QueuedPurchaseOrder(Guid OrderId, Guid ActorId, DateTimeOffset QueuedAt, DateTimeOffset CutoffAt);
 public sealed record PurchaseOrderBatchLine(Guid OrderId, string RequestCode, string RetailerName,
     string Status, string? Failure, decimal ProposedTotal)
 {
@@ -40,5 +66,6 @@ public interface IPurchaseOrderBatches
 {
     Task<QueuedPurchaseOrder[]> ListDueAsync(DateTimeOffset now, CancellationToken ct);
     Task<PurchaseOrderBatch[]> ListAsync(CancellationToken ct);
+    Task<string[]> GetCutoffTimesAsync(CancellationToken ct);
     Task<int> ApproveAsync(DateTimeOffset cutoff, Guid actor, CancellationToken ct);
 }

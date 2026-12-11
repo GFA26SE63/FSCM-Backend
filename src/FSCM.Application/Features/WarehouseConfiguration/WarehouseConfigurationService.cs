@@ -1,4 +1,5 @@
 using System.Text.Json;
+using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.Identity;
 using System.Text.RegularExpressions;
 using FSCM.Domain.Entities;
@@ -319,6 +320,11 @@ public sealed partial class WarehouseConfigurationService(
             results.Add(new(Guid.Empty, quoteWindowKey,
                 JsonSerializer.SerializeToElement(BusinessConfigurationKeys.DefaultQuoteResponseWindowMinutes),
                 BusinessConfigurationKeys.Supported[quoteWindowKey].Description, "integer", 0, true, null, DateTimeOffset.UnixEpoch));
+        if (results.All(item => item.Key != PurchaseOrderCutoffs.ConfigurationKey))
+            results.Add(new(Guid.Empty, PurchaseOrderCutoffs.ConfigurationKey,
+                JsonSerializer.SerializeToElement(PurchaseOrderCutoffs.Defaults),
+                BusinessConfigurationKeys.Supported[PurchaseOrderCutoffs.ConfigurationKey].Description,
+                "array", 0, true, null, DateTimeOffset.UnixEpoch));
         return results;
     }
 
@@ -481,6 +487,9 @@ public sealed partial class WarehouseConfigurationService(
                     value.EnumerateArray().Select(item => item.GetInt32()).Distinct().Count() != value.GetArrayLength() ||
                     !value.EnumerateArray().Any(item => item.GetInt32() == 0))
                     throw WarehouseConfigurationOperationException.Validation("Credit terms must contain unique whole days from 0 to 3650, including 0 (prepaid).");
+                break;
+            case PurchaseOrderCutoffs.ConfigurationKey:
+                PurchaseOrderCutoffs.Parse(value);
                 break;
             case BusinessConfigurationKeys.AllocationWeights:
                 if (value.ValueKind != JsonValueKind.Object ||
