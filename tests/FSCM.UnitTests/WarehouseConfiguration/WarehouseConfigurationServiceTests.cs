@@ -5,6 +5,42 @@ namespace FSCM.UnitTests.WarehouseConfiguration;
 
 public sealed class WarehouseConfigurationServiceTests
 {
+    [Fact]
+    public async Task Allocation_cutoffs_have_server_defaults_and_live_versioned_updates()
+    {
+        var f = new Fixture();
+        var defaults = Assert.Single(await f.Service.ListCurrentConfigurationsAsync(default), c => c.Key == "allocation.cutoff_times");
+        Assert.Equal("[\"09:00\",\"13:00\",\"17:00\"]", defaults.Value.GetRawText());
+        Assert.Empty(f.Store.Configurations);
+        await f.Service.UpdateConfigurationAsync("allocation.cutoff_times", "[\"08:30\",\"12:15\",\"18:45\"]", Guid.NewGuid(), default);
+        await f.Service.UpdateConfigurationAsync("allocation.cutoff_times", "[\"08:00\",\"12:00\",\"18:00\"]", Guid.NewGuid(), default);
+        var current = Assert.Single(await f.Service.ListCurrentConfigurationsAsync(default), c => c.Key == "allocation.cutoff_times");
+        Assert.Equal(2, current.Version);
+        Assert.Equal("08:00", current.Value[0].GetString());
+        Assert.Equal(2, f.Store.Configurations.Count);
+        Assert.Single(f.Store.Configurations, c => c.IsActive);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("[\"09:00\",\"13:00\"]")]
+    [InlineData("[\"09:00\",\"13:00\",\"17:00\",\"19:00\"]")]
+    [InlineData("[\"09:00\",\"09:00\",\"17:00\"]")]
+    [InlineData("[\"13:00\",\"09:00\",\"17:00\"]")]
+    [InlineData("[\"9:00\",\"13:00\",\"17:00\"]")]
+    [InlineData("[\"09:00\",\"13:00\",\"24:00\"]")]
+    [InlineData("[\"09:00:00\",\"13:00\",\"17:00\"]")]
+    [InlineData("[9,13,17]")]
+    public async Task Invalid_allocation_cutoffs_do_not_write_any_configuration(string json)
+    {
+        var f = new Fixture();
+        await Assert.ThrowsAsync<WarehouseConfigurationOperationException>(() => f.Service.UpdateConfigurationsAsync([
+            new(BusinessConfigurationKeys.OrderStepCartons, "2"), new("allocation.cutoff_times", json)
+        ], Guid.NewGuid(), default));
+        Assert.Empty(f.Store.Configurations);
+    }
+
     [Theory]
     [InlineData(0, 15)]
     [InlineData(21, 15)]

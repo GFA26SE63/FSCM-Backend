@@ -18,12 +18,17 @@ public sealed class PurchaseOrderBatchStore(AppDbContext db, TimeProvider clock,
         (order.OrderCode.StartsWith(OrderRequestCodes.Prefix) || order.OrderCode.StartsWith(OrderRequestCodes.LegacyPrefix)) &&
         order.Status == OrderStatuses.Allocating);
 
+    public Task<string[]> GetCutoffTimesAsync(CancellationToken ct) => PurchaseOrderCutoffs.ReadAsync(configurations, ct);
+
     public async Task<QueuedPurchaseOrder[]> ListDueAsync(DateTimeOffset now, CancellationToken ct)
     {
+        var slots = await GetCutoffTimesAsync(ct);
         var queued = await Queued.AsNoTracking().Where(order => order.UpdatedAt <= now)
             .OrderBy(order => order.UpdatedAt).ThenBy(order => order.Id).Take(100)
-            .Select(order => new QueuedPurchaseOrder(order.Id, order.CreatedByUserId, order.UpdatedAt)).ToArrayAsync(ct);
-        return queued.Where(order => PurchaseOrderCutoffs.For(order.QueuedAt) <= now).ToArray();
+            .Select(order => new { order.Id, order.CreatedByUserId, order.UpdatedAt }).ToArrayAsync(ct);
+        return queued.Select(order => new QueuedPurchaseOrder(order.Id, order.CreatedByUserId,
+                order.UpdatedAt, PurchaseOrderCutoffs.For(order.UpdatedAt, slots)))
+            .Where(order => order.CutoffAt <= now).ToArray();
     }
 
     public async Task<PurchaseOrderBatch[]> ListAsync(CancellationToken ct)
@@ -52,7 +57,7 @@ public sealed class PurchaseOrderBatchStore(AppDbContext db, TimeProvider clock,
     public async Task<int> ApproveAsync(DateTimeOffset cutoff, Guid actor, CancellationToken ct)
     {
         cutoff = cutoff.ToUniversalTime();
-        if (!PurchaseOrderCutoffs.IsCutoff(cutoff) || cutoff > clock.GetUtcNow())
+        if (cutoff > clock.GetUtcNow())
             throw AllocationRunOperationException.Validation("Giờ chốt phân bổ không hợp lệ.");
         var setting = await configurations.FindCurrentConfigurationAsync(BusinessConfigurationKeys.QuoteResponseWindowMinutes, ct);
         var minutes = setting is null ? BusinessConfigurationKeys.DefaultQuoteResponseWindowMinutes :
@@ -61,6 +66,9 @@ public sealed class PurchaseOrderBatchStore(AppDbContext db, TimeProvider clock,
         {
             db.ChangeTracker.Clear();
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            // A published schedule change must not invalidate a batch already planned.
+            if (!await db.AllocationRunRecords.AnyAsync(run => run.BatchCutoffAt == cutoff, ct))
+                throw AllocationRunOperationException.Validation("Không tìm thấy đợt phân bổ cho giờ chốt này.");
             if (await Queued.AnyAsync(order => order.UpdatedAt <= cutoff, ct))
                 throw AllocationRunOperationException.Conflict("Đợt chưa chạy xong.");
             var rows = await (from run in db.AllocationRunRecords
