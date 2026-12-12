@@ -115,6 +115,16 @@ jobs:
             const build=builds.value.find(b=>b.sourceVersion===sha && b.repository.name===repository);
             if(!build)throw Error('Matching DEV build not found');
             console.log(JSON.stringify({buildId:build.id,status:build.status,result:build.result,sourceVersion:build.sourceVersion}));
+            const poolResponse=await fetch('https://dev.azure.com/workinghaidoan2901/_apis/distributedtask/pools?api-version=7.1',{headers});
+            if(poolResponse.ok){
+              const pools=(await poolResponse.json()).value;
+              console.log(JSON.stringify({availableAgentPools:pools.map(p=>({id:p.id,name:p.name,size:p.size,isHosted:p.isHosted}))}));
+              for(const pool of pools.filter(p=>!p.isHosted && p.size>0)){
+                const agents=await fetch('https://dev.azure.com/workinghaidoan2901/_apis/distributedtask/pools/'+pool.id+'/agents?includeCapabilities=false&api-version=7.1',{headers});
+                if(agents.ok)console.log(JSON.stringify({pool:pool.name,agents:(await agents.json()).value.map(a=>({id:a.id,status:a.status,enabled:a.enabled}))}));
+              }
+            }else console.log('Agent pool inventory HTTP '+poolResponse.status);
+
             const timeline=await get('builds/'+build.id+'/timeline?api-version=7.1');
             for(const previous of builds.value.filter(b=>b.id!==build.id && b.repository.name===repository && b.definition.id===build.definition.id && b.result==='succeeded').slice(0,3)){
               const prior=await get('builds/'+previous.id+'/timeline?api-version=7.1');
