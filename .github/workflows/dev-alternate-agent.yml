@@ -1,12 +1,14 @@
 name: Alternate DEV deployment agent
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       source_sha:
-        description: Exact current develop commit that passed Backend CI
         required: true
         type: string
+    secrets:
+      AZURE_DEVOPS_PAT:
+        required: true
 
 permissions:
   contents: read
@@ -41,6 +43,7 @@ jobs:
             }
             if (!validated) throw Error('The develop commit must first pass Backend CI');
       - uses: actions/checkout@v7
+        id: source
         with:
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
@@ -50,7 +53,7 @@ jobs:
           AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
         run: python3 scripts/alternate_dev_agent.py
       - name: Remove owned queue and pool if interrupted
-        if: always()
+        if: always() && steps.source.outcome == 'success'
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
           AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
