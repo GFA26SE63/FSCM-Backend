@@ -1,12 +1,24 @@
+using FSCM.Domain.Allocation;
+
 namespace FSCM.Application.Features.DeliveryWaves;
 
-public sealed record DeliveryDemand(Guid ProductId, decimal Quantity);
+public sealed record DeliveryDemand(Guid ProductId, decimal Quantity, string? Sku = null, int ShelfLifeHours = 0,
+    decimal MinimumLifeRatio = 0, int? MinimumLifeHours = null);
 public sealed record DeliverySupply(string Key, Guid ProductId, Guid WarehouseId, decimal Quantity,
-    DateOnly? AvailableDate, string Kind, DateOnly? UsableThroughDate = null);
+    DateOnly? AvailableDate, string Kind, DateOnly? UsableThroughDate = null)
+{
+    public BatchCandidate? Candidate { get; init; }
+    public int SelectionRank { get; init; } = int.MaxValue;
+    public int SourceVersion { get; init; }
+}
 public sealed record DeliveryCommitment(string SourceKey, Guid ProductId, decimal Quantity,
     Guid? WarehouseId = null, bool IsMaterialized = false);
 public sealed record ProposedDelivery(Guid ProductId, decimal Quantity, string? SourceKey,
-    Guid? WarehouseId, DateOnly? DeliveryDate, string SourceKind, bool IsPriced = false);
+    Guid? WarehouseId, DateOnly? DeliveryDate, string SourceKind, bool IsPriced = false)
+{
+    public Guid? GroupId { get; init; }
+    public int SourceVersion { get; init; }
+}
 
 public static class DeliveryWavePlanner
 {
@@ -26,14 +38,14 @@ public static class DeliveryWavePlanner
             foreach (var source in availableSupply.Where(x => x.ProductId == line.ProductId &&
                          x.AvailableDate.HasValue && x.WarehouseId != Guid.Empty)
                          .OrderBy(x => x.AvailableDate).ThenBy(x => x.Kind == "Inventory" ? 0 : 1)
-                         .ThenBy(x => x.Key, StringComparer.Ordinal))
+                         .ThenBy(x => x.SelectionRank).ThenBy(x => x.Key, StringComparer.Ordinal))
             {
                 var date = source.AvailableDate;
                 if (notBeforeDate > date) date = notBeforeDate;
                 if (source.UsableThroughDate.HasValue && date > source.UsableThroughDate) continue;
                 var quantity = Math.Min(remaining, source.Quantity);
                 if (quantity <= 0) continue;
-                result.Add(new(line.ProductId, quantity, source.Key, source.WarehouseId, date, source.Kind));
+                result.Add(new(line.ProductId, quantity, source.Key, source.WarehouseId, date, source.Kind) { SourceVersion = source.SourceVersion });
                 remaining -= quantity;
                 if (remaining == 0) break;
             }

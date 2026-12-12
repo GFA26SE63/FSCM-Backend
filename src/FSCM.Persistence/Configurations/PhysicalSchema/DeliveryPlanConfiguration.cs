@@ -12,6 +12,8 @@ public sealed class DeliveryPlanConfiguration : IEntityTypeConfiguration<Deliver
         b.HasIndex(x => x.SalesOrderId).IsUnique();
         b.Property(x => x.Status).HasMaxLength(30);
         b.Property(x => x.Note).HasMaxLength(1000);
+        b.Property(x => x.ImpactReason).HasMaxLength(1000);
+        b.HasIndex(x => new { x.Status, x.CutoffAt });
         b.Property(x => x.Version).IsConcurrencyToken();
         b.HasOne<SalesOrder>().WithMany().HasForeignKey(x => x.SalesOrderId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ApprovedByUserId).OnDelete(DeleteBehavior.Restrict);
