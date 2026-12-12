@@ -113,9 +113,9 @@ jobs:
             console.log(JSON.stringify({publishedLogs:logs.value.map(l=>({id:l.id,lines:l.lineCount,modified:l.lastChangedOn}))}));
             const running=timeline.records.filter(r=>r.type==='Task' && r.state==='inProgress');
             console.log(JSON.stringify({runningTasks:running.map(r=>({name:r.name,log:r.log?.id,start:r.startTime}))}));
-            for(const task of running.filter(r=>r.name==='Test backend' && r.log)){
-              const response=await fetch(root+'builds/'+build.id+'/logs/'+task.log.id+'?api-version=7.1',{headers});
-              if(!response.ok)throw Error('Test log HTTP '+response.status);
+            for(const task of running.filter(r=>r.name==='Test backend')){
+              const response=await fetch(root+'builds/'+build.id+'/logs/'+(task.log?.id ?? Math.max(...logs.value.map(l=>l.id))+1)+'?api-version=7.1',{headers});
+              if(!response.ok){console.log('Current test log HTTP '+response.status);continue;}
               const lines=(await response.text()).split('\n');
               console.log('TEST_PROGRESS_TAIL\n'+lines.slice(-30).join('\n'));
             }
