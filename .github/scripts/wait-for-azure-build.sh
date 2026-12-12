@@ -22,7 +22,7 @@ query() {
 }
 
 build_id=''
-for attempt in {1..90}; do
+for attempt in {1..135}; do
   query "$base/builds?branchName=refs%2Fheads%2F$branch&queryOrder=queueTimeDescending&%24top=50&api-version=7.1"
   build="$(jq -c --arg sha "$SOURCE_SHA" --arg repo "$AZURE_REPOSITORY" '[.value[] | select(.sourceVersion == $sha and .repository.name == $repo)] | first // empty' "$response_file")"
   if [[ -n "$build" ]]; then
@@ -41,7 +41,7 @@ for attempt in {1..90}; do
       exit 0
     fi
   else
-    echo "Waiting for Azure build of $AZURE_REPOSITORY at $SOURCE_SHA (attempt $attempt/90)."
+    echo "Waiting for Azure build of $AZURE_REPOSITORY at $SOURCE_SHA (attempt $attempt/135)."
   fi
   sleep 20
 done
