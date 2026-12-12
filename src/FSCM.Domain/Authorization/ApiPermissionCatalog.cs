@@ -25,6 +25,7 @@ public static class ApiPermissionCatalog
         new("PurchaseOrderBatches", "List", "Admin", "Operator"),
         new("PurchaseOrderBatches", "Schedule", "Admin", "Operator"),
         new("PurchaseOrderBatches", "Approve", "Admin", "Operator"),
+        new("PurchaseOrderBatches", "RunNow", "Admin", "Operator"),
         new("AllocationComparisons", "Weights", "Admin"),
         new("AllocationComparisons", "Run", "Admin"),
         new("TransportDispatches", "Read", "Admin", "Operator", "Sales", "SalesManager", "WarehouseKeeper", "Retailer"),

@@ -65,6 +65,8 @@ public interface IPurchaseOrderPlanner
 public interface IPurchaseOrderBatches
 {
     Task<QueuedPurchaseOrder[]> ListDueAsync(DateTimeOffset now, CancellationToken ct);
+    /// <summary>Queued requests submitted up to <paramref name="cutoff"/>, planned as one batch closed at that instant (manual run).</summary>
+    Task<QueuedPurchaseOrder[]> ListQueuedAsync(DateTimeOffset cutoff, CancellationToken ct);
     Task<PurchaseOrderBatch[]> ListAsync(CancellationToken ct);
     Task<string[]> GetCutoffTimesAsync(CancellationToken ct);
     Task<int> ApproveAsync(DateTimeOffset cutoff, Guid actor, CancellationToken ct);

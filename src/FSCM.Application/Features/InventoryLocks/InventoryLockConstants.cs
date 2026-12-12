@@ -28,6 +28,7 @@ public static class InventoryLockReasons
     public const string Recall = "Recall";
     public const string Other = "Other";
 
+    /// <summary>Built-in reasons the system relies on; they always exist in the configured list.</summary>
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         Expired,
@@ -36,4 +37,11 @@ public static class InventoryLockReasons
         Recall,
         Other
     };
+
+    /// <summary>Admin-defined reasons use a generated code; the column holds at most 30 characters.</summary>
+    public const string CustomPrefix = "Custom-";
+
+    public static bool IsCustom(string? code) =>
+        code is { Length: > 7 and <= 30 } && code.StartsWith(CustomPrefix, StringComparison.Ordinal) &&
+        code.AsSpan(CustomPrefix.Length).IndexOfAnyExcept("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") < 0;
 }

@@ -202,10 +202,9 @@ public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider
         if (string.IsNullOrWhiteSpace(reason))
             throw InventoryLockOperationException.Validation("Lock reason is required.");
         var value = reason.Trim();
-        return InventoryLockReasons.All.Contains(value)
+        return InventoryLockReasons.All.Contains(value) || InventoryLockReasons.IsCustom(value)
             ? value
-            : throw InventoryLockOperationException.Validation(
-                "Lock reason must be Expired, Damaged, QualityHold, Recall, or Other.");
+            : throw InventoryLockOperationException.Validation("Lock reason is not a recognised reason code.");
     }
 
     private static string? NormalizeStatusFilter(string? status)

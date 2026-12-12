@@ -9,6 +9,7 @@ public sealed class InventoryReasonSettings(IWarehouseConfigurationStore store)
 {
     public const string LockKey = "inventory.lock_reasons";
     public const string DisposalKey = "inventory.disposal_reasons";
+    private const int MaxLockReasons = 50;
 
     private static readonly StockLockReasonOption OtherLockReason = new(InventoryLockReasons.Other, "Khác", true);
     private static readonly StockLockReasonOption[] DefaultLockReasons =
@@ -40,7 +41,8 @@ public sealed class InventoryReasonSettings(IWarehouseConfigurationStore store)
 
     internal static StockLockReasonOption[] ParseLockReasons(JsonElement value)
     {
-        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() != InventoryLockReasons.All.Count)
+        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() < InventoryLockReasons.All.Count ||
+            value.GetArrayLength() > MaxLockReasons)
             throw InvalidLockReasons();
 
         var codes = new HashSet<string>(StringComparer.Ordinal);
@@ -55,11 +57,14 @@ public sealed class InventoryReasonSettings(IWarehouseConfigurationStore store)
                 throw InvalidLockReasons();
             var code = codeValue.GetString()!;
             var label = labelValue.GetString()!.Trim();
-            if (!InventoryLockReasons.All.Contains(code) || !codes.Add(code) || label.Length is < 1 or > 100 ||
+            if (!(InventoryLockReasons.All.Contains(code) || InventoryLockReasons.IsCustom(code)) ||
+                !codes.Add(code) || label.Length is < 1 or > 100 ||
                 label.Any(char.IsControl) || !labels.Add(label))
                 throw InvalidLockReasons();
             reasons.Add(code == InventoryLockReasons.Other ? OtherLockReason : new(code, label, enabled.GetBoolean()));
         }
+        // Built-in codes must stay listed (they may be disabled) so locks created by the system keep a label.
+        if (!InventoryLockReasons.All.All(codes.Contains)) throw InvalidLockReasons();
         return reasons.ToArray();
     }
 
@@ -84,7 +89,7 @@ public sealed class InventoryReasonSettings(IWarehouseConfigurationStore store)
 
     private static WarehouseConfigurationOperationException InvalidLockReasons() =>
         WarehouseConfigurationOperationException.Validation(
-            "Giữ đủ các mã lý do khóa và nhập tên khác nhau (1–100 ký tự).");
+            "Giữ đủ các lý do mặc định, tối đa 50 lý do, mã lý do mới dạng Custom-xxxx và tên khác nhau (1–100 ký tự).");
 
     private static WarehouseConfigurationOperationException InvalidDisposalReasons() =>
         WarehouseConfigurationOperationException.Validation(
