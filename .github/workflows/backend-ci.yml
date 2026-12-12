@@ -7,17 +7,25 @@ on:
     types: [opened, synchronize, reopened, edited, ready_for_review]
     branches: [main, develop, staging]
   workflow_dispatch:
+    inputs:
+      alternate_dev_source_sha:
+        description: Optional current develop SHA for alternate-agent deployment after successful code CI
+        type: string
+        required: false
+        default: ''
 
 permissions:
+  actions: read
   contents: read
   pull-requests: read
 
 concurrency:
-  group: backend-ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: backend-ci-${{ github.ref }}-${{ inputs.alternate_dev_source_sha != '' && 'alternate-dev' || 'checks' }}
+  cancel-in-progress: ${{ inputs.alternate_dev_source_sha == '' }}
 
 jobs:
   validate:
+    if: inputs.alternate_dev_source_sha == ''
     name: Restore, build, and test
     runs-on: ubuntu-24.04
     services:
@@ -44,6 +52,9 @@ jobs:
         run: |
           bash -n scripts/Migrate-AzureDatabase.sh
           bash -n scripts/Migrate-AzureTestDatabase.sh
+
+      - name: Validate alternate DEV agent guards
+        run: python3 -m unittest discover -s tests/ci -v
 
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
@@ -76,5 +87,14 @@ jobs:
     needs: validate
     if: github.event_name == 'push' && contains(fromJSON('["develop", "staging", "main"]'), github.ref_name)
     uses: ./.github/workflows/mirror-to-azure.yml
+    secrets:
+      AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+
+  alternate-dev:
+    name: Deploy DEV with alternate agent
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop' && inputs.alternate_dev_source_sha != ''
+    uses: ./.github/workflows/dev-alternate-agent.yml
+    with:
+      source_sha: ${{ inputs.alternate_dev_source_sha }}
     secrets:
       AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
