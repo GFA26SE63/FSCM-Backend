@@ -111,6 +111,7 @@ public sealed record OrderWarehouseProgressView(
 
 public interface IOrderStore
 {
+    Task<bool> DemandHasExecutionAsync(Guid orderId, CancellationToken ct) => Task.FromResult(false);
     Task<IReadOnlyCollection<LoyaltyProgram>> ListEligibleLoyaltyProgramsAsync(Guid retailerId, DateTimeOffset at, CancellationToken cancellationToken);
     Task<SalesOrder?> FindByClientOrderKeyAsync(Guid clientOrderKey, CancellationToken cancellationToken);
     Task<OrderRetailerContext?> FindLinkedRetailerContextAsync(Guid userId, Guid retailerId, CancellationToken cancellationToken) =>

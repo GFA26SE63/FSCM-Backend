@@ -9,7 +9,10 @@ public sealed record CreateAssistedOrderData(
     DateOnly? RequestedDeliveryDate,
     string? DeliveryAddress,
     string? Note,
-    IReadOnlyCollection<CreateOrderLineData> Lines);
+    IReadOnlyCollection<CreateOrderLineData> Lines)
+{
+    public FSCM.Application.Features.DeliveryWaves.DeliveryExecutionContext? Execution { get; init; }
+}
 
 /// <summary>
 /// F30: an offline draft a Sales rep captured without connectivity and submits once back online.
@@ -262,6 +265,10 @@ public sealed record OrderDetailResult(
     IReadOnlyCollection<OrderStatusHistoryResult> History,
     IReadOnlyCollection<OrderShipmentLinkResult> Shipments)
 {
+    public bool IsDemandOrder { get; init; }
+    public Guid? ParentSalesOrderId { get; init; }
+    public Guid? DeliveryWaveId { get; init; }
+    public bool AwaitingStaffReview { get; init; }
     public decimal IndicativeAmount => Lines.Sum(line => line.IndicativeNetAmount);
     public decimal? OfficialAmount => FinalPricePendingAllocation ? null : FinalAmount;
     public string? AllocationRunCode { get; init; }

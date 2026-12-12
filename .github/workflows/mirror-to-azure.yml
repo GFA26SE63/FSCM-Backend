@@ -15,7 +15,7 @@ jobs:
     name: Push validated merge to Azure DevOps
     if: github.event_name == 'push' && contains(fromJSON('["develop", "staging", "main"]'), github.ref_name)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 40
     concurrency:
       group: azure-mirror-${{ github.ref }}
       cancel-in-progress: false
@@ -136,3 +136,12 @@ jobs:
               }
               continuation = next;
             } while (continuation);
+
+      - name: Verify matching Azure dev deployment
+        if: github.ref_name == 'develop' && steps.policy.outputs.eligible == 'true'
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          AZURE_BRANCH: develop
+          AZURE_REPOSITORY: FSCM-Backend
+          AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+        run: bash .github/scripts/wait-for-azure-build.sh

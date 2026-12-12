@@ -17,6 +17,11 @@ namespace FSCM.Persistence.Orders;
 
 public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
 {
+    public async Task<bool> DemandHasExecutionAsync(Guid orderId, CancellationToken ct) =>
+        await dbContext.SalesOrderRecords.AnyAsync(x => x.ParentSalesOrderId == orderId &&
+            x.Status != OrderStatuses.Withdrawn && x.Status != OrderStatuses.QuoteRejected && x.Status != OrderStatuses.QuoteExpired, ct) ||
+        await (from wave in dbContext.DeliveryWaves join plan in dbContext.DeliveryPlans on wave.DeliveryPlanId equals plan.Id
+            where plan.SalesOrderId == orderId && wave.Status == "Preparing" select wave.Id).AnyAsync(ct);
     public async Task<IReadOnlyCollection<LoyaltyProgram>> ListEligibleLoyaltyProgramsAsync(
         Guid retailerId, DateTimeOffset at, CancellationToken cancellationToken) =>
         await EligibleLoyaltyPrograms.ForRetailer(dbContext, retailerId, at).AsNoTracking().ToArrayAsync(cancellationToken);
@@ -202,6 +207,7 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
         CancellationToken cancellationToken)
     {
         var query = dbContext.SalesOrderRecords.AsNoTracking().AsQueryable();
+        query = query.Where(x => x.ParentSalesOrderId == null);
         if (!string.IsNullOrWhiteSpace(filter.Status)) query = query.Where(item => item.Status == filter.Status);
         if (filter.RetailerId.HasValue) query = query.Where(item => item.RetailerId == filter.RetailerId);
         if (!string.IsNullOrWhiteSpace(filter.Search))
@@ -321,6 +327,11 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
         Func<CancellationToken, Task> operation,
         CancellationToken cancellationToken)
     {
+        if (dbContext.Database.CurrentTransaction is not null)
+        {
+            await operation(cancellationToken);
+            return;
+        }
         var strategy = dbContext.Database.CreateExecutionStrategy();
         await strategy.ExecuteAsync(async () =>
         {

@@ -13,6 +13,8 @@ public sealed record FactorySourceTrace(FactoryProductionBatch Batch, string Sku
 public sealed record FactoryPalletDispatchInfo(Guid PalletId, Guid? DispatchNoteId, string? DispatchCode);
 public interface IFactoryGateway
 {
+    Task<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply[]> ProductionSupplyAsync(DateOnly from, CancellationToken ct) =>
+        Task.FromResult(Array.Empty<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply>());
     Task<FactoryInboundPallet[]> DispatchedAsync(Guid[] warehouseIds, CancellationToken ct);
     Task<PalletManifest> ManifestAsync(string code, CancellationToken ct);
     Task<FactoryReplacementDispatch[]> ReplacementDispatchesAsync(Guid receiptId, CancellationToken ct);
@@ -24,6 +26,9 @@ public interface IFactoryGateway
 
 public sealed class FactoryHttpGateway(HttpClient http) : IFactoryGateway
 {
+    public Task<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply[]> ProductionSupplyAsync(DateOnly from, CancellationToken ct) =>
+        Send<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply[]>(HttpMethod.Get,
+            $"api/integration/production-supply?from={from:yyyy-MM-dd}", null, ct);
     private async Task<T> Send<T>(HttpMethod method, string path, object? body, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(method, path);

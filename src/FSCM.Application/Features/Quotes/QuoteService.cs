@@ -4,6 +4,7 @@ using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Payments;
 using FSCM.Application.Features.Notifications;
 using FSCM.Application.Features.AllocationRuns;
+using FSCM.Application.Features.DeliveryWaves;
 
 namespace FSCM.Application.Features.Quotes;
 
@@ -20,6 +21,7 @@ public sealed class QuoteService(
     public async Task<IReadOnlyCollection<SalesOrderQuoteResult>> ListForOrderAsync(Guid orderId, Guid actor, string role, CancellationToken ct)
     {
         var rows = await store.ListForOrderAsync(orderId, ct);
+        if (role == SystemRoles.Retailer) rows = rows.Where(x => DeliveryWaveRules.IsQuoteVisible(x.Order)).ToArray();
         if (role == SystemRoles.Retailer)
         {
             var visible = new List<QuoteView>();
@@ -33,7 +35,17 @@ public sealed class QuoteService(
     public async Task<IReadOnlyCollection<SalesOrderQuoteResult>> ListForRunAsync(Guid runId, CancellationToken ct) =>
         (await store.ListForRunAsync(runId, ct)).Select(ToResult).ToArray();
 
-    public async Task<SalesOrderQuoteResult> AcceptAsync(
+    public async Task<SalesOrderQuoteResult> AcceptAsync(Guid id, int expectedVersion, string paymentMethod,
+        Guid actor, string role, CancellationToken ct)
+    {
+        var document = await store.FindAsync(id, false, ct);
+        if (document?.Order.ParentSalesOrderId is null)
+            return await AcceptCoreAsync(id, expectedVersion, paymentMethod, actor, role, ct);
+        return await store.ExecuteDecisionAsync(id,
+            token => AcceptCoreAsync(id, expectedVersion, paymentMethod, actor, role, token), ct);
+    }
+
+    private async Task<SalesOrderQuoteResult> AcceptCoreAsync(
         Guid id,
         int expectedVersion,
         string paymentMethod,
@@ -52,6 +64,8 @@ public sealed class QuoteService(
             return await AcceptOrderRequestAsync(id, expectedVersion, NormalizePaymentMethod(paymentMethod), actor, ct);
         }
         var view = await store.FindAsync(id, true, ct) ?? throw QuoteOperationException.NotFound("Quote was not found.");
+        if (view.Order.IsDemandOrder || !DeliveryWaveRules.IsQuoteVisible(view.Order))
+            throw QuoteOperationException.Conflict("Đợt giao chưa được Admin/Operator duyệt lô và giá.");
         RequirePending(view.Quote, expectedVersion);
         RequireOrderAwaitingDecision(view.Order);
         paymentMethod = NormalizePaymentMethod(paymentMethod);
@@ -71,7 +85,7 @@ public sealed class QuoteService(
             store.AddHistory(History(view.Order.Id, fromStatus, OrderStatuses.QuoteExpired, actor,
                 "Quote acceptance deadline has passed.", now));
             await store.SaveChangesAsync(ct);
-            throw QuoteOperationException.Conflict("Quote acceptance deadline has passed.");
+            throw new QuoteOperationException("conflict", "Quote acceptance deadline has passed.") { PersistExpiry = true };
         }
         if (deliveryGuard is not null) await deliveryGuard.ValidateAsync(view.Order.Id, ct);
         view.Quote.Status = SalesOrderQuoteStatuses.Accepted;
@@ -189,9 +203,19 @@ public sealed class QuoteService(
 
     public async Task<SalesOrderQuoteResult> RejectAsync(Guid id, int expectedVersion, string reason, Guid actor, string role, CancellationToken ct)
     {
+        var document = await store.FindAsync(id, false, ct);
+        if (document?.Order.ParentSalesOrderId is null)
+            return await RejectCoreAsync(id, expectedVersion, reason, actor, role, ct);
+        return await store.ExecuteDecisionAsync(id, token => RejectCoreAsync(id, expectedVersion, reason, actor, role, token), ct);
+    }
+
+    private async Task<SalesOrderQuoteResult> RejectCoreAsync(Guid id, int expectedVersion, string reason, Guid actor, string role, CancellationToken ct)
+    {
         if (role != SystemRoles.Admin && !await store.CanRetailerAccessAsync(id, actor, ct))
             throw QuoteOperationException.Forbidden("Retailer cannot access this quote.");
         var view = await store.FindAsync(id, true, ct) ?? throw QuoteOperationException.NotFound("Quote was not found.");
+        if (role == SystemRoles.Retailer && !DeliveryWaveRules.IsQuoteVisible(view.Order))
+            throw QuoteOperationException.Conflict("Đợt giao chưa được Admin/Operator duyệt báo giá.");
         RequirePending(view.Quote, expectedVersion);
         RequireOrderAwaitingDecision(view.Order);
         if (string.IsNullOrWhiteSpace(reason)) throw QuoteOperationException.Validation("Rejection reason is required.");

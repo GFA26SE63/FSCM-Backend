@@ -8,8 +8,10 @@ namespace FSCM.Persistence.AllocationRuns;
 
 public sealed class RealTimeAllocationStore(AppDbContext db) : IRealTimeAllocationStore
 {
+    public Task<bool> RequiresStaffReviewAsync(Guid orderId, CancellationToken ct) =>
+        db.SalesOrderRecords.AnyAsync(x => x.Id == orderId && x.ParentSalesOrderId != null && x.ReviewedAt == null, ct);
     public async Task<IReadOnlyCollection<(Guid Id, Guid Actor)>> ListRecoverableAsync(DateTimeOffset before, CancellationToken ct) =>
-        (await db.SalesOrderRecords.AsNoTracking().Where(o => o.Status == OrderStatuses.Allocating &&
+        (await db.SalesOrderRecords.AsNoTracking().Where(o => !o.IsDemandOrder && o.Status == OrderStatuses.Allocating &&
                 !o.OrderCode.StartsWith(OrderRequestCodes.Prefix) && !o.OrderCode.StartsWith(OrderRequestCodes.LegacyPrefix) && o.UpdatedAt < before)
             .OrderBy(o => o.UpdatedAt).ThenBy(o => o.Id).Take(50).Select(o => new { o.Id, o.CreatedByUserId }).ToArrayAsync(ct))
             .Select(o => (o.Id, o.CreatedByUserId)).ToArray();
@@ -61,7 +63,8 @@ public sealed class RealTimeAllocationStore(AppDbContext db) : IRealTimeAllocati
             join product in db.ProductRecords on batch.ProductId equals product.Id
             join location in db.MapLocationRecords.Where(x => x.WarehouseId != null) on warehouse.Id equals location.WarehouseId into locations
             from location in locations.DefaultIfEmpty()
-            where productIds.Contains(batch.ProductId) && warehouse.IsActive
+            where productIds.Contains(batch.ProductId) && warehouse.IsActive &&
+                (!order.FulfillmentWarehouseId.HasValue || warehouse.Id == order.FulfillmentWarehouseId)
             select new RealTimeInventoryCandidate(batch, balance, warehouse, product,
                 location == null ? null : location.Latitude, location == null ? null : location.Longitude,
                 // F100: quantity held by active inventory locks, excluded from the issuable pool.

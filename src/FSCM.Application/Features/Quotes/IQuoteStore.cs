@@ -10,6 +10,7 @@ public sealed record QuoteView(
 
 public interface IQuoteStore
 {
+    Task<T> ExecuteDecisionAsync<T>(Guid quoteId, Func<CancellationToken, Task<T>> operation, CancellationToken ct) => operation(ct);
     Task<QuoteView?> FindAsync(Guid id, bool forUpdate, CancellationToken cancellationToken);
     Task<IReadOnlyCollection<QuoteView>> ListForOrderAsync(Guid orderId, CancellationToken cancellationToken);
     Task<IReadOnlyCollection<QuoteView>> ListForRunAsync(Guid runId, CancellationToken cancellationToken);

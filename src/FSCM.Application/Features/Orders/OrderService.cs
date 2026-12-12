@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FSCM.Application.Features.AllocationRuns;
+using FSCM.Application.Features.DeliveryWaves;
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Picking;
 using FSCM.Application.Features.Payments;
@@ -23,7 +24,8 @@ public sealed class OrderService(
     IRealTimeAllocationService? realTimeAllocationService = null,
     PaymentPlanService? paymentPlanService = null,
     OrderNotificationService? notifications = null,
-    AllocationPolicyService? allocationPolicy = null)
+    AllocationPolicyService? allocationPolicy = null,
+    IDeliveryPlanCapture? deliveryPlanCapture = null)
 {
     private const string OrderStepKey = "order.order_step_cartons";
     private static readonly TimeZoneInfo VietnamTimeZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Ho_Chi_Minh");
@@ -68,10 +70,11 @@ public sealed class OrderService(
         {
             throw OrderOperationException.Validation("Requested delivery date cannot be in the past.");
         }
-        await EnsureServiceRadiusAsync(normalized.RetailerId, normalized.Lines, cancellationToken);
+        if (deliveryPlanCapture is null || normalized.Execution is not null)
+            await EnsureServiceRadiusAsync(normalized.RetailerId, normalized.Lines, cancellationToken);
 
-        var orderCode = await store.NextOrderCodeAsync(cancellationToken);
-        var retailerRequest = actorRole == SystemRoles.Retailer;
+        var orderCode = normalized.Execution?.DocumentCode ?? await store.NextOrderCodeAsync(cancellationToken);
+        var retailerRequest = deliveryPlanCapture is null && actorRole == SystemRoles.Retailer;
         if (retailerRequest) orderCode = OrderRequestCodes.Create(orderCode);
         var plan = await BuildCaptureAsync(
             normalized, retailerContext, salesUserId, orderCode, requestHash, now, cancellationToken,
@@ -95,7 +98,9 @@ public sealed class OrderService(
         }
 
         store.ClearTracking();
-        if (!retailerRequest && realTimeAllocationService is not null)
+        if (plan.Order.IsDemandOrder && deliveryPlanCapture is not null)
+            await deliveryPlanCapture.CaptureAsync(plan.Order.Id, cancellationToken);
+        else if (!retailerRequest && normalized.Execution?.DeferAllocation != true && realTimeAllocationService is not null)
             await realTimeAllocationService.AllocateAsync(plan.Order.Id, salesUserId, cancellationToken);
         return await GetAsync(plan.Order.Id, salesUserId, actorRole, cancellationToken);
     }
@@ -147,7 +152,8 @@ public sealed class OrderService(
         var today = GetVietnamDate(now);
         if (normalized.RequestedDeliveryDate < today)
             throw OrderOperationException.Validation("Requested delivery date cannot be in the past.");
-        await EnsureServiceRadiusAsync(normalized.RetailerId, normalized.Lines, cancellationToken);
+        if (deliveryPlanCapture is null)
+            await EnsureServiceRadiusAsync(normalized.RetailerId, normalized.Lines, cancellationToken);
 
         var orderCode = await store.NextOrderCodeAsync(cancellationToken);
         var plan = await BuildCaptureAsync(
@@ -207,7 +213,9 @@ public sealed class OrderService(
         }
 
         store.ClearTracking();
-        if (realTimeAllocationService is not null)
+        if (plan.Order.IsDemandOrder && deliveryPlanCapture is not null)
+            await deliveryPlanCapture.CaptureAsync(plan.Order.Id, cancellationToken);
+        else if (realTimeAllocationService is not null)
             await realTimeAllocationService.AllocateAsync(plan.Order.Id, salesUserId, cancellationToken);
         return await GetAsync(plan.Order.Id, salesUserId, actorRole, cancellationToken);
     }
@@ -290,6 +298,11 @@ public sealed class OrderService(
 
     private async Task ResumeAllocationAsync(SalesOrder order, Guid actor, CancellationToken ct)
     {
+        if (order.IsDemandOrder)
+        {
+            if (deliveryPlanCapture is not null) await deliveryPlanCapture.CaptureAsync(order.Id, ct);
+            return;
+        }
         if (!OrderRequestCodes.IsPending(order.OrderCode) && realTimeAllocationService is not null && order.Status is
             (OrderStatuses.Allocating or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict))
         {
@@ -301,6 +314,29 @@ public sealed class OrderService(
     public async Task<OrderDetailResult> RetryAllocationAsync(Guid orderId, int version, Guid actor, string role, CancellationToken ct)
     {
         var view = await GetViewableAsync(orderId, actor, role, ct);
+        if (view.Order.ParentSalesOrderId.HasValue && view.Order.Status == OrderStatuses.OutOfStock)
+        {
+            EnsureOrderVersion(view.Order, version);
+            await store.ExecuteInTransactionAsync(async token =>
+            {
+                await store.LockOrderAsync(orderId, token);
+                var current = await store.FindAsync(orderId, true, token)
+                    ?? throw OrderOperationException.NotFound("Không tìm thấy DO.");
+                EnsureOrderVersion(current.Order, version);
+                if (current.Order.Status != OrderStatuses.OutOfStock)
+                    throw OrderOperationException.Conflict("DO đã thay đổi. Tải lại trước khi thử phân bổ.");
+                var now = timeProvider.GetUtcNow();
+                ApplyTransition(current.Order, OrderStatuses.Allocating, actor, null, now);
+                store.AddHistory(NewHistory(orderId, OrderStatuses.OutOfStock, OrderStatuses.Allocating,
+                    actor, "Thử chuẩn bị DO sau khi nguồn hàng được bổ sung.", now));
+                await store.SaveChangesAsync(token);
+            }, ct);
+            store.ClearTracking();
+            var current = await store.FindAsync(orderId, false, ct)
+                ?? throw OrderOperationException.NotFound("Không tìm thấy DO.");
+            await ResumeAllocationAsync(current.Order, actor, ct);
+            return await GetAsync(orderId, actor, role, ct);
+        }
         if (view.Order.Status is not (OrderStatuses.Allocating or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict))
             return MaskForRole(ToDetail(view), role);
         EnsureOrderVersion(view.Order, version);
@@ -433,6 +469,8 @@ public sealed class OrderService(
                 throw OrderOperationException.Forbidden("User cannot access this order.");
             // Withdraw is idempotent and only valid before allocation commits a reservation.
             if (view.Order.Status == OrderStatuses.Withdrawn) return;
+            if (view.Order.IsDemandOrder && await store.DemandHasExecutionAsync(orderId, transactionCancellationToken))
+                throw OrderOperationException.Conflict("SO đã có DO đang thực hiện. Chỉ điều chỉnh phần còn lại; không rút toàn SO.");
             var salesShortage = actorRole == SystemRoles.Sales &&
                 view.Order.CreatedByUserId == actorUserId && view.Order.Status == OrderStatuses.OutOfStock;
             if (actorRole == SystemRoles.Sales &&
@@ -442,7 +480,11 @@ public sealed class OrderService(
                 throw OrderOperationException.Forbidden("Sales can only withdraw their own allocating or out-of-stock order.");
             }
 
-            if (view.Order.Status is not (OrderStatuses.Allocating or OrderStatuses.AwaitingAllocationApproval) && !salesShortage)
+            var abandonedDelivery = view.Order.ParentSalesOrderId.HasValue &&
+                actorRole is SystemRoles.Admin or SystemRoles.Operator &&
+                view.Order.Status is OrderStatuses.OutOfStock or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict &&
+                view.Order.ReviewedAt is null && view.Payment is null && view.Shipments.Count == 0;
+            if (view.Order.Status is not (OrderStatuses.Allocating or OrderStatuses.AwaitingAllocationApproval) && !salesShortage && !abandonedDelivery)
             {
                 throw OrderOperationException.Conflict(
                     "Only an order that has not been quoted can be withdrawn; reject the quote instead.");
@@ -518,14 +560,18 @@ public sealed class OrderService(
         var order = new SalesOrder
         {
             Id = Guid.NewGuid(),
+            IsDemandOrder = deliveryPlanCapture is not null && data.Execution is null,
+            ParentSalesOrderId = data.Execution?.ParentSalesOrderId,
+            DeliveryWaveId = data.Execution?.WaveId,
+            FulfillmentWarehouseId = data.Execution?.WarehouseId,
             OrderCode = orderCode,
             RetailerId = retailerContext.Retailer.Id,
             RetailerCodeSnapshot = retailerContext.Retailer.Code,
             RetailerNameSnapshot = retailerContext.Retailer.Name,
             SalesGroupId = retailerContext.SalesGroupId,
             CreatedByUserId = salesUserId,
-            ResponsibleSalesUserIdAtOrder = creditedSalesUserId,
-            ResponsibleSalesGroupIdAtOrder = creditedSalesUserId.HasValue ? retailerContext.SalesGroupId : null,
+            ResponsibleSalesUserIdAtOrder = data.Execution?.ResponsibleSalesUserId ?? creditedSalesUserId,
+            ResponsibleSalesGroupIdAtOrder = (data.Execution?.ResponsibleSalesUserId ?? creditedSalesUserId).HasValue ? retailerContext.SalesGroupId : null,
             ClientOrderKey = data.ClientOrderKey,
             RequestHash = requestHash,
             Source = source,
@@ -553,7 +599,7 @@ public sealed class OrderService(
         foreach (var requestedLine in data.Lines.OrderBy(item => item.ProductId))
         {
             lineNumber++;
-            if (requestedLine.Quantity % orderStep != 0)
+            if (data.Execution is null && requestedLine.Quantity % orderStep != 0)
             {
                 throw OrderOperationException.Validation(
                     $"Order quantity must be a multiple of the configured order step ({orderStep}).");
@@ -866,6 +912,8 @@ public sealed class OrderService(
     private static OrderDetailResult MaskForRole(OrderDetailResult detail, string actorRole)
     {
         if (actorRole != SystemRoles.Retailer) return detail;
+        if (detail.AwaitingStaffReview)
+            throw OrderOperationException.Forbidden("Đợt giao đang chờ Admin/Operator duyệt báo giá.");
         var maskedMlor = new OrderMlorSnapshotResult(string.Empty, null, 0, null, 0m, null, default);
         return detail with
         {
@@ -919,6 +967,10 @@ public sealed class OrderService(
         ToHistory(view.History),
         ToShipments(view.Shipments))
     {
+        IsDemandOrder = view.Order.IsDemandOrder,
+        ParentSalesOrderId = view.Order.ParentSalesOrderId,
+        DeliveryWaveId = view.Order.DeliveryWaveId,
+        AwaitingStaffReview = !DeliveryWaveRules.IsQuoteVisible(view.Order),
         AllocationRunCode = view.AllocationContext?.RunCode,
         OfficialPricedAt = view.AllocationContext?.PricedAt,
         Payment = ToPaymentSummary(view.Payment),

@@ -1,3 +1,5 @@
+using FSCM.Application.Features.DeliveryWaves;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using FSCM.Application;
 using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.Complaints;
@@ -93,6 +95,8 @@ public sealed class RealTimePostgresWorkflowTests
         }).Build();
         var services = new ServiceCollection().AddLogging().AddSingleton<IConfiguration>(config);
         services.AddApplicationServices().AddPersistenceServices(config).AddInfrastructureServices(config);
+        // This fixture verifies persisted legacy single-delivery execution; demand orchestration has its own PostgreSQL suite.
+        services.RemoveAll<IDeliveryPlanCapture>();
         services.AddScoped<WorkflowDatabaseFixture>();
         await using var provider = services.BuildServiceProvider();
         async Task<R> Call<T, R>(Func<T, Task<R>> action) where T : notnull
