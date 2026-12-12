@@ -481,7 +481,8 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         try { inspectionJson = ReceiptInspection.Normalize(manifest.Cartons.Select(c => c.Code), inspection ??
             manifest.Cartons.Select(c => new ReceiptCartonInspection(c.Code, "Accepted", null, null)).ToArray()); }
         catch (ArgumentException e) { throw PickingOperationException.Validation(e.Message); }
-        var accepted = ReceiptInspection.Read(inspectionJson).Where(x => x.Disposition == "Accepted").Select(x => x.CartonCode).ToHashSet();
+        var results = ReceiptInspection.Read(inspectionJson);
+        var accepted = results.Where(x => x.Disposition == "Accepted").Select(x => x.CartonCode).ToHashSet();
         var product = await db.ProductRecords.SingleAsync(x => x.Id == fb.ProductId, ct);
         if (product.Status != "Published") throw PickingOperationException.Conflict("SKU đã ngừng phát hành.");
         if (product.Sku != manifest.Sku) throw PickingOperationException.Conflict("SKU trong manifest không khớp catalog kho.");
@@ -502,7 +503,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         var cartonIds = manifest.Cartons.Select(c => c.Id).ToArray();
         var cachedCartonIds = await db.Set<FactoryCarton>().Where(c => cartonIds.Contains(c.Id)).Select(c => c.Id).ToArrayAsync(ct);
         foreach (var carton in manifest.Cartons.Where(c => !cachedCartonIds.Contains(c.Id))) db.Add(carton);
-        if (accepted.Count > 0 || !IsCartonLine(p.Code))
+        if (accepted.Count > 0 || !IsCartonLine(p.Code) || results.Any(row => row.Disposition == "Damaged"))
             await StockFactoryCartonsAsync(d, manifest with { Batch = fb }, accepted, actor, ct);
         p.ReceiptInspectionJson = inspectionJson;
         p.Status = "Received"; p.ReceiptDocumentId = d.Id; p.ReceivedAt = clock.GetUtcNow(); p.Version++;
@@ -543,12 +544,10 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             line = await NewLine(d.Id, batch, 0, ct); line.SourceLotCode = fb.Code; Lines.Add(line);
         }
         line.Quantity += quantity;
-        var storagePallet = accepted.Count > 0 && !IsCartonLine(manifest.Pallet.Code)
-            ? await FactoryStoragePallet(d.WarehouseId, manifest.Pallet.Code, ct) : null;
         foreach (var c in manifest.Cartons.Where(c => accepted.Contains(c.Code)))
         {
             var label = new BatchQrLabel { Id = Guid.NewGuid(), BatchId = batch.Id, CurrentWarehouseId = d.WarehouseId,
-                QrCode = c.Code, Quantity = 1, Status = QrLabelStatuses.Available, Version = 1, CurrentPalletId = storagePallet?.Id,
+                QrCode = c.Code, Quantity = 1, Status = QrLabelStatuses.Available, Version = 1,
                 GeneratedAt = fb.CreatedAt, UpdatedAt = clock.GetUtcNow() };
             label.RootLabelId = label.Id; db.BatchQrLabelRecords.Add(label);
             Cartons.Add(new() { Id = Guid.NewGuid(), DocumentId = d.Id, LineId = line.Id, CartonId = c.Code,

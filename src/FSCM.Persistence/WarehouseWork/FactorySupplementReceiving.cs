@@ -1,11 +1,13 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using FSCM.Application.Features.Picking;
 using FSCM.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 
 namespace FSCM.Persistence.WarehouseWork;
 
-public sealed record FactorySupplementRequest(Guid RequestId, string OriginalPalletCode, string[] CartonCodes, string Reason, int? ReceivedCount = null);
+public sealed record FactorySupplementRequest(Guid RequestId, string OriginalPalletCode, string[] CartonCodes, string Reason, int? ReceivedCount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ReceiptCartonInspection[]? DamagedCartons = null);
 public sealed record FactorySupplementHistory(Guid ReceiptId, string ReceiptCode, string OriginalPalletCode,
     string PalletCode, string[] CoveredCodes, string[] ReceivedCodes, string? TraceabilitySyncStatus = null,
     string? DispatchCode = null, int? ClosedDispatchCartonCount = null);
@@ -66,6 +68,7 @@ public sealed partial class WarehouseWorkService
             if (codes.Count != received)
                 throw PickingOperationException.Validation("Khi nhận thiếu, nhập đủ mã thùng thực nhận.");
         }
+        var damage = ReadFactoryDamage(data.DamagedCartons, codes);
         if (manifest.Replacement is { } link && (link.OriginalReceiptId != id || link.OriginalPalletId != source.Id))
             throw PickingOperationException.Conflict("Pallet xuất bù thuộc phiếu nhập hoặc pallet gốc khác.");
         var late = manifest.Pallet.Id == source.Id;
@@ -75,12 +78,14 @@ public sealed partial class WarehouseWorkService
         var originalBatch = await db.Set<FactoryProductionBatch>().AsNoTracking().SingleAsync(row => row.Id == source.ProductionBatchId, ct);
         var today = FactoryTraceabilityService.VietnamDate(clock.GetUtcNow());
         var matchingCodes = manifest.Cartons.Where(row => codes.Contains(row.Code)).Select(row => row.Code).ToHashSet();
-        if (manifest.Batch.ProductId != originalBatch.ProductId || manifest.Batch.UnitsPerCarton != originalBatch.UnitsPerCarton ||
+        if (manifest.Pallet.Code != request.PalletCode.Trim() || !MatchesFactorySupplementBatch(manifest, originalBatch) ||
             manifest.Pallet.DestinationWarehouseId != original.WarehouseId ||
             manifest.Batch.ProductionDate > today || manifest.Batch.ExpirationDate < today || matchingCodes.Count != codes.Count ||
             matchingCodes.Count > outstanding.Count || (late && (!matchingCodes.IsSubsetOf(outstanding) || !matchingCodes.IsSubsetOf(originalMissing))))
-            throw PickingOperationException.Conflict("Tem sai pallet, sản phẩm, kho, hạn sử dụng hoặc vượt phần còn thiếu.");
-        if (await db.BatchQrLabelRecords.AnyAsync(row => matchingCodes.Contains(row.QrCode), ct))
+            throw PickingOperationException.Conflict("Tem sai dòng xuất bù, lô, sản phẩm, kho, hạn sử dụng hoặc vượt phần còn thiếu.");
+        if (await db.BatchQrLabelRecords.AnyAsync(row => matchingCodes.Contains(row.QrCode), ct) ||
+            await Cartons.AnyAsync(row => relatedReceipts.Contains(row.DocumentId) &&
+                row.ReceiptDisposition == "Damaged" && matchingCodes.Contains(row.CartonId), ct))
             throw PickingOperationException.Conflict("Có tem đã được ghi tăng tồn trước đó.");
         if (!late && manifest.Replacement is null && matchingCodes.Count > outstanding.Count(originalMissing.Contains))
             throw PickingOperationException.Conflict("Cần pallet có PXN bù liên kết để thay thùng hỏng đã tiêu hủy.");
@@ -93,6 +98,7 @@ public sealed partial class WarehouseWorkService
         if (product.Status != "Published" || product.Sku != manifest.Sku)
             throw PickingOperationException.Conflict("Sản phẩm chưa đủ điều kiện nhận bổ sung.");
 
+        var accepted = matchingCodes.Where(code => !damage.ContainsKey(code)).ToHashSet();
         var sourceCode = byCarton ? originalBatch.Code : source.Code;
         var supplement = await New("Receipt", "Factory", original.WarehouseId, key, request, actor,
             $"Nhận bổ sung cho {original.Code} · {sourceCode} · {reason}", ct);
@@ -100,14 +106,29 @@ public sealed partial class WarehouseWorkService
         if (previouslyReceived is not null)
         {
             var batch = await db.Set<FactoryProductionBatch>().AsNoTracking().SingleAsync(row => row.Id == previouslyReceived.ProductionBatchId, ct);
-            await StockFactoryCartonsAsync(supplement, manifest with { Batch = batch }, matchingCodes, actor, ct);
+            await StockFactoryCartonsAsync(supplement, manifest with { Batch = batch }, accepted, actor, ct);
+            if (damage.Count > 0)
+            {
+                var stockLine = Lines.Local.Single(row => row.DocumentId == supplement.Id);
+                foreach (var code in matchingCodes.Where(damage.ContainsKey))
+                {
+                    var row = damage[code];
+                    Cartons.Add(new WarehouseDocumentCarton
+                    {
+                        Id = Guid.NewGuid(), DocumentId = supplement.Id, LineId = stockLine.Id, CartonId = code,
+                        ReceiptDisposition = "Damaged", ReceiptReason = row.Reason!.Trim(),
+                        QuarantineLocation = row.QuarantineLocation!.Trim(), ScannedAt = clock.GetUtcNow(), ScannedByUserId = actor
+                    });
+                }
+            }
         }
         else
         {
             if (!byCarton && manifest.Cartons.Length > outstanding.Count)
                 throw PickingOperationException.Conflict("Số thùng theo phiếu xuất bù vượt phần thiếu còn mở.");
             var inspection = manifest.Cartons.Select(row => matchingCodes.Contains(row.Code)
-                ? new ReceiptCartonInspection(row.Code, "Accepted", null, null)
+                ? damage.TryGetValue(row.Code, out var damaged) ? damaged with { CartonCode = row.Code }
+                    : new ReceiptCartonInspection(row.Code, "Accepted", null, null)
                 : new ReceiptCartonInspection(row.Code, "Missing", reason, null)).ToArray();
             await ReceiveFactoryPallet(supplement, manifest.Pallet.Code, supplement.Version, actor, ct, inspection, manifest.Replacement);
         }
@@ -117,9 +138,9 @@ public sealed partial class WarehouseWorkService
         original.Version++;
         var covered = manifest.Replacement is null ? outstanding.Where(originalMissing.Contains) : outstanding;
         var history = new FactorySupplementHistory(supplement.Id, supplement.Code, source.Code, manifest.Pallet.Code,
-            late ? matchingCodes.Order().ToArray() : covered.Order().Take(matchingCodes.Count).ToArray(), matchingCodes.Order().ToArray(),
+            late ? accepted.Order().ToArray() : covered.Order().Take(accepted.Count).ToArray(), accepted.Order().ToArray(),
             DispatchCode: manifest.Replacement?.DispatchCode, ClosedDispatchCartonCount: byCarton ? manifest.Cartons.Length : null);
-        if (matchingCodes.Count > 0) db.Add(new FactoryReceiptSupplementSync
+        if (accepted.Count > 0) db.Add(new FactoryReceiptSupplementSync
         {
             ReceiptDocumentId = supplement.Id, ReceiptCode = supplement.Code, OriginalReceiptDocumentId = original.Id,
             OriginalPalletId = source.Id, ReceivedPalletId = manifest.Pallet.Id, WarehouseId = original.WarehouseId,
@@ -131,6 +152,10 @@ public sealed partial class WarehouseWorkService
         await db.SaveChangesAsync(ct);
         return supplement.Id;
     }, ct);
+
+    private static bool MatchesFactorySupplementBatch(PalletManifest manifest, FactoryProductionBatch originalBatch) =>
+        manifest.Batch.ProductId == originalBatch.ProductId && manifest.Batch.UnitsPerCarton == originalBatch.UnitsPerCarton &&
+        (manifest.Batch.Id == originalBatch.Id || manifest.Replacement is not null);
 
     private async Task<HashSet<string>> FactoryDisposedCartonsAsync(FactoryPallet[] pallets, CancellationToken ct)
     {
