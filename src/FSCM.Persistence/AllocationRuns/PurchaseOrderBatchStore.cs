@@ -31,6 +31,12 @@ public sealed class PurchaseOrderBatchStore(AppDbContext db, TimeProvider clock,
             .Where(order => order.CutoffAt <= now).ToArray();
     }
 
+    public async Task<QueuedPurchaseOrder[]> ListQueuedAsync(DateTimeOffset cutoff, CancellationToken ct) =>
+        (await Queued.AsNoTracking().Where(order => order.UpdatedAt <= cutoff)
+            .OrderBy(order => order.UpdatedAt).ThenBy(order => order.Id).Take(100)
+            .Select(order => new { order.Id, order.CreatedByUserId }).ToArrayAsync(ct))
+        .Select(order => new QueuedPurchaseOrder(order.Id, order.CreatedByUserId, cutoff, cutoff)).ToArray();
+
     public async Task<PurchaseOrderBatch[]> ListAsync(CancellationToken ct)
     {
         var cutoffs = await db.AllocationRunRecords.AsNoTracking().Where(x => x.BatchCutoffAt.HasValue)
