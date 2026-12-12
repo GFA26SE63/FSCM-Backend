@@ -32,7 +32,7 @@ jobs:
           try:
             repo=api('git/repositories/FSCM-Backend');refs=api('git/repositories/'+repo['id']+'/refs?filter=heads%2Fdevelop')['value']
             sha=next(x['objectId'] for x in refs if x['name']=='refs/heads/develop')
-            assert sha=='d8a1b6f93dad4f9cbd9e499876cf811cc3c563c0'
+            assert sha=='08b3463fa8ad60f97ba1342ac23cc36304f15b4b'
             definition=api('build/builds/216')['definition']['id']
             pool=api('distributedtask/pools','POST',{'name':name,'poolType':'automation','autoProvision':False},True)
             queue=api('distributedtask/queues?authorizePipelines=false','POST',{'name':name,'pool':{'id':pool['id']}})
