@@ -8,6 +8,11 @@ on:
     branches: [main, develop, staging]
   workflow_dispatch:
     inputs:
+      observe_repository:
+        description: Repository whose DEV build will be read
+        type: choice
+        options: [FSCM-Backend, FSCM-Traceability]
+        default: FSCM-Backend
       observe_source_sha:
         description: Read-only DEV build observation for an exact source commit
         required: false
@@ -94,21 +99,24 @@ jobs:
       - name: Read exact DEV build stages
         env:
           SOURCE_SHA: ${{ inputs.observe_source_sha }}
+          AZURE_REPOSITORY: ${{ inputs.observe_repository }}
           AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
         run: |
           node <<'NODE'
           const sha=process.env.SOURCE_SHA;
+          const repository=process.env.AZURE_REPOSITORY;
+          if(!['FSCM-Backend','FSCM-Traceability'].includes(repository))throw Error('Unsupported DEV repository');
           if(!/^[0-9a-f]{40}$/.test(sha))throw Error('Expected exact source SHA');
           const root='https://dev.azure.com/workinghaidoan2901/FSCM/_apis/build/';
           const headers={Authorization:'Basic '+Buffer.from(':'+process.env.AZURE_DEVOPS_PAT).toString('base64')};
           async function get(path){const r=await fetch(root+path,{headers});if(!r.ok)throw Error('Azure HTTP '+r.status);return r.json();}
           (async()=>{
             const builds=await get('builds?branchName=refs%2Fheads%2Fdevelop&queryOrder=queueTimeDescending&$top=50&api-version=7.1');
-            const build=builds.value.find(b=>b.sourceVersion===sha && b.repository.name==='FSCM-Backend');
+            const build=builds.value.find(b=>b.sourceVersion===sha && b.repository.name===repository);
             if(!build)throw Error('Matching DEV build not found');
             console.log(JSON.stringify({buildId:build.id,status:build.status,result:build.result,sourceVersion:build.sourceVersion}));
             const timeline=await get('builds/'+build.id+'/timeline?api-version=7.1');
-            for(const previous of builds.value.filter(b=>b.id!==build.id && b.repository.name==='FSCM-Backend' && b.definition.id===build.definition.id && b.result==='succeeded').slice(0,3)){
+            for(const previous of builds.value.filter(b=>b.id!==build.id && b.repository.name===repository && b.definition.id===build.definition.id && b.result==='succeeded').slice(0,3)){
               const prior=await get('builds/'+previous.id+'/timeline?api-version=7.1');
               console.log(JSON.stringify({previousBuild:previous.id,test:prior.records.filter(r=>r.type==='Stage' && r.identifier==='Test').map(r=>({start:r.startTime,finish:r.finishTime,result:r.result}))}));
             }
