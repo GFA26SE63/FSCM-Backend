@@ -17,6 +17,10 @@ import urllib.request
 ORG = "https://dev.azure.com/workinghaidoan2901"
 PROJECT = ORG + "/FSCM"
 PIPELINE_PATH = ".azure/pipelines/application-delivery.yaml"
+# Microsoft release: https://github.com/microsoft/azure-pipelines-agent/releases/tag/v5.282.0
+AGENT_VERSION = "5.282.0"
+AGENT_URL = "https://download.agent.dev.azure.com/agent/5.282.0/vsts-agent-linux-x64-5.282.0.tar.gz"
+AGENT_SHA256 = "d7a8f9cc0241dbd2d1b26b7ee225ca518fd07e62176aa04668ef1a90a9e41188"
 
 
 def validate_source(sha, github_ref):
@@ -54,6 +58,12 @@ class Azure:
                 return None
             # Do not emit response bodies or authenticated request headers.
             raise RuntimeError(f"Azure {method} {path.split('?')[0]} returned HTTP {error.code}") from None
+
+
+def read_timeline(azure, build):
+    if build["status"] == "notStarted":
+        return {}
+    return azure.request(f"build/builds/{build['id']}/timeline") or {}
 
 
 def save(path, state):
@@ -129,18 +139,13 @@ def main(cleanup_only=False):
         queue = azure.request("distributedtask/queues?authorizePipelines=false", "POST", {"name": name, "pool": {"id": pool["id"]}})
         state["queueId"] = queue["id"]; save(state_path, state)
         azure.request(f"pipelines/pipelinepermissions/queue/{queue['id']}", "PATCH", {"pipelines": [{"id": definition_id, "authorized": True}]})
-        package = azure.request("distributedtask/packages/agent?platform=linux-x64&%24top=1", organization=True)["value"][0]
-        url = urllib.parse.urlparse(package["downloadUrl"])
-        if url.scheme != "https" or url.hostname not in {"download.agent.dev.azure.com", "vstsagentpackage.azureedge.net"}:
-            raise ValueError("Unexpected Azure agent download host.")
         archive = directory / "agent.tar.gz"
-        with urllib.request.urlopen(package["downloadUrl"], timeout=120) as response, archive.open("wb") as target:
+        with urllib.request.urlopen(AGENT_URL, timeout=120) as response, archive.open("wb") as target:
             while block := response.read(1024 * 1024):
                 target.write(block)
-        if package.get("hashValue"):
-            digest = base64.b64encode(hashlib.sha256(archive.read_bytes()).digest()).decode()
-            if digest != package["hashValue"]:
-                raise ValueError("Azure agent package checksum mismatch.")
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != AGENT_SHA256:
+            raise ValueError("Azure agent package checksum mismatch.")
+        state["agentVersion"] = AGENT_VERSION; save(state_path, state)
         safe_extract(archive, directory)
         subprocess.run(["./config.sh", "--unattended", "--url", ORG, "--auth", "pat", "--pool", name,
                         "--agent", name, "--work", "_work"], cwd=directory, env=configure_environment, check=True)
@@ -158,7 +163,7 @@ def main(cleanup_only=False):
             if listener.poll() is not None:
                 raise RuntimeError("Alternate agent exited before the DEV pipeline completed.")
             build = azure.request(f"build/builds/{state['buildId']}")
-            timeline = azure.request(f"build/builds/{state['buildId']}/timeline")
+            timeline = read_timeline(azure, build)
             stages = [{"name": row["name"], "state": row["state"], "result": row.get("result")}
                       for row in timeline.get("records", []) if row["type"] == "Stage"]
             progress = {"buildId": build["id"], "status": build["status"], "result": build.get("result"), "stages": stages}
