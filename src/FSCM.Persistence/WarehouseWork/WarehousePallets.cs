@@ -146,12 +146,4 @@ public sealed partial class WarehouseWorkService
         => db.AuditLogRecords.Add(new() { Id = operationId, EntityName = entity, EntityId = id, UserAccountId = actor,
             Action = action, OldValues = JsonSerializer.Serialize(PalletRequestHash(request)), NewValues = JsonSerializer.Serialize(result), CreatedAt = clock.GetUtcNow() });
 
-    private async Task<WarehousePallet> FactoryStoragePallet(Guid warehouseId, string code, CancellationToken ct)
-    {
-        var pallet = await db.Set<WarehousePallet>().SingleOrDefaultAsync(p => p.WarehouseId == warehouseId && p.Code == code, ct);
-        if (pallet is not null) { pallet.Version++; return pallet; }
-        pallet = new() { Id = Guid.NewGuid(), WarehouseId = warehouseId, Code = code, CreatedAt = clock.GetUtcNow() };
-        db.Add(pallet);
-        return pallet;
-    }
 }

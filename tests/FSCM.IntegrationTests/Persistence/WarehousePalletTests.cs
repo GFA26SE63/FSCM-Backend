@@ -1,3 +1,5 @@
+using System.Net.Http.Json;
+using System.Text.Json;
 using FSCM.Application.Features.Picking;
 using FSCM.Application.Features.InventoryLocks;
 using FSCM.Domain.Authorization;
@@ -23,6 +25,120 @@ public sealed class PalletPostgresFactAttribute : FactAttribute
 
 public sealed class WarehousePalletTests
 {
+    [PalletPostgresFact]
+    public async Task Factory_carton_scans_cannot_receive_another_lot_and_store_only_scanned_cartons()
+    {
+        await using var f = await Fixture.Create();
+        await using var db = f.Open();
+        var product = await db.ProductRecords.SingleAsync();
+        var now = DateTimeOffset.UtcNow;
+        var today = FactoryTraceabilityService.VietnamDate(now);
+        var batch = new FactoryProductionBatch
+        {
+            Id = Guid.NewGuid(), Code = "BID-SCAN", FactoryCode = "F1", ProductionLine = "A", DailySequence = 1,
+            ProductId = product.Id, Sku = product.Sku, ProductName = product.Name, UnitsPerCarton = 1,
+            ProductionDate = today.AddDays(-1), ExpirationDate = today.AddDays(30),
+            OperationKey = "factory-scan-lot", CreatedAt = now, CreatedByUserId = f.Actor
+        };
+        var line = new FactoryPallet
+        {
+            Id = Guid.NewGuid(), Code = "CDL-TEST", ProductionBatchId = batch.Id,
+            Status = "Dispatched", DestinationWarehouseId = f.Warehouse
+        };
+        var manifest = new PalletManifest(line, batch, product.Sku, product.Name,
+            new[] { "CID-LOT-001", "CID-LOT-002", "CID-LOT-003" }.Select((code, index) => new FactoryCarton
+                { Id = Guid.NewGuid(), Code = code, PalletId = line.Id, Sequence = index + 1 }).ToArray());
+        var receipt = Guid.NewGuid();
+        var dispatch = Guid.NewGuid();
+        db.Add(new WarehouseDocument
+        {
+            Id = receipt, WarehouseId = f.Warehouse, Code = "PNK-SCAN", Kind = "Receipt", Reason = "Factory",
+            Status = "Open", Version = 1, OperationKey = $"factory-dispatch:{dispatch:N}", CreatedAt = now, CreatedByUserId = f.Actor
+        });
+        db.Add(new AuditLog
+        {
+            Id = Guid.NewGuid(), UserAccountId = f.Actor, EntityName = nameof(WarehouseDocument), EntityId = receipt,
+            Action = "FactoryReceiptExpectedPallets", CreatedAt = now,
+            NewValues = JsonSerializer.Serialize(new FactoryReceiptExpectation(dispatch, "PXN-SCAN", null, null,
+                [new(line.Id, line.Code, batch.Code, product.Sku, product.Name, 3, batch.ExpirationDate)]))
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        using var http = new HttpClient(new ManifestResponse(manifest)) { BaseAddress = new Uri("http://factory.test/") };
+        var service = new WarehouseWorkService(db, null!, null!, null!, null!, TimeProvider.System,
+            new FactoryTraceabilityService(db, new FactoryHttpGateway(http)));
+        var codes = await service.FactoryReceiptCartonCodesAsync(receipt, line.Code, null, f.Actor, SystemRoles.WarehouseKeeper, default);
+        Assert.Equal(["CID-LOT-001", "CID-LOT-002", "CID-LOT-003"], codes);
+        var invalid = new FactoryCartonCountRequest(1, Guid.NewGuid(),
+            new(line.Id, 1, Reason: "Thiếu một thùng", ReceivedCodes: ["CID-OTHER-LOT"]));
+        await Assert.ThrowsAsync<PickingOperationException>(() =>
+            service.ReceiveFactoryCartonCountAsync(receipt, invalid, f.Actor, SystemRoles.WarehouseKeeper, default));
+        Assert.Empty(await db.WarehouseDocumentCartons.Where(c => c.DocumentId == receipt).ToArrayAsync());
+
+        var valid = new FactoryCartonCountRequest(1, Guid.NewGuid(),
+            new(line.Id, 2, Reason: "Thiếu một thùng", ReceivedCodes: [codes[0], codes[1]],
+                DamagedCartons: [new(codes[1], "Damaged", "Vỡ thùng", "Q01")]));
+        await service.ReceiveFactoryCartonCountAsync(receipt, valid, f.Actor, SystemRoles.WarehouseKeeper, default);
+        var label = await db.BatchQrLabelRecords.SingleAsync(row => row.QrCode == codes[0]);
+        Assert.Null(label.CurrentPalletId);
+        Assert.False(await db.BatchQrLabelRecords.AnyAsync(row => row.QrCode == codes[1]));
+        Assert.Equal(codes[0], (await db.WarehouseDocumentCartons.SingleAsync(row => row.DocumentId == receipt)).CartonId);
+        var held = Assert.Single(await service.ListDocumentQuarantineAsync(receipt, f.Actor, SystemRoles.WarehouseKeeper, default));
+        Assert.Equal(codes[1], held.CartonCode);
+        Assert.Equal("Q01", held.Location);
+        Assert.Equal(1, await db.InventoryBalanceRecords.Where(row => row.BatchId == label.BatchId).Select(row => row.PhysicalQuantity).SingleAsync());
+
+        var otherBatchId = Guid.NewGuid();
+        var otherPallet = new FactoryPallet { Id = Guid.NewGuid(), Code = "PID-OTHER",
+            ProductionBatchId = otherBatchId, Status = "Dispatched", DestinationWarehouseId = f.Warehouse };
+        var unlinked = new PalletManifest(otherPallet, new FactoryProductionBatch
+            { Id = otherBatchId, ProductId = product.Id, UnitsPerCarton = batch.UnitsPerCarton,
+                ProductionDate = today, ExpirationDate = today.AddDays(30) },
+            product.Sku, product.Name, [new() { Id = Guid.NewGuid(), PalletId = otherPallet.Id, Code = "CID-UNLINKED", Sequence = 1 }]);
+        using var otherHttp = new HttpClient(new ManifestResponse(unlinked)) { BaseAddress = http.BaseAddress };
+        var otherService = new WarehouseWorkService(db, null!, null!, null!, null!, TimeProvider.System,
+            new FactoryTraceabilityService(db, new FactoryHttpGateway(otherHttp)));
+        await Assert.ThrowsAsync<PickingOperationException>(() => otherService.FactoryReceiptCartonCodesAsync(
+            receipt, otherPallet.Code, line.Code, f.Actor, SystemRoles.WarehouseKeeper, default));
+        await Assert.ThrowsAsync<PickingOperationException>(() => otherService.ReceiveFactorySupplementAsync(receipt,
+            new(otherPallet.Code, 2, [], Supplement: new(Guid.NewGuid(), line.Code, ["CID-UNLINKED"], "Nhận bù")),
+            f.Actor, SystemRoles.WarehouseKeeper, default));
+        Assert.False(await db.BatchQrLabelRecords.AnyAsync(row => row.QrCode == "CID-UNLINKED"));
+
+        var original = await db.WarehouseDocuments.SingleAsync(row => row.Id == receipt);
+        original.Status = "Posted";
+        original.PostedAt = now;
+        await db.SaveChangesAsync();
+        var replacementPallet = new FactoryPallet { Id = Guid.NewGuid(), Code = "CDL-REPLACEMENT",
+            ProductionBatchId = batch.Id, Status = "Dispatched", DestinationWarehouseId = f.Warehouse };
+        var replacement = new PalletManifest(replacementPallet, batch, product.Sku, product.Name,
+            [new() { Id = Guid.NewGuid(), PalletId = replacementPallet.Id, Code = "CID-REPLACEMENT", Sequence = 1 }],
+            new FactoryReplacementSource(dispatch, line.Id, receipt, "PXN-REPLACEMENT"));
+        using var supplementHttp = new HttpClient(new ManifestResponse(replacement)) { BaseAddress = http.BaseAddress };
+        var supplementService = new WarehouseWorkService(db, null!, null!, null!, null!, TimeProvider.System,
+            new FactoryTraceabilityService(db, new FactoryHttpGateway(supplementHttp)));
+        var supplementId = await supplementService.ReceiveFactorySupplementAsync(receipt,
+            new(replacementPallet.Code, original.Version, [], Supplement: new(Guid.NewGuid(), line.Code,
+                ["CID-REPLACEMENT"], "Nhận bù", ReceivedCount: 1,
+                DamagedCartons: [new("CID-REPLACEMENT", "Damaged", "Vỡ thùng", "Q02")])),
+            f.Actor, SystemRoles.WarehouseKeeper, default);
+        var supplementHeld = Assert.Single(await supplementService.ListDocumentQuarantineAsync(supplementId,
+            f.Actor, SystemRoles.WarehouseKeeper, default));
+        Assert.Equal("CID-REPLACEMENT", supplementHeld.CartonCode);
+        Assert.Equal("Q02", supplementHeld.Location);
+        Assert.False(await db.BatchQrLabelRecords.AnyAsync(row => row.QrCode == "CID-REPLACEMENT"));
+        Assert.Equal(1, await db.InventoryBalanceRecords.Where(row => row.BatchId == label.BatchId).Select(row => row.PhysicalQuantity).SingleAsync());
+        var row = Assert.Single(await supplementService.ReceiptReportsAsync(receipt, f.Actor, SystemRoles.WarehouseKeeper, default));
+        Assert.Contains(codes[2], row.OutstandingReplacementCartonCodes!);
+    }
+
+    private sealed class ManifestResponse(PalletManifest manifest) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = JsonContent.Create(manifest) });
+    }
+
     [PalletPostgresFact]
     public async Task Failed_transfer_can_be_reassigned_and_retains_the_previous_attempt()
     {

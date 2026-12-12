@@ -126,6 +126,12 @@ public sealed partial class SystemQuery
         [Service] IHttpContextAccessor http, CancellationToken ct) =>
         service.FactoryExpectationAsync(id, CurrentUser.Id(http), CurrentUser.Role(http), ct);
 
+    [Authorize(Policy = "operation:WarehouseDocuments.ReceivePallet")]
+    public Task<string[]> WarehouseReceiptCartonCodes(Guid id, string lineCode, string? originalLineCode,
+        [Service] WarehouseWorkService service, [Service] IHttpContextAccessor http, CancellationToken ct) =>
+        ReadFactoryAsync(() => service.FactoryReceiptCartonCodesAsync(id, lineCode, originalLineCode,
+            CurrentUser.Id(http), CurrentUser.Role(http), ct));
+
     [Authorize(Policy = "operation:WarehouseDocuments.ReceiptReports")]
     public Task<PalletReceiptReport[]> WarehouseReceiptReports(Guid id, [Service] WarehouseWorkService service,
         [Service] IHttpContextAccessor http, CancellationToken ct, bool includeReplacementDispatches = false) =>

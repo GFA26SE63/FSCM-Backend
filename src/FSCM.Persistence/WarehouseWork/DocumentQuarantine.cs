@@ -173,7 +173,13 @@ public sealed partial class WarehouseWorkService
         var pallets = await db.Set<FactoryPallet>().AsNoTracking()
             .Where(row => row.ReceiptDocumentId == document.Id && row.ReceiptInspectionJson != null && row.ReceivedAt != null)
             .ToArrayAsync(ct);
-        if (pallets.Length == 0) return [];
+        var supplementDamage = await (from carton in Cartons.AsNoTracking()
+            join line in Lines.AsNoTracking() on carton.LineId equals line.Id
+            where carton.DocumentId == document.Id && carton.ReceiptDisposition == "Damaged" && line.BatchId.HasValue
+            orderby carton.CartonId
+            select new QuarantineSource(carton.Id, carton.CartonId, line.BatchId!.Value, null,
+                carton.ReceiptReason, carton.QuarantineLocation, false)).ToArrayAsync(ct);
+        if (pallets.Length == 0) return supplementDamage;
         var palletIds = pallets.Select(row => row.Id).ToArray();
         var cartons = (await db.Set<FactoryCarton>().AsNoTracking()
             .Where(row => palletIds.Contains(row.PalletId)).ToArrayAsync(ct)).ToLookup(row => row.PalletId);
@@ -188,7 +194,8 @@ public sealed partial class WarehouseWorkService
             from result in ReceiptInspection.Read(pallet.ReceiptInspectionJson!).Where(row => row.Disposition == "Damaged")
             from carton in cartons[pallet.Id].Where(row => row.Code == result.CartonCode)
             orderby result.CartonCode
-            select new QuarantineSource(carton.Id, carton.Code, batch.Id, null, result.Reason, result.QuarantineLocation, false)).ToArray();
+            select new QuarantineSource(carton.Id, carton.Code, batch.Id, null, result.Reason, result.QuarantineLocation, false))
+            .Concat(supplementDamage).ToArray();
     }
 
     private sealed record QuarantineSource(Guid Id, string Code, Guid BatchId, Guid? LabelId,
