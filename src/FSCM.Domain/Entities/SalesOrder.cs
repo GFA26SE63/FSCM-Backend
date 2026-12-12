@@ -5,6 +5,10 @@ namespace FSCM.Domain.Entities;
 public sealed class SalesOrder
 {
     public Guid Id { get; set; }
+    public bool IsDemandOrder { get; set; }
+    public Guid? ParentSalesOrderId { get; set; }
+    public Guid? DeliveryWaveId { get; set; }
+    public Guid? FulfillmentWarehouseId { get; set; }
     public string OrderCode { get; set; } = string.Empty;
     public Guid RetailerId { get; set; }
     public string RetailerCodeSnapshot { get; set; } = string.Empty;

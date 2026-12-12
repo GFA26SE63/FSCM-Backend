@@ -6,6 +6,9 @@ namespace FSCM.Persistence.DbContexts;
 
 public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
 {
+    public DbSet<DeliveryPlan> DeliveryPlans => Set<DeliveryPlan>();
+    public DbSet<DeliveryWave> DeliveryWaves => Set<DeliveryWave>();
+    public DbSet<DeliveryWaveLine> DeliveryWaveLines => Set<DeliveryWaveLine>();
     public DbSet<WarehouseDocument> WarehouseDocuments => Set<WarehouseDocument>();
     public DbSet<WarehouseDocumentLine> WarehouseDocumentLines => Set<WarehouseDocumentLine>();
     public DbSet<WarehouseDocumentCarton> WarehouseDocumentCartons => Set<WarehouseDocumentCarton>();

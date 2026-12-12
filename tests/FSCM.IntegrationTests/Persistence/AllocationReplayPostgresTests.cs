@@ -1,3 +1,5 @@
+using FSCM.Application.Features.DeliveryWaves;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using System.Data.Common;
 using FSCM.Application;
 using FSCM.Application.Features.Orders;
@@ -29,6 +31,8 @@ public sealed class AllocationReplayPostgresTests
         var fault=new SerializationFault();
         var services=new ServiceCollection().AddLogging().AddSingleton<IConfiguration>(config);
         services.AddApplicationServices().AddPersistenceServices(config).AddInfrastructureServices(config);
+        // This fixture verifies persisted legacy single-delivery execution; demand orchestration has its own PostgreSQL suite.
+        services.RemoveAll<IDeliveryPlanCapture>();
         services.AddScoped<WorkflowDatabaseFixture>();
         services.AddDbContext<AppDbContext>(o=>o.AddInterceptors(fault));
         await using var provider=services.BuildServiceProvider();

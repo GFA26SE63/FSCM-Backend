@@ -1,3 +1,5 @@
+using FSCM.Application.Features.DeliveryWaves;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using FSCM.Application;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Payments;
@@ -34,6 +36,8 @@ public sealed class PickingLotDifferencePostgresTests
         }).Build();
         var services = new ServiceCollection().AddLogging().AddSingleton<IConfiguration>(config);
         services.AddApplicationServices().AddPersistenceServices(config).AddInfrastructureServices(config);
+        // This fixture verifies persisted legacy single-delivery execution; demand orchestration has its own PostgreSQL suite.
+        services.RemoveAll<IDeliveryPlanCapture>();
         services.AddScoped<WorkflowDatabaseFixture>();
         await using var provider = services.BuildServiceProvider();
         await using var scope = provider.CreateAsyncScope();

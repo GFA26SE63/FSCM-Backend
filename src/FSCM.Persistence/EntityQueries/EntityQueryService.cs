@@ -352,7 +352,8 @@ public sealed class EntityQueryService(AppDbContext dbContext) : IEntityQuerySer
         SystemRoles.Sales => dbContext.SalesOrderRecords.Where(x =>
             x.CreatedByUserId == access.UserId || access.Scope.SalesGroupIds.Contains(x.SalesGroupId)),
         SystemRoles.SalesManager => dbContext.SalesOrderRecords.Where(x => access.Scope.SalesGroupIds.Contains(x.SalesGroupId)),
-        SystemRoles.Retailer => dbContext.SalesOrderRecords.Where(x => access.Scope.RetailerIds.Contains(x.RetailerId)),
+        SystemRoles.Retailer => dbContext.SalesOrderRecords.Where(x => access.Scope.RetailerIds.Contains(x.RetailerId))
+            .Where(x => x.ParentSalesOrderId == null || x.ReviewedAt != null),
         SystemRoles.WarehouseKeeper => dbContext.SalesOrderRecords.Where(order =>
             dbContext.ShipmentRecords.Any(part => part.SalesOrderId == order.Id && access.Scope.WarehouseIds.Contains(part.WarehouseId)) ||
             dbContext.PickingListRecords.Any(list =>

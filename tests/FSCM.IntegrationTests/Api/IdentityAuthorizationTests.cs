@@ -556,6 +556,9 @@ public sealed class IdentityAuthorizationTests : IClassFixture<IdentityAuthoriza
                 // this context is never migrated or used to provision test data here.
                 services.AddDbContext<AppDbContext>(options => options.UseNpgsql(
                     "Host=localhost;Port=5432;Database=fscm_tests;Username=postgres;Password=test_only"));
+                // These contract tests replace order stores; real delivery planning is covered by
+                // DeliveryWavePostgresTests and must not contact this placeholder database.
+                services.RemoveAll<FSCM.Application.Features.DeliveryWaves.IDeliveryPlanCapture>();
 
                 // API contract tests must not run scheduled business mutations on the configured database.
                 foreach (var hosted in services.Where(d => d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService) &&

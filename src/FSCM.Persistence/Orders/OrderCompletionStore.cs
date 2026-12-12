@@ -90,5 +90,29 @@ public sealed class OrderCompletionStore(AppDbContext dbContext) : IOrderComplet
         });
 
         await dbContext.SaveChangesAsync(cancellationToken);
+        if (order.ParentSalesOrderId is { } parentId)
+        {
+            var parent = await dbContext.SalesOrderRecords.SingleAsync(x => x.Id == parentId, cancellationToken);
+            var children = await dbContext.SalesOrderRecords.Where(x => x.ParentSalesOrderId == parentId &&
+                x.Status != OrderStatuses.Withdrawn && x.Status != OrderStatuses.QuoteRejected && x.Status != OrderStatuses.QuoteExpired)
+                .ToArrayAsync(cancellationToken);
+            var received = await (from item in dbContext.ReceiptConfirmationItemRecords
+                join line in dbContext.SalesOrderLineRecords on item.SalesOrderLineId equals line.Id
+                join child in dbContext.SalesOrderRecords on line.SalesOrderId equals child.Id
+                where child.ParentSalesOrderId == parentId
+                group item by line.ProductId into g
+                select new { ProductId = g.Key, Quantity = g.Sum(x => x.ReceivedQuantity) }).ToArrayAsync(cancellationToken);
+            var demand = await dbContext.SalesOrderLineRecords.Where(x => x.SalesOrderId == parentId).ToArrayAsync(cancellationToken);
+            if (parent.Status != OrderStatuses.Completed && children.Length > 0 && children.All(x => x.Status == OrderStatuses.Completed) &&
+                demand.All(x => received.Any(r => r.ProductId == x.ProductId && r.Quantity >= x.OrderedQuantity)))
+            {
+                var previous = parent.Status;
+                parent.Status = OrderStatuses.Completed; parent.Version++; parent.UpdatedAt = now;
+                dbContext.OrderStatusHistoryRecords.Add(new() { Id = Guid.NewGuid(), SalesOrderId = parentId,
+                    FromStatus = previous, ToStatus = OrderStatuses.Completed, ChangedByUserId = actorUserId,
+                    Reason = "Các DO đã nhận đủ từng SKU, thanh toán đủ và hoàn tất xử lý.", ChangedAt = now });
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+        }
     }
 }

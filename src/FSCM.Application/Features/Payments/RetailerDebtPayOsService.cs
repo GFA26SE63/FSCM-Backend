@@ -80,6 +80,8 @@ public sealed class RetailerDebtPayOsService(
         }).OrderBy(x => x.View.Order.OrderCode, StringComparer.Ordinal).ToArray();
         if (snapshots.Any(x => x.Amount <= 0))
             throw PaymentOperationException.Conflict("A selected receivable no longer has a collectible balance.");
+        foreach (var snapshot in snapshots)
+            DeliveryOrderSettlement.RequireFull(snapshot.View.Order, snapshot.View.Payment, snapshot.Amount, snapshot.View.HasOpenDispute ? 1m : 0m);
         var total = snapshots.Sum(x => x.Amount);
         var payOsOrderCode = CreatePayOsOrderCode(Guid.NewGuid());
         var link = await payOsGateway.CreatePaymentLinkAsync(new(

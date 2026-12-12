@@ -1,0 +1,225 @@
+using FSCM.Application;
+using FSCM.Application.Features.DeliveryWaves;
+using FSCM.Application.Features.Orders;
+using FSCM.Application.Features.Payments;
+using FSCM.Application.Features.Quotes;
+using FSCM.Domain.Authorization;
+using FSCM.Domain.Entities;
+using FSCM.Infrastructure;
+using FSCM.IntegrationTests.Fixtures;
+using FSCM.Persistence;
+using FSCM.Persistence.DbContexts;
+using FSCM.Persistence.DeliveryWaves;
+using FSCM.Persistence.WarehouseWork;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace FSCM.IntegrationTests.Persistence;
+
+public sealed class DeliveryWavePostgresTests
+{
+    [PostgresWorkflowFact]
+    public Task Demand_SO_proposes_stock_and_production_then_requires_staff_and_retailer_decisions_per_DO() => Run(false);
+
+    [PostgresWorkflowFact]
+    public Task Overdue_unallocated_DO_can_be_abandoned_by_staff_and_replanned_with_new_confirmation() => Run(true);
+
+    private async Task Run(bool recoverAfterDeadline)
+    {
+        var target = new Npgsql.NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("FSCM_TEST_POSTGRES")!);
+        Assert.True(target.Host is "127.0.0.1" or "localhost");
+        Assert.StartsWith("fscm_e2e_", target.Database);
+        target.Database += $"_waves_{Guid.NewGuid():N}";
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:DefaultConnection"] = target.ConnectionString,
+            ["TestFixtures:DefaultPassword"] = "Local-Waves-Only!2049",
+            ["Jwt:Secret"] = new string('w', 64), ["Jwt:Issuer"] = "FSCM.API", ["Jwt:Audience"] = "FSCM.Clients",
+        }).Build();
+        var forecast = new ForecastFactory();
+        var services = new ServiceCollection().AddLogging().AddSingleton<IConfiguration>(config);
+        services.AddApplicationServices().AddPersistenceServices(config).AddInfrastructureServices(config);
+        services.RemoveAll<IFactoryGateway>(); services.AddSingleton<IFactoryGateway>(forecast);
+        services.AddScoped<WorkflowDatabaseFixture>();
+        await using var provider = services.BuildServiceProvider();
+        async Task<R> Call<T, R>(Func<T, Task<R>> action) where T : notnull
+        { await using var scope = provider.CreateAsyncScope(); return await action(scope.ServiceProvider.GetRequiredService<T>()); }
+        async Task Db(Func<AppDbContext, Task> action)
+        { await using var scope = provider.CreateAsyncScope(); await action(scope.ServiceProvider.GetRequiredService<AppDbContext>()); }
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            Assert.False(await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.CanConnectAsync());
+            await scope.ServiceProvider.GetRequiredService<WorkflowDatabaseFixture>().SeedAsync();
+        }
+        Guid retailer = default, retailerUser = default, op = default, product = default, warehouse = default;
+        var today = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).DateTime);
+        await Db(async db =>
+        {
+            foreach (var old in await db.SalesOrderRecords.ToArrayAsync()) old.Status = OrderStatuses.Withdrawn;
+            var users = await db.UserAccountRecords.ToArrayAsync();
+            op = users.Single(x => x.Email == "operator@fscm.local").Id;
+            retailerUser = users.Single(x => x.Email == "retailer@fscm.local").Id;
+            var store = await db.RetailerRecords.SingleAsync(x => x.Code == "10004127");
+            store.CreditLimit = 100_000_000; retailer = store.Id;
+            product = (await db.ProductRecords.SingleAsync(x => x.Sku == "SKU001")).Id;
+            var batches = await db.BatchRecords.Where(x => x.ProductId == product).OrderByDescending(x => x.ExpirationDate).ToArrayAsync();
+            var selected = batches[0]; warehouse = selected.WarehouseId;
+            selected.ProductionDate = today; selected.ExpirationDate = today.AddDays(7);
+            foreach (var balance in await db.InventoryBalanceRecords.Where(x => batches.Select(b => b.Id).Contains(x.BatchId)).ToArrayAsync())
+            { balance.PhysicalQuantity = balance.BatchId == selected.Id ? 48 : 0; balance.ReservedQuantity = 0; balance.AvailableQuantity = balance.PhysicalQuantity; }
+            (await db.SystemConfigurationRecords.SingleAsync(x => x.ConfigKey == "order.order_step_cartons" && x.IsActive)).ConfigValue = "5";
+            await db.SaveChangesAsync();
+        });
+        forecast.Supply = [new(Guid.NewGuid(), product, warehouse, 48, today.AddDays(3))];
+        var root = await Call<OrderService, OrderDetailResult>(s => s.CreateAsync(
+            new(Guid.NewGuid(), retailer, null, null, null, "Delivery waves PostgreSQL", [new(product, 150)]), retailerUser, default, SystemRoles.Retailer));
+        Assert.True(root.IsDemandOrder); Assert.Equal(0, root.FinalAmount);
+        var plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.GetAsync(root.Id, op, SystemRoles.Operator, default));
+        Assert.Equal(150, plan.Waves.Sum(w => w.Lines.Sum(l => l.Quantity)));
+        Assert.Contains(plan.Waves, w => w.Lines.Any(l => l.SourceKind == "Inventory" && l.Quantity == 48));
+        Assert.Contains(plan.Waves, w => w.Lines.Any(l => l.SourceKind == "Production" && l.Quantity == 48));
+        Assert.All(plan.Waves, w => Assert.Null(w.OfficialAmount));
+        var hidden = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.GetAsync(root.Id, retailerUser, SystemRoles.Retailer, default));
+        Assert.Empty(hidden.Waves);
+        await Assert.ThrowsAsync<OrderOperationException>(() => Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default)));
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ApproveAsync(root.Id, plan.Version, op, SystemRoles.Operator, default));
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default));
+        var stockWave = plan.Waves.Single(w => w.Lines.Any(l => l.SourceKind == "Inventory"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Call<DeliveryPlanningStore, Guid>(store =>
+            store.PrepareAsync(root.Id, stockWave.Id, stockWave.Version, op, SystemRoles.Operator,
+                (_, _, _, _) => throw new InvalidOperationException("Capture validation failed"), default)));
+        var afterFailure = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.GetAsync(root.Id, op, SystemRoles.Operator, default));
+        Assert.Equal(stockWave.Version, afterFailure.Waves.Single(x => x.Id == stockWave.Id).Version);
+        Assert.Equal("Planned", afterFailure.Waves.Single(x => x.Id == stockWave.Id).Status);
+        var data = new CreateAssistedOrderData(stockWave.Id, retailer, null, stockWave.DeliveryDate,
+            root.DeliveryAddress, null, [new(product, 48)])
+        { Execution = new(root.Id, stockWave.Id, warehouse, $"DO-{root.OrderCode}-01", null, DeferAllocation: true) };
+        OrderDetailResult delivery;
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var orderService = scope.ServiceProvider.GetRequiredService<OrderService>();
+            var executionId = await scope.ServiceProvider.GetRequiredService<DeliveryPlanningStore>().PrepareAsync(
+                root.Id, stockWave.Id, stockWave.Version, op, SystemRoles.Operator,
+                async (_, _, _, token) => (await orderService.CreateAsync(data, retailerUser, token, SystemRoles.Admin)).Id, default);
+            var captured = await orderService.GetAsync(executionId, op, SystemRoles.Operator, default);
+            delivery = await orderService.RetryAllocationAsync(executionId, captured.Version, op, SystemRoles.Operator, default);
+        }
+        Assert.Equal(OrderStatuses.Quoted, delivery.Status); Assert.True(delivery.AwaitingStaffReview);
+        Assert.Empty(await Call<QuoteService, IReadOnlyCollection<SalesOrderQuoteResult>>(s => s.ListForOrderAsync(delivery.Id, retailerUser, SystemRoles.Retailer, default)));
+        await Assert.ThrowsAsync<OrderOperationException>(() => Call<OrderService, OrderDetailResult>(s => s.GetAsync(delivery.Id, retailerUser, SystemRoles.Retailer, default)));
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.GetAsync(root.Id, op, SystemRoles.Operator, default));
+        stockWave = plan.Waves.Single(w => w.Id == stockWave.Id);
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ApproveQuoteAsync(root.Id, stockWave.Id, stockWave.Version, op, SystemRoles.Operator, default));
+        var quote = Assert.Single(await Call<QuoteService, IReadOnlyCollection<SalesOrderQuoteResult>>(s => s.ListForOrderAsync(delivery.Id, retailerUser, SystemRoles.Retailer, default)));
+        await Call<QuoteService, SalesOrderQuoteResult>(s => s.AcceptAsync(quote.Id, quote.Version, OrderPaymentMethods.Credit, retailerUser, SystemRoles.Retailer, default));
+        var replay = await Call<OrderService, OrderDetailResult>(s => s.CreateAsync(data, retailerUser, default, SystemRoles.Admin));
+        Assert.Equal(delivery.Id, replay.Id);
+        await Db(async db =>
+        {
+            Assert.Equal(1, await db.PurchaseOrderRecords.CountAsync(x => x.SalesOrderId == delivery.Id));
+            Assert.Equal(1, await db.PaymentRecords.CountAsync(x => x.SalesOrderId == delivery.Id));
+            Assert.False(await db.PaymentRecords.AnyAsync(x => x.SalesOrderId == root.Id));
+            Assert.Equal(1, await db.SalesOrderRecords.CountAsync(x => x.ParentSalesOrderId == root.Id));
+            var order = await db.SalesOrderRecords.SingleAsync(x => x.Id == delivery.Id); order.Status = OrderStatuses.Delivered;
+            var payment = await db.PaymentRecords.SingleAsync(x => x.SalesOrderId == delivery.Id);
+            payment.DeliveredDate = today; payment.DueDate = today.AddDays(7); await db.SaveChangesAsync();
+        });
+        Payment paymentRow = null!;
+        await Db(async db => paymentRow = await db.PaymentRecords.AsNoTracking().SingleAsync(x => x.SalesOrderId == delivery.Id));
+        await Assert.ThrowsAsync<PaymentOperationException>(() => Call<PaymentService, PaymentResult>(s => s.CollectAsync(
+            delivery.Id, new(PaymentCollectionMethods.BankTransfer, paymentRow.Version, null, "waves-partial-reference", paymentRow.AdjustedAmount / 2),
+            "waves-partial", op, SystemRoles.Operator, default)));
+        await Call<PaymentService, PaymentResult>(s => s.CollectAsync(
+            delivery.Id, new(PaymentCollectionMethods.BankTransfer, paymentRow.Version, null, "waves-full-reference", paymentRow.AdjustedAmount),
+            "waves-full", op, SystemRoles.Operator, default));
+        await Db(async db =>
+        {
+            Assert.Equal(PaymentStatuses.Paid, (await db.PaymentRecords.SingleAsync(x => x.Id == paymentRow.Id)).Status);
+            Assert.NotEqual(OrderStatuses.Completed, (await db.SalesOrderRecords.SingleAsync(x => x.Id == root.Id)).Status);
+        });
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.GetAsync(root.Id, op, SystemRoles.Operator, default));
+        var productionWave = plan.Waves.Single(w => w.Lines.Any(line => line.SourceKind == "Production"));
+        Guid futureExecution;
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var orderService = scope.ServiceProvider.GetRequiredService<OrderService>();
+            futureExecution = await scope.ServiceProvider.GetRequiredService<DeliveryPlanningStore>().PrepareAsync(
+                root.Id, productionWave.Id, productionWave.Version, op, SystemRoles.Operator,
+                async (parent, wave, _, token) => (await orderService.CreateAsync(
+                    new CreateAssistedOrderData(wave.Id, retailer, null, wave.DeliveryDate, root.DeliveryAddress, null, [new(product, 48)])
+                    { Execution = new(parent.Id, wave.Id, warehouse, $"DO-{root.OrderCode}-{wave.Sequence:00}", null, DeferAllocation: true) },
+                    retailerUser, token, SystemRoles.Admin)).Id, default);
+            var captured = await orderService.GetAsync(futureExecution, op, SystemRoles.Operator, default);
+            var missing = await orderService.RetryAllocationAsync(futureExecution, captured.Version, op, SystemRoles.Operator, default);
+            Assert.Equal(OrderStatuses.OutOfStock, missing.Status);
+        }
+        await Db(async db =>
+        {
+            var position = await (from balance in db.InventoryBalanceRecords
+                join batch in db.BatchRecords on balance.BatchId equals batch.Id
+                where batch.ProductId == product && batch.WarehouseId == warehouse && balance.PhysicalQuantity > 0
+                orderby batch.ExpirationDate descending select balance).FirstAsync();
+            position.PhysicalQuantity += 48; position.AvailableQuantity += 48; position.Version++;
+            await db.SaveChangesAsync();
+        });
+        var shortage = await Call<OrderService, OrderDetailResult>(store => store.GetAsync(futureExecution, op, SystemRoles.Operator, default));
+        if (recoverAfterDeadline)
+        {
+        // A production slip can leave a captured DO past its immutable promised date.
+        await Db(async db =>
+        {
+            var overdue = await db.SalesOrderRecords.SingleAsync(x => x.Id == futureExecution);
+            overdue.RequestedDeliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-2));
+            await db.SaveChangesAsync();
+        });
+        var overdueResult = await Call<OrderService, OrderDetailResult>(store => store.RetryAllocationAsync(futureExecution, shortage.Version, op, SystemRoles.Operator, default));
+        Assert.Equal(OrderStatuses.OutOfStock, overdueResult.Status);
+        await Assert.ThrowsAsync<OrderOperationException>(() => Call<OrderService, OrderDetailResult>(store =>
+            store.CancelAsync(futureExecution, overdueResult.Version, retailerUser, SystemRoles.Retailer, "Overdue", default)));
+        var abandoned = await Call<OrderService, OrderDetailResult>(store =>
+            store.CancelAsync(futureExecution, overdueResult.Version, op, SystemRoles.Operator, "Production slipped; replan", default));
+        Assert.Equal(OrderStatuses.Withdrawn, abandoned.Status);
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.GetAsync(root.Id, op, SystemRoles.Operator, default));
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.ProposeAsync(root.Id, plan.Version, op, SystemRoles.Operator, default));
+        Assert.Equal("AwaitingApproval", plan.Status);
+        Assert.Equal(102, plan.Waves.Where(w => w.ExecutionOrderId is null).Sum(w => w.Lines.Sum(l => l.Quantity)));
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.ApproveAsync(root.Id, plan.Version, op, SystemRoles.Operator, default));
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default));
+        var replacementWave = plan.Waves.First(w => w.ExecutionOrderId is null && w.Lines.All(l => l.SourceKind == "Inventory"));
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var orderService = scope.ServiceProvider.GetRequiredService<OrderService>();
+            futureExecution = await scope.ServiceProvider.GetRequiredService<DeliveryPlanningStore>().PrepareAsync(
+                root.Id, replacementWave.Id, replacementWave.Version, op, SystemRoles.Operator,
+                async (parent, wave, lines, token) => (await orderService.CreateAsync(
+                    new CreateAssistedOrderData(wave.Id, retailer, null, wave.DeliveryDate, root.DeliveryAddress, null,
+                        lines.Select(l => new CreateOrderLineData(l.ProductId, checked((int)l.Quantity))).ToArray())
+                    { Execution = new(parent.Id, wave.Id, warehouse, $"DO-{root.OrderCode}-{wave.Sequence:00}", null, DeferAllocation: true) },
+                    retailerUser, token, SystemRoles.Admin)).Id, default);
+        }
+        }
+        var replacement = await Call<OrderService, OrderDetailResult>(store => store.GetAsync(futureExecution, op, SystemRoles.Operator, default));
+        var recovered = await Call<OrderService, OrderDetailResult>(store => store.RetryAllocationAsync(futureExecution, replacement.Version, op, SystemRoles.Operator, default));
+        Assert.Equal(OrderStatuses.Quoted, recovered.Status);
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.GetAsync(root.Id, op, SystemRoles.Operator, default));
+        var replanned = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.ProposeAsync(root.Id, plan.Version, op, SystemRoles.Operator, default));
+        var remainder = replanned.Waves.Where(w => w.ExecutionOrderId is null).SelectMany(w => w.Lines).ToArray();
+        Assert.Equal(54, remainder.Sum(x => x.Quantity));
+        if (!recoverAfterDeadline) Assert.All(remainder, line => Assert.Equal("Unscheduled", line.SourceKind));
+    }
+
+    private sealed class ForecastFactory : IFactoryGateway
+    {
+        public ProductionDeliverySupply[] Supply { get; set; } = [];
+        public Task<ProductionDeliverySupply[]> ProductionSupplyAsync(DateOnly from, CancellationToken ct) => Task.FromResult(Supply);
+        public Task<FactoryInboundPallet[]> DispatchedAsync(Guid[] ids, CancellationToken ct) => throw new NotSupportedException();
+        public Task<PalletManifest> ManifestAsync(string code, CancellationToken ct) => throw new NotSupportedException();
+        public Task<FactoryReplacementDispatch[]> ReplacementDispatchesAsync(Guid id, CancellationToken ct) => throw new NotSupportedException();
+        public Task<FactorySourceTrace> TraceAsync(string code, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Guid> AcknowledgeReceiptAsync(FactoryReceiptSync receipt, CancellationToken ct) => throw new NotSupportedException();
+        public Task AcknowledgeSupplementAsync(FactoryReceiptSupplementSync receipt, CancellationToken ct) => throw new NotSupportedException();
+        public Task<FactoryPalletDispatchInfo[]> PalletDispatchInfoAsync(Guid[] ids, CancellationToken ct) => throw new NotSupportedException();
+    }
+}

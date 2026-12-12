@@ -11,6 +11,10 @@ public sealed class SalesOrderConfiguration : IEntityTypeConfiguration<SalesOrde
     {
         builder.ToTable("SALES_ORDER");
         builder.HasKey(entity => entity.Id);
+        builder.Property(x => x.IsDemandOrder).HasDefaultValue(false);
+        builder.HasOne<SalesOrder>().WithMany().HasForeignKey(x => x.ParentSalesOrderId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasIndex(x => x.DeliveryWaveId).IsUnique();
+        builder.HasOne<Warehouse>().WithMany().HasForeignKey(x => x.FulfillmentWarehouseId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(entity => entity.ResponsibleSalesUserIdAtOrder)
             .OnDelete(DeleteBehavior.Restrict);
         builder.Property(entity => entity.Id).HasColumnType("uuid").IsRequired();

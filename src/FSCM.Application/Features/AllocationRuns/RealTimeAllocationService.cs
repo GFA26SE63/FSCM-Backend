@@ -30,6 +30,7 @@ public sealed record RealTimeAllocationContext(SalesOrder Order, IReadOnlyCollec
 
 public interface IRealTimeAllocationStore
 {
+    Task<bool> RequiresStaffReviewAsync(Guid orderId, CancellationToken ct) => Task.FromResult(false);
     Task<IReadOnlyDictionary<Guid, decimal>> PlannedQuantitiesAsync(DateTimeOffset cutoff, Guid[] batchIds, CancellationToken ct) =>
         Task.FromResult<IReadOnlyDictionary<Guid, decimal>>(new Dictionary<Guid, decimal>());
     Task<IReadOnlyCollection<(Guid Id, Guid Actor)>> ListRecoverableAsync(DateTimeOffset before, CancellationToken ct) =>
@@ -82,7 +83,7 @@ public sealed class RealTimeAllocationService(
                 if (cutoff is null && notifications is not null)
                 {
                     var state = await store.ReadOrderStateAsync(orderId, cancellationToken);
-                    if (state.Status == OrderStatuses.Quoted)
+                    if (state.Status == OrderStatuses.Quoted && !await store.RequiresStaffReviewAsync(orderId, cancellationToken))
                     {
                         await notifications.PublishRetailerAsync(orderId, "QuoteIssued",
                             "Báo giá mới đã sẵn sàng",
@@ -122,7 +123,7 @@ public sealed class RealTimeAllocationService(
     {
         var context = await store.LoadForUpdateAsync(orderId, cancellationToken)
             ?? throw new InvalidOperationException("Sales order was not found for allocation.");
-        if (context.Order.Status is not (OrderStatuses.Allocating or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict)) return;
+        if (context.Order.IsDemandOrder || context.Order.Status is not (OrderStatuses.Allocating or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict)) return;
         var isOrderRequest = OrderRequestCodes.IsPending(context.Order.OrderCode);
         if (isOrderRequest != cutoff.HasValue || cutoff.HasValue && (context.Order.UpdatedAt > cutoff.Value ||
             context.Order.Status != OrderStatuses.Allocating)) return;

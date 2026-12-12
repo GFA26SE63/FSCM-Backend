@@ -11,6 +11,41 @@ namespace FSCM.Persistence.Quotes;
 
 public sealed class QuoteStore(AppDbContext db) : IQuoteStore
 {
+    public async Task<T> ExecuteDecisionAsync<T>(Guid quoteId, Func<CancellationToken, Task<T>> operation, CancellationToken ct)
+    {
+        if (db.Database.CurrentTransaction is not null) return await operation(ct);
+        T result = default!;
+        QuoteOperationException? committedExpiry = null;
+        await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            var retailerId = await (from quote in db.SalesOrderQuoteRecords
+                join order in db.SalesOrderRecords on quote.SalesOrderId equals order.Id
+                where quote.Id == quoteId select (Guid?)order.RetailerId).SingleOrDefaultAsync(ct);
+            // Serialize credit commitments for a retailer: two DOs cannot both spend the
+            // same remaining limit while independently accepting their quotations.
+            if (retailerId.HasValue)
+                _ = await db.RetailerRecords.FromSqlInterpolated($"SELECT * FROM \"RETAILER\" WHERE \"Id\" = {retailerId.Value} FOR UPDATE").ToArrayAsync(ct);
+            try
+            {
+                result = await operation(ct);
+                await transaction.CommitAsync(ct);
+            }
+            catch (QuoteOperationException expired) when (expired.PersistExpiry)
+            {
+                await transaction.CommitAsync(ct);
+                committedExpiry = expired;
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                throw QuoteOperationException.Conflict("Báo giá hoặc công nợ đã thay đổi. Tải lại trước khi xác nhận.");
+            }
+        });
+        db.ChangeTracker.Clear();
+        if (committedExpiry is not null) throw committedExpiry;
+        return result;
+    }
     public async Task<QuoteView?> FindAsync(Guid id, bool forUpdate, CancellationToken ct)
     {
         if (!forUpdate)
