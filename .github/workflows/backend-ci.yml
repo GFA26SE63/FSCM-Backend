@@ -108,6 +108,9 @@ jobs:
             if(!build)throw Error('Matching DEV build not found');
             console.log(JSON.stringify({buildId:build.id,status:build.status,result:build.result,sourceVersion:build.sourceVersion}));
             const timeline=await get('builds/'+build.id+'/timeline?api-version=7.1');
+
+            const logs=await get('builds/'+build.id+'/logs?api-version=7.1');
+            console.log(JSON.stringify({publishedLogs:logs.value.map(l=>({id:l.id,lines:l.lineCount,modified:l.lastChangedOn}))}));
             const running=timeline.records.filter(r=>r.type==='Task' && r.state==='inProgress');
             console.log(JSON.stringify({runningTasks:running.map(r=>({name:r.name,log:r.log?.id,start:r.startTime}))}));
             for(const task of running.filter(r=>r.name==='Test backend' && r.log)){
