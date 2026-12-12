@@ -108,6 +108,15 @@ jobs:
             if(!build)throw Error('Matching DEV build not found');
             console.log(JSON.stringify({buildId:build.id,status:build.status,result:build.result,sourceVersion:build.sourceVersion}));
             const timeline=await get('builds/'+build.id+'/timeline?api-version=7.1');
+            const running=timeline.records.filter(r=>r.type==='Task' && r.state==='inProgress');
+            console.log(JSON.stringify({runningTasks:running.map(r=>({name:r.name,log:r.log?.id,start:r.startTime}))}));
+            for(const task of running.filter(r=>r.name==='Test backend' && r.log)){
+              const response=await fetch(root+'builds/'+build.id+'/logs/'+task.log.id+'?api-version=7.1',{headers});
+              if(!response.ok)throw Error('Test log HTTP '+response.status);
+              const lines=(await response.text()).split('\n');
+              console.log('TEST_PROGRESS_TAIL\n'+lines.slice(-30).join('\n'));
+            }
+
             console.log(JSON.stringify(timeline.records.filter(r=>['Stage','Job'].includes(r.type)).map(r=>({name:r.name,type:r.type,state:r.state,result:r.result,startTime:r.startTime,finishTime:r.finishTime}))));
           })().catch(e=>{console.error(e.message);process.exitCode=1;});
           NODE
