@@ -12,12 +12,12 @@ public static class PurchaseOrderCutoffs
 
     public static string[] Parse(JsonElement value)
     {
-        const string error = "Cần đúng 3 giờ chốt HH:mm, không trùng nhau và tăng dần theo giờ Việt Nam.";
-        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() != 3)
+        const string error = "Cần từ 1 đến 24 giờ chốt HH:mm, không trùng nhau và tăng dần theo giờ Việt Nam.";
+        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is < 1 or > 24)
             throw WarehouseConfigurationOperationException.Validation(error);
         var slots = value.EnumerateArray().Select(item => item.ValueKind == JsonValueKind.String ? item.GetString() : null).ToArray();
         if (slots.Any(slot => slot is null || !TimeOnly.TryParseExact(slot, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)) ||
-            string.CompareOrdinal(slots[0], slots[1]) >= 0 || string.CompareOrdinal(slots[1], slots[2]) >= 0)
+            slots.Zip(slots.Skip(1)).Any(pair => string.CompareOrdinal(pair.First, pair.Second) >= 0))
             throw WarehouseConfigurationOperationException.Validation(error);
         return slots.Select(slot => slot!).ToArray();
     }
