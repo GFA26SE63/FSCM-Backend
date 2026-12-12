@@ -60,6 +60,12 @@ class Azure:
             raise RuntimeError(f"Azure {method} {path.split('?')[0]} returned HTTP {error.code}") from None
 
 
+def read_timeline(azure, build):
+    if build["status"] == "notStarted":
+        return {}
+    return azure.request(f"build/builds/{build['id']}/timeline") or {}
+
+
 def save(path, state):
     path.write_text(json.dumps(state, indent=2))
 
@@ -157,7 +163,7 @@ def main(cleanup_only=False):
             if listener.poll() is not None:
                 raise RuntimeError("Alternate agent exited before the DEV pipeline completed.")
             build = azure.request(f"build/builds/{state['buildId']}")
-            timeline = azure.request(f"build/builds/{state['buildId']}/timeline")
+            timeline = read_timeline(azure, build)
             stages = [{"name": row["name"], "state": row["state"], "result": row.get("result")}
                       for row in timeline.get("records", []) if row["type"] == "Stage"]
             progress = {"buildId": build["id"], "status": build["status"], "result": build.get("result"), "stages": stages}
