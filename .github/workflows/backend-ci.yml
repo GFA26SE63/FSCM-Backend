@@ -20,8 +20,8 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: backend-ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: backend-ci-${{ github.ref }}-${{ inputs.alternate_dev_source_sha != '' && 'alternate-dev' || 'checks' }}
+  cancel-in-progress: ${{ inputs.alternate_dev_source_sha == '' }}
 
 jobs:
   validate:

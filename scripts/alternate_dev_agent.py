@@ -165,6 +165,8 @@ def main(cleanup_only=False):
             if progress != previous:
                 print(json.dumps(progress), flush=True); previous = progress
             if build["status"] == "completed":
+                if build.get("result") == "succeeded":
+                    current_source(azure, sha)
                 state["result"] = build.get("result"); state["stages"] = stages; save(state_path, state)
                 summary = os.environ.get("GITHUB_STEP_SUMMARY")
                 if summary:
