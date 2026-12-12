@@ -11,6 +11,11 @@ public sealed class DeliveryPlan
     public Guid? ConfirmedByUserId { get; set; }
     public DateTimeOffset? ConfirmedAt { get; set; }
     public string? Note { get; set; }
+    public DateTimeOffset? CutoffAt { get; set; }
+    public DateTimeOffset? PlannedAt { get; set; }
+    public string? ImpactReason { get; set; }
+    public bool RequiresReconfirmation { get; set; }
+    public bool IsManuallyAdjusted { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 }
@@ -35,4 +40,5 @@ public sealed class DeliveryWaveLine
     public decimal Quantity { get; set; }
     public string? SourceKey { get; set; }
     public string SourceKind { get; set; } = "Unscheduled";
+    public int SourceVersion { get; set; }
 }

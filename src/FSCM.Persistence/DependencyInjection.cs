@@ -125,6 +125,8 @@ public static class DependencyInjection
         services.AddScoped<IOrderNotificationStore, OrderNotificationStore>();
         services.AddScoped<IOrderStore, OrderStore>();
         services.AddScoped<FSCM.Persistence.DeliveryWaves.DeliveryPlanningStore>();
+        services.AddScoped<FSCM.Application.Features.DeliveryWaves.IDeliveryPlanningCoordinator>(sp =>
+            sp.GetRequiredService<FSCM.Persistence.DeliveryWaves.DeliveryPlanningStore>());
         services.AddScoped<FSCM.Application.Features.DeliveryWaves.IDeliveryPlanCapture>(sp =>
             sp.GetRequiredService<FSCM.Persistence.DeliveryWaves.DeliveryPlanningStore>());
         services.AddScoped<IOrderReleaseStore, OrderReleaseStore>();

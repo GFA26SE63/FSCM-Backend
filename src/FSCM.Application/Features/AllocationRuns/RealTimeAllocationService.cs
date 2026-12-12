@@ -1,4 +1,4 @@
-﻿using FSCM.Application.Features.Inventory;
+using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Notifications;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Quotes;
@@ -12,7 +12,8 @@ using Microsoft.Extensions.Logging;
 namespace FSCM.Application.Features.AllocationRuns;
 
 public sealed record RealTimeInventoryCandidate(Batch Batch, InventoryBalance Balance, Warehouse Warehouse,
-    Product Product, decimal? WarehouseLatitude, decimal? WarehouseLongitude, decimal ActiveLockedQuantity = 0m)
+    Product Product, decimal? WarehouseLatitude, decimal? WarehouseLongitude, decimal ActiveLockedQuantity = 0m,
+    decimal PlanningHeldQuantity = 0m, decimal? QuantityLimit = null)
 {
     /// <summary>
     /// F100: stock issuable to an order. Active inventory locks (damaged/expired/quality hold) are
@@ -20,7 +21,8 @@ public sealed record RealTimeInventoryCandidate(Batch Batch, InventoryBalance Ba
     /// Available already nets off Reserved, so subtracting the lock total here cannot double-count
     /// the portion that overlaps reserved stock; the result is floored at zero.
     /// </summary>
-    public decimal IssuableQuantity => Math.Max(0m, Balance.AvailableQuantity - ActiveLockedQuantity);
+    public decimal IssuableQuantity => Math.Min(QuantityLimit ?? decimal.MaxValue,
+        Math.Max(0m, Balance.AvailableQuantity - ActiveLockedQuantity - PlanningHeldQuantity));
 
     public decimal IssuableQuantityAt(DateTimeOffset at) =>
         BatchExpiration.ExclusiveEnd(Batch.ExpirationDate) <= at ? 0m : IssuableQuantity;

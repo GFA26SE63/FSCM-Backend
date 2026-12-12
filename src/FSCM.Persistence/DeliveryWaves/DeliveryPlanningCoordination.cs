@@ -1,0 +1,227 @@
+using System.Text.Json;
+using System.Globalization;
+using FSCM.Application.Features.AllocationRuns;
+using FSCM.Application.Features.DeliveryWaves;
+using FSCM.Application.Features.Orders;
+using FSCM.Application.Features.Picking;
+using FSCM.Application.Features.WarehouseConfiguration;
+using FSCM.Domain.Authorization;
+using FSCM.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+
+namespace FSCM.Persistence.DeliveryWaves;
+
+public sealed partial class DeliveryPlanningStore
+{
+    public async Task<int> ReconcileAsync(CancellationToken ct)
+    {
+        var changed = 0;
+        try
+        {
+            await Atomic(async token =>
+            {
+                var missing = await db.SalesOrderRecords.Where(x => x.IsDemandOrder && x.Status != OrderStatuses.Withdrawn &&
+                    x.Status != OrderStatuses.Completed && !db.DeliveryPlans.Any(p => p.SalesOrderId == x.Id)).ToArrayAsync(token);
+                if (missing.Length > 0)
+                {
+                    var slots = await PurchaseOrderCutoffs.ReadAsync(configurations, token);
+                    foreach (var order in missing)
+                    {
+                        db.DeliveryPlans.Add(new() { Id = Guid.NewGuid(), SalesOrderId = order.Id, Status = "Queued",
+                            CutoffAt = PurchaseOrderCutoffs.For(order.ServerReceivedAt, slots), CreatedAt = clock.GetUtcNow(), UpdatedAt = clock.GetUtcNow() });
+                        order.SubtotalAmount = order.DiscountAmount = order.FinalAmount = 0;
+                        order.PaymentMethod = null; order.FinalPricePendingAllocation = true;
+                    }
+                    await db.SaveChangesAsync(token);
+                }
+                // The feed is read after the common reservation lock: concurrent jobs cannot apply an older snapshot last.
+                var due = await (from plan in db.DeliveryPlans
+                    join order in db.SalesOrderRecords on plan.SalesOrderId equals order.Id
+                    where order.IsDemandOrder && order.Status != OrderStatuses.Withdrawn && order.Status != OrderStatuses.Completed &&
+                        (plan.Status != "Queued" || plan.CutoffAt <= clock.GetUtcNow())
+                    orderby order.ServerReceivedAt, order.OrderCode, order.Id
+                    select new { Plan = plan, Order = order }).ToArrayAsync(token);
+                if (due.Length == 0) return;
+                var dueRootIds = due.Select(d => d.Order.Id).ToArray();
+                var productIds = await db.SalesOrderLineRecords.Where(x => dueRootIds.Contains(x.SalesOrderId))
+                    .Select(x => x.ProductId).Distinct().ToArrayAsync(token);
+                // Local stock precedes the factory ACK. Wait before combining it with net forecast.
+                if (await HasPendingReceiptSync(productIds, token)) return;
+                var forecast = await factory.ProductionSupplyAsync(Today, token);
+                if (forecast.Any(x => x.Id == Guid.Empty || x.ProductId == Guid.Empty || x.DestinationWarehouseId == Guid.Empty || x.Quantity < 0) ||
+                    forecast.Select(x => x.Id).Distinct().Count() != forecast.Length)
+                    throw PickingOperationException.BadGateway("Nguồn sản xuất có mã trùng hoặc số lượng không hợp lệ.");
+                var protectedClaims = (await ProtectedExecutionClaims(token)).ToList();
+                protectedClaims.AddRange(await LegacyTentativeClaims(token));
+                var inputs = new List<DeliveryQueueOrder>();
+                var pending = new Dictionary<Guid, (DeliveryWave[] Waves, DeliveryWaveLine[] Lines)>();
+                foreach (var item in due)
+                {
+                    var waves = await db.DeliveryWaves.Where(x => x.DeliveryPlanId == item.Plan.Id && x.ExecutionOrderId == null).OrderBy(x => x.Sequence).ToArrayAsync(token);
+                    var ids = waves.Select(x => x.Id).ToArray();
+                    var lines = await db.DeliveryWaveLines.Where(x => ids.Contains(x.DeliveryWaveId)).ToArrayAsync(token);
+                    pending[item.Order.Id] = (waves, lines);
+                    var demand = (await RemainingDemand(item.Order.Id, token)).Where(x => x.Quantity > 0).ToArray();
+                    var manual = item.Plan.IsManuallyAdjusted && waves.All(x => !x.DeliveryDate.HasValue || x.DeliveryDate >= Today)
+                        ? waves.Select(w => new DeliveryManualWave(w.Id, w.WarehouseId, w.DeliveryDate,
+                            lines.Where(x => x.DeliveryWaveId == w.Id).GroupBy(x => x.ProductId).Select(g =>
+                                demand.Single(d => d.ProductId == g.Key) with { Quantity = g.Sum(x => x.Quantity) }).ToArray())).ToArray() : null;
+                    inputs.Add(new(item.Order.Id, item.Order.ServerReceivedAt, item.Order.OrderCode, demand,
+                        await SupplyAsync(item.Order, forecast, token),
+                        item.Order.RequestedDeliveryDate > Today ? item.Order.RequestedDeliveryDate : Today, manual));
+                }
+                var proposals = DeliveryQueuePlanner.Propose(inputs, protectedClaims, await policy.WeightsAsync(token));
+                changed = 0;
+                foreach (var proposal in proposals)
+                {
+                    var item = due.Single(x => x.Order.Id == proposal.SalesOrderId);
+                    var old = pending[item.Order.Id];
+                    if (await ApplyProposal(item.Plan, item.Order, old.Waves, old.Lines, proposal.Deliveries, token)) changed++;
+                }
+                await db.SaveChangesAsync(token);
+            }, ct);
+        }
+        catch (PickingOperationException e) when (e.Code is "service_unavailable" or "bad_gateway" or "not_found")
+        {
+            // A missing feed is not evidence of cancellation or warehouse arrival.
+            logger.LogWarning("Production reconciliation deferred ({Code}); existing schedules and holds retained", e.Code);
+            return 0;
+        }
+        return changed;
+    }
+
+    private async Task<bool> HasPendingReceiptSync(Guid[] productIds, CancellationToken ct)
+    {
+        return await (from sync in db.Set<FactoryReceiptSync>()
+            join pallet in db.Set<FactoryPallet>() on sync.PalletId equals pallet.Id
+            join batch in db.Set<FactoryProductionBatch>() on pallet.ProductionBatchId equals batch.Id
+            where sync.SyncedAt == null && productIds.Contains(batch.ProductId) select sync.PalletId).AnyAsync(ct) ||
+            await (from sync in db.Set<FactoryReceiptSupplementSync>()
+            join pallet in db.Set<FactoryPallet>() on sync.ReceivedPalletId equals pallet.Id
+            join batch in db.Set<FactoryProductionBatch>() on pallet.ProductionBatchId equals batch.Id
+            where sync.SyncedAt == null && productIds.Contains(batch.ProductId) select sync.ReceiptDocumentId).AnyAsync(ct);
+    }
+
+    private async Task<DeliveryCommitment[]> LegacyTentativeClaims(CancellationToken ct)
+    {
+        var rows = await (from allocation in db.AllocationRecords
+            join line in db.SalesOrderLineRecords on allocation.SalesOrderLineId equals line.Id
+            join order in db.SalesOrderRecords on line.SalesOrderId equals order.Id
+            where allocation.Status == "Tentative" &&
+                (order.Status == OrderStatuses.AwaitingAllocationApproval || order.Status == OrderStatuses.Quoted)
+            select new { allocation.BatchId, line.ProductId, allocation.WarehouseId, allocation.AllocatedQuantity }).ToArrayAsync(ct);
+        return rows.Select(x => new DeliveryCommitment($"Inventory:{x.BatchId}", x.ProductId, x.AllocatedQuantity, x.WarehouseId, true)).ToArray();
+    }
+
+    private async Task<DeliveryCommitment[]> ProtectedExecutionClaims(CancellationToken ct) =>
+        await (from line in db.DeliveryWaveLines
+            join wave in db.DeliveryWaves on line.DeliveryWaveId equals wave.Id
+            join plan in db.DeliveryPlans on wave.DeliveryPlanId equals plan.Id
+            join root in db.SalesOrderRecords on plan.SalesOrderId equals root.Id
+            join child in db.SalesOrderRecords on wave.ExecutionOrderId equals child.Id
+            where root.Status != OrderStatuses.Withdrawn && !Cancelled.Contains(child.Status) && line.SourceKey != null &&
+                (line.SourceKind == "Production" || child.Status == OrderStatuses.Allocating || child.Status == OrderStatuses.OutOfStock ||
+                    child.Status == OrderStatuses.AllocationFailed || child.Status == OrderStatuses.AllocationConflict)
+            select new DeliveryCommitment(line.SourceKey!, line.ProductId, line.Quantity, wave.WarehouseId, true)).ToArrayAsync(ct);
+
+    private static string BusinessKey(Guid? warehouse, DateOnly? date, IEnumerable<(Guid Product, decimal Quantity)> lines) =>
+        JsonSerializer.Serialize(new { warehouse, date, lines = lines.GroupBy(x => x.Product).OrderBy(x => x.Key)
+            .Select(g => new { product = g.Key, quantity = g.Sum(x => x.Quantity).ToString("G29", CultureInfo.InvariantCulture) }).ToArray() });
+
+    private async Task<bool> ApplyProposal(DeliveryPlan plan, SalesOrder order, DeliveryWave[] oldWaves,
+        DeliveryWaveLine[] oldLines, IReadOnlyList<ProposedDelivery> parts, CancellationToken ct)
+    {
+        var proposed = parts.GroupBy(x => new { x.GroupId, x.WarehouseId, x.DeliveryDate,
+                Kind = x.GroupId.HasValue ? "Manual" : x.SourceKind }).Select(g => new
+            { g.Key, Parts = g.ToArray(), Business = BusinessKey(g.Key.WarehouseId, g.Key.DeliveryDate, g.Select(x => (x.ProductId, x.Quantity))) }).ToArray();
+        var oldKeys = oldWaves.Select(w => BusinessKey(w.WarehouseId, w.DeliveryDate,
+            oldLines.Where(x => x.DeliveryWaveId == w.Id).Select(x => (x.ProductId, x.Quantity)))).Order().ToArray();
+        var initial = !plan.PlannedAt.HasValue;
+        var businessChanged = !oldKeys.SequenceEqual(proposed.Select(x => x.Business).Order());
+        var matched = new HashSet<Guid>();
+        var sourceChanged = false;
+        var next = (await db.DeliveryWaves.Where(x => x.DeliveryPlanId == plan.Id).MaxAsync(x => (int?)x.Sequence, ct) ?? 0) + 1;
+        foreach (var group in proposed)
+        {
+            var wave = oldWaves.FirstOrDefault(w => !matched.Contains(w.Id) &&
+                (group.Key.GroupId == null || group.Key.GroupId == w.Id) && BusinessKey(w.WarehouseId, w.DeliveryDate,
+                    oldLines.Where(x => x.DeliveryWaveId == w.Id).Select(x => (x.ProductId, x.Quantity))) == group.Business);
+            if (wave is null)
+            {
+                wave = new() { Id = Guid.NewGuid(), DeliveryPlanId = plan.Id, Sequence = next++,
+                    WarehouseId = group.Key.WarehouseId, DeliveryDate = group.Key.DeliveryDate };
+                db.DeliveryWaves.Add(wave);
+            }
+            else matched.Add(wave.Id);
+            var before = oldLines.Where(x => x.DeliveryWaveId == wave.Id).ToArray();
+            static string Sources(IEnumerable<DeliveryWaveLine> lines) => JsonSerializer.Serialize(lines.OrderBy(x => x.ProductId).ThenBy(x => x.SourceKey)
+                .Select(x => new { x.ProductId, Quantity = x.Quantity.ToString("G29", CultureInfo.InvariantCulture), x.SourceKey, x.SourceKind, x.SourceVersion }));
+            var after = group.Parts.Select(x => new DeliveryWaveLine { Id = Guid.NewGuid(), DeliveryWaveId = wave.Id,
+                ProductId = x.ProductId, Quantity = x.Quantity, SourceKey = x.SourceKey, SourceKind = x.SourceKind, SourceVersion = x.SourceVersion }).ToArray();
+            if (Sources(before) != Sources(after))
+            {
+                db.DeliveryWaveLines.RemoveRange(before); db.DeliveryWaveLines.AddRange(after);
+                wave.Version++; sourceChanged = true;
+            }
+        }
+        db.DeliveryWaves.RemoveRange(oldWaves.Where(x => !matched.Contains(x.Id)));
+        if (!initial && !businessChanged && !sourceChanged) return false;
+        var oldStatus = plan.Status;
+        plan.PlannedAt = clock.GetUtcNow();
+        if (initial || businessChanged)
+        {
+            plan.RequiresReconfirmation |= oldStatus is "Approved" or "Confirmed";
+            plan.ImpactReason = initial ? null : "Nguồn hàng, tồn kho hoặc kế hoạch sản xuất thay đổi; lịch giao còn lại cần được duyệt lại.";
+            ResetReview(plan, plan.Note);
+            if (!parts.Any(x => x.GroupId.HasValue)) plan.IsManuallyAdjusted = false;
+            await AddPlanningNotifications(plan, order, !initial && plan.RequiresReconfirmation, ct);
+        }
+        else { plan.Version++; plan.UpdatedAt = clock.GetUtcNow(); }
+        db.AuditLogRecords.Add(new() { Id = Guid.NewGuid(), EntityName = "DeliveryPlan", EntityId = plan.Id,
+            Action = initial ? "CutoffPlanned" : businessChanged ? "SupplyReplanned" : "SourcesRefreshed",
+            OldValues = JsonSerializer.Serialize(new { status = oldStatus, waves = oldKeys }),
+            NewValues = JsonSerializer.Serialize(new { plan.Status, plan.Version, waves = proposed.Select(x => x.Business) }),
+            Reason = plan.ImpactReason, CreatedAt = clock.GetUtcNow() });
+        return true;
+    }
+
+    private async Task AddPlanningNotifications(DeliveryPlan plan, SalesOrder order, bool retailerToo, CancellationToken ct)
+    {
+        var staff = await db.UserAccountRecords.Where(x => x.IsActive && (x.Role == SystemRoles.Admin || x.Role == SystemRoles.Operator))
+            .Select(x => x.Id).ToArrayAsync(ct);
+        var retailer = retailerToo ? await db.RetailerRecords.Where(x => x.Id == order.RetailerId).Select(x => x.UserAccountId).SingleAsync(ct) : null;
+        foreach (var user in staff.Concat(retailer.HasValue ? [retailer.Value] : []).Distinct())
+        {
+            db.NotificationRecords.Add(new() { Id = Guid.NewGuid(), UserAccountId = user, SalesOrderId = order.Id,
+                RelatedEntityType = "DeliveryPlan", RelatedEntityId = plan.Id, Type = $"DeliveryPlanReviewV{plan.Version}",
+                Title = retailer == user ? "Lịch giao cần xác nhận lại" : "Lịch giao chờ duyệt",
+                Message = plan.ImpactReason ?? $"{order.OrderCode} đã được phân bổ theo giờ chốt; kiểm tra và duyệt lịch giao.",
+                DeepLink = retailer == user ? $"/retailer/orders/{order.Id}" : $"/admin/orders/{order.Id}", CreatedAt = clock.GetUtcNow() });
+        }
+    }
+
+    public async Task<IReadOnlyCollection<DeliveryPlanningBatch>> ListBatchesAsync(Guid actor, string role, CancellationToken ct)
+    {
+        DeliveryWaveRules.RequireStaff(role);
+        var rows = await (from plan in db.DeliveryPlans.AsNoTracking()
+            join order in db.SalesOrderRecords on plan.SalesOrderId equals order.Id
+            where order.Status != OrderStatuses.Withdrawn && order.Status != OrderStatuses.Completed
+            orderby order.ServerReceivedAt, order.OrderCode, order.Id
+            select new { Plan = plan, Order = order }).ToArrayAsync(ct);
+        var ids = rows.Select(x => x.Plan.Id).ToArray();
+        var quantities = await (from line in db.DeliveryWaveLines.AsNoTracking()
+            join wave in db.DeliveryWaves on line.DeliveryWaveId equals wave.Id
+            where ids.Contains(wave.DeliveryPlanId) && wave.ExecutionOrderId == null
+            select new { wave.DeliveryPlanId, line.SourceKind, line.Quantity }).ToArrayAsync(ct);
+        var rootIds = rows.Select(x => x.Order.Id).ToArray();
+        var totals = await db.SalesOrderLineRecords.Where(x => rootIds.Contains(x.SalesOrderId)).GroupBy(x => x.SalesOrderId)
+            .Select(g => new { Id = g.Key, Quantity = g.Sum(x => x.OrderedQuantity) }).ToDictionaryAsync(x => x.Id, x => x.Quantity, ct);
+        return rows.GroupBy(x => x.Plan.CutoffAt).OrderByDescending(g => g.Key).Select(g => new DeliveryPlanningBatch(g.Key,
+            g.Select(x => new DeliveryPlanningBatchOrder(x.Order.Id, x.Order.OrderCode, x.Order.RetailerNameSnapshot,
+                x.Plan.Status, x.Plan.Version, totals.GetValueOrDefault(x.Order.Id),
+                quantities.Where(q => q.DeliveryPlanId == x.Plan.Id && q.SourceKind == "Inventory").Sum(q => q.Quantity),
+                quantities.Where(q => q.DeliveryPlanId == x.Plan.Id && q.SourceKind == "Production").Sum(q => q.Quantity),
+                quantities.Where(q => q.DeliveryPlanId == x.Plan.Id && q.SourceKind == "Unscheduled").Sum(q => q.Quantity), x.Plan.ImpactReason)).ToArray())).ToArray();
+    }
+}

@@ -1,4 +1,5 @@
 using FSCM.Application.Features.AllocationRuns;
+using FSCM.Persistence.DeliveryWaves;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
@@ -71,6 +72,22 @@ public sealed class RealTimeAllocationStore(AppDbContext db) : IRealTimeAllocati
                 db.RecallHeldBatches.Any(held => held.Id == batch.Id) ? balance.PhysicalQuantity :
                     db.InventoryLockRecords.Where(l => l.BatchId == batch.Id && l.Status == "Active")
                         .Sum(l => (decimal?)l.LockedQuantity) ?? 0m)).ToArrayAsync(ct);
+        if (!order.IsDemandOrder)
+        {
+            var held = await DeliveryInventoryHolds.ReadAsync(db, order.DeliveryWaveId, ct);
+            var own = order.ParentSalesOrderId.HasValue
+                ? await (from line in db.DeliveryWaveLines.AsNoTracking()
+                    join wave in db.DeliveryWaves on line.DeliveryWaveId equals wave.Id
+                    join plan in db.DeliveryPlans on wave.DeliveryPlanId equals plan.Id
+                    where wave.Id == order.DeliveryWaveId && wave.ExecutionOrderId == order.Id && plan.SalesOrderId == order.ParentSalesOrderId &&
+                        wave.WarehouseId == order.FulfillmentWarehouseId && line.SourceKind == "Inventory"
+                    select new { line.SourceKey, line.ProductId, line.Quantity }).ToArrayAsync(ct) : [];
+            positions = positions.Select(x => x with
+            {
+                PlanningHeldQuantity = held.Where(h => h.BatchId == x.Batch.Id && h.ProductId == x.Product.Id && h.WarehouseId == x.Warehouse.Id).Sum(h => h.Quantity),
+                QuantityLimit = order.ParentSalesOrderId.HasValue ? own.Where(l => l.SourceKey == $"Inventory:{x.Batch.Id}" && l.ProductId == x.Product.Id).Sum(l => l.Quantity) : null
+            }).ToArray();
+        }
         var retailerLocation = await db.MapLocationRecords.AsNoTracking().SingleOrDefaultAsync(x => x.RetailerId == order.RetailerId, ct);
         var nextAttempt = (await db.AllocationRunRecords.Where(x => x.SalesOrderId == orderId).MaxAsync(x => (int?)x.AttemptNumber, ct) ?? 0) + 1;
         return new(order, lines, retailerLocation, positions, nextAttempt);
@@ -106,6 +123,7 @@ public sealed class RealTimeAllocationStore(AppDbContext db) : IRealTimeAllocati
             // execution-strategy replay must read the committed order and stock afresh.
             db.ChangeTracker.Clear();
             await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+            await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(867530912)", ct);
             try { await operation(ct); await tx.CommitAsync(ct); }
             catch { await tx.RollbackAsync(ct); throw; }
         });

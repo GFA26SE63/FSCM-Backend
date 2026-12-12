@@ -84,6 +84,8 @@ public sealed class DeliveryWavePostgresTests
         var root = await Call<OrderService, OrderDetailResult>(s => s.CreateAsync(
             new(Guid.NewGuid(), retailer, null, null, null, "Delivery waves PostgreSQL", [new(product, 150)]), retailerUser, default, SystemRoles.Retailer));
         Assert.True(root.IsDemandOrder); Assert.Equal(0, root.FinalAmount);
+        await Db(async db => { (await db.DeliveryPlans.SingleAsync(x => x.SalesOrderId == root.Id)).CutoffAt = DateTimeOffset.UtcNow.AddMinutes(-1); await db.SaveChangesAsync(); });
+        await Call<DeliveryPlanningStore, int>(s => s.ReconcileAsync(default));
         var plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.GetAsync(root.Id, op, SystemRoles.Operator, default));
         Assert.Equal(150, plan.Waves.Sum(w => w.Lines.Sum(l => l.Quantity)));
         Assert.Contains(plan.Waves, w => w.Lines.Any(l => l.SourceKind == "Inventory" && l.Quantity == 48));
@@ -95,6 +97,7 @@ public sealed class DeliveryWavePostgresTests
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ApproveAsync(root.Id, plan.Version, op, SystemRoles.Operator, default));
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default));
         var stockWave = plan.Waves.Single(w => w.Lines.Any(l => l.SourceKind == "Inventory"));
+        forecast.Unavailable = true; // Existing owned stock can proceed independently during factory outage.
         await Assert.ThrowsAsync<InvalidOperationException>(() => Call<DeliveryPlanningStore, Guid>(store =>
             store.PrepareAsync(root.Id, stockWave.Id, stockWave.Version, op, SystemRoles.Operator,
                 (_, _, _, _) => throw new InvalidOperationException("Capture validation failed"), default)));
@@ -114,6 +117,7 @@ public sealed class DeliveryWavePostgresTests
             var captured = await orderService.GetAsync(executionId, op, SystemRoles.Operator, default);
             delivery = await orderService.RetryAllocationAsync(executionId, captured.Version, op, SystemRoles.Operator, default);
         }
+        forecast.Unavailable = false;
         Assert.Equal(OrderStatuses.Quoted, delivery.Status); Assert.True(delivery.AwaitingStaffReview);
         Assert.Empty(await Call<QuoteService, IReadOnlyCollection<SalesOrderQuoteResult>>(s => s.ListForOrderAsync(delivery.Id, retailerUser, SystemRoles.Retailer, default)));
         await Assert.ThrowsAsync<OrderOperationException>(() => Call<OrderService, OrderDetailResult>(s => s.GetAsync(delivery.Id, retailerUser, SystemRoles.Retailer, default)));
@@ -149,6 +153,26 @@ public sealed class DeliveryWavePostgresTests
         });
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.GetAsync(root.Id, op, SystemRoles.Operator, default));
         var productionWave = plan.Waves.Single(w => w.Lines.Any(line => line.SourceKind == "Production"));
+        Assert.False(productionWave.CanPrepare);
+        await Assert.ThrowsAsync<OrderOperationException>(() => Call<DeliveryPlanningStore, Guid>(s => s.PrepareAsync(
+            root.Id, productionWave.Id, productionWave.Version, op, SystemRoles.Operator,
+            (_, _, _, _) => throw new InvalidOperationException("Forecast must not capture a DO"), default)));
+        await Db(async db =>
+        {
+            var position = await (from balance in db.InventoryBalanceRecords
+                join batch in db.BatchRecords on balance.BatchId equals batch.Id
+                where batch.ProductId == product && batch.WarehouseId == warehouse && balance.PhysicalQuantity > 0
+                orderby batch.ExpirationDate descending select balance).FirstAsync();
+            position.PhysicalQuantity += 48; position.AvailableQuantity += 48; position.Version++;
+            await db.SaveChangesAsync();
+        });
+        forecast.Supply = forecast.Supply.Select(x => x.DestinationWarehouseId == warehouse ? x with { Quantity = 0 } : x).ToArray();
+        await Call<DeliveryPlanningStore, int>(s => s.ReconcileAsync(default));
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.GetAsync(root.Id, op, SystemRoles.Operator, default));
+        Assert.Equal("AwaitingApproval", plan.Status); Assert.True(plan.RequiresReconfirmation);
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ApproveAsync(root.Id, plan.Version, op, SystemRoles.Operator, default));
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default));
+        productionWave = plan.Waves.Single(w => w.ExecutionOrderId == null && w.Lines.All(l => l.SourceKind == "Inventory"));
         Guid futureExecution;
         await using (var scope = provider.CreateAsyncScope())
         {
@@ -159,6 +183,13 @@ public sealed class DeliveryWavePostgresTests
                     new CreateAssistedOrderData(wave.Id, retailer, null, wave.DeliveryDate, root.DeliveryAddress, null, [new(product, 48)])
                     { Execution = new(parent.Id, wave.Id, warehouse, $"DO-{root.OrderCode}-{wave.Sequence:00}", null, DeferAllocation: true) },
                     retailerUser, token, SystemRoles.Admin)).Id, default);
+            // A quality/physical correction between capture and allocation must preserve the frozen DO for recovery.
+            await Db(async db =>
+            {
+                var position = await (from balance in db.InventoryBalanceRecords join batch in db.BatchRecords on balance.BatchId equals batch.Id
+                    where batch.ProductId == product && batch.WarehouseId == warehouse && balance.AvailableQuantity > 0 select balance).FirstAsync();
+                position.PhysicalQuantity -= 48; position.AvailableQuantity -= 48; position.Version++; await db.SaveChangesAsync();
+            });
             var captured = await orderService.GetAsync(futureExecution, op, SystemRoles.Operator, default);
             var missing = await orderService.RetryAllocationAsync(futureExecution, captured.Version, op, SystemRoles.Operator, default);
             Assert.Equal(OrderStatuses.OutOfStock, missing.Status);
@@ -189,12 +220,15 @@ public sealed class DeliveryWavePostgresTests
         var abandoned = await Call<OrderService, OrderDetailResult>(store =>
             store.CancelAsync(futureExecution, overdueResult.Version, op, SystemRoles.Operator, "Production slipped; replan", default));
         Assert.Equal(OrderStatuses.Withdrawn, abandoned.Status);
+        await Call<DeliveryPlanningStore, int>(s => s.ReconcileAsync(default));
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.GetAsync(root.Id, op, SystemRoles.Operator, default));
-        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.ProposeAsync(root.Id, plan.Version, op, SystemRoles.Operator, default));
         Assert.Equal("AwaitingApproval", plan.Status);
         Assert.Equal(102, plan.Waves.Where(w => w.ExecutionOrderId is null).Sum(w => w.Lines.Sum(l => l.Quantity)));
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.ApproveAsync(root.Id, plan.Version, op, SystemRoles.Operator, default));
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default));
+        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.GetAsync(root.Id, op, SystemRoles.Operator, default));
+        var abandonedExecution = futureExecution;
+        Assert.Contains(plan.Waves, w => w.ExecutionOrderId == abandonedExecution);
         var replacementWave = plan.Waves.First(w => w.ExecutionOrderId is null && w.Lines.All(l => l.SourceKind == "Inventory"));
         await using (var scope = provider.CreateAsyncScope())
         {
@@ -207,6 +241,7 @@ public sealed class DeliveryWavePostgresTests
                     { Execution = new(parent.Id, wave.Id, warehouse, $"DO-{root.OrderCode}-{wave.Sequence:00}", null, DeferAllocation: true) },
                     retailerUser, token, SystemRoles.Admin)).Id, default);
         }
+        Assert.NotEqual(abandonedExecution, futureExecution);
         }
         var replacement = await Call<OrderService, OrderDetailResult>(store => store.GetAsync(futureExecution, op, SystemRoles.Operator, default));
         var recovered = await Call<OrderService, OrderDetailResult>(store => store.RetryAllocationAsync(futureExecution, replacement.Version, op, SystemRoles.Operator, default));
@@ -220,8 +255,9 @@ public sealed class DeliveryWavePostgresTests
 
     private sealed class ForecastFactory : IFactoryGateway
     {
+        public bool Unavailable { get; set; }
         public ProductionDeliverySupply[] Supply { get; set; } = [];
-        public Task<ProductionDeliverySupply[]> ProductionSupplyAsync(DateOnly from, CancellationToken ct) => Task.FromResult(Supply);
+        public Task<ProductionDeliverySupply[]> ProductionSupplyAsync(DateOnly from, CancellationToken ct) => Unavailable ? throw FSCM.Application.Features.Picking.PickingOperationException.ServiceUnavailable("Test outage") : Task.FromResult(Supply);
         public Task<FactoryInboundPallet[]> DispatchedAsync(Guid[] ids, CancellationToken ct) => throw new NotSupportedException();
         public Task<PalletManifest> ManifestAsync(string code, CancellationToken ct) => throw new NotSupportedException();
         public Task<FactoryReplacementDispatch[]> ReplacementDispatchesAsync(Guid id, CancellationToken ct) => throw new NotSupportedException();

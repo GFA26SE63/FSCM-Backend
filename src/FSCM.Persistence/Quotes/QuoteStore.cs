@@ -98,6 +98,7 @@ public sealed class QuoteStore(AppDbContext db) : IQuoteStore
         {
             db.ChangeTracker.Clear();
             await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+            await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(867530912)", ct);
             var result = await operation(ct);
             await transaction.CommitAsync(ct);
             return result;
@@ -128,13 +129,15 @@ public sealed class QuoteStore(AppDbContext db) : IQuoteStore
             .GroupBy(row => row.BatchId).Select(group => new { Id = group.Key, Quantity = group.Sum(row => row.LockedQuantity) })
             .ToDictionaryAsync(row => row.Id, row => row.Quantity, ct);
         var recalled = await db.RecallHeldBatches.Where(row => batchIds.Contains(row.Id)).Select(row => row.Id).ToArrayAsync(ct);
+        var planningHolds = await FSCM.Persistence.DeliveryWaves.DeliveryInventoryHolds.ReadAsync(db, null, ct);
         var groups = rows.GroupBy(row => row.Batch.Id).ToArray();
         foreach (var group in groups)
         {
             var item = group.First();
             if (!item.IsActive || item.Batch.ExpiryStatus == BatchExpiryStatuses.Expired ||
                 BatchExpiration.ExclusiveEnd(item.Batch.ExpirationDate) <= now || recalled.Contains(group.Key) ||
-                group.Sum(row => row.Allocation.AllocatedQuantity) > item.Balance.AvailableQuantity - locked.GetValueOrDefault(group.Key))
+                group.Sum(row => row.Allocation.AllocatedQuantity) > item.Balance.AvailableQuantity - locked.GetValueOrDefault(group.Key) -
+                    planningHolds.Where(x => x.BatchId == group.Key).Sum(x => x.Quantity))
                 return false;
         }
         foreach (var group in groups)

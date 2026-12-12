@@ -1182,9 +1182,25 @@ namespace FSCM.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("CutoffAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ImpactReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<bool>("IsManuallyAdjusted")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("Note")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset?>("PlannedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("RequiresReconfirmation")
+                        .HasColumnType("boolean");
 
                     b.Property<Guid>("SalesOrderId")
                         .HasColumnType("uuid");
@@ -1209,6 +1225,8 @@ namespace FSCM.Persistence.Migrations
 
                     b.HasIndex("SalesOrderId")
                         .IsUnique();
+
+                    b.HasIndex("Status", "CutoffAt");
 
                     b.ToTable("DELIVERY_PLAN", (string)null);
                 });
@@ -1280,6 +1298,9 @@ namespace FSCM.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
+
+                    b.Property<int>("SourceVersion")
+                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 
