@@ -1,6 +1,7 @@
 using System.Data;
 using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.DeliveryEta;
+using FSCM.Application.Features.TransitTables;
 using FSCM.Application.Features.DeliveryWaves;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Notifications;
@@ -329,6 +330,9 @@ public sealed class DeliveryPlanningStore(AppDbContext db, IOrderStore orders,
                     DateOnly.FromDateTime(route.EstimatedArrivalAt.ToOffset(TimeSpan.FromHours(7)).DateTime), "Production"));
             }
             catch (DeliveryEtaOperationException e) when (e.Code is "not_found" or "conflict") { }
+            // A source outside the published transit table cannot promise a delivery date.
+            // Preserve eligible sources, just as the inventory allocation policy does.
+            catch (TransitTableOperationException e) when (e.Code == "not_found") { }
         }
         return result.ToArray();
     }

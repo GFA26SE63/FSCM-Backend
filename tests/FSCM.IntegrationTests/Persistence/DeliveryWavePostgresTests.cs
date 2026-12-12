@@ -1,3 +1,5 @@
+using FSCM.Application.Features.DeliveryEta;
+using FSCM.Application.Features.TransitTables;
 using FSCM.Application;
 using FSCM.Application.Features.DeliveryWaves;
 using FSCM.Application.Features.Orders;
@@ -53,7 +55,7 @@ public sealed class DeliveryWavePostgresTests
             Assert.False(await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.CanConnectAsync());
             await scope.ServiceProvider.GetRequiredService<WorkflowDatabaseFixture>().SeedAsync();
         }
-        Guid retailer = default, retailerUser = default, op = default, product = default, warehouse = default;
+        Guid retailer = default, retailerUser = default, op = default, product = default, warehouse = default, unreachableWarehouse = default;
         var today = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).DateTime);
         await Db(async db =>
         {
@@ -70,9 +72,15 @@ public sealed class DeliveryWavePostgresTests
             foreach (var balance in await db.InventoryBalanceRecords.Where(x => batches.Select(b => b.Id).Contains(x.BatchId)).ToArrayAsync())
             { balance.PhysicalQuantity = balance.BatchId == selected.Id ? 48 : 0; balance.ReservedQuantity = 0; balance.AvailableQuantity = balance.PhysicalQuantity; }
             (await db.SystemConfigurationRecords.SingleAsync(x => x.ConfigKey == "order.order_step_cartons" && x.IsActive)).ConfigValue = "5";
+            var unreachable = await db.MapDistanceCacheRecords.FirstAsync(x => x.RetailerId == retailer && x.WarehouseId != warehouse && x.IsActive);
+            unreachableWarehouse = unreachable.WarehouseId;
+            unreachable.DistanceMeters = 30_000; // The published transit table ends at 20 km.
             await db.SaveChangesAsync();
         });
-        forecast.Supply = [new(Guid.NewGuid(), product, warehouse, 48, today.AddDays(3))];
+        await Assert.ThrowsAsync<TransitTableOperationException>(() => Call<DeliveryEtaService, EtaResult>(s =>
+            s.EstimateAsync(new(unreachableWarehouse, retailer), default)));
+        forecast.Supply = [new(Guid.NewGuid(), product, unreachableWarehouse, 100, today.AddDays(3)),
+            new(Guid.NewGuid(), product, warehouse, 48, today.AddDays(3))];
         var root = await Call<OrderService, OrderDetailResult>(s => s.CreateAsync(
             new(Guid.NewGuid(), retailer, null, null, null, "Delivery waves PostgreSQL", [new(product, 150)]), retailerUser, default, SystemRoles.Retailer));
         Assert.True(root.IsDemandOrder); Assert.Equal(0, root.FinalAmount);

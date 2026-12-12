@@ -15,7 +15,7 @@ jobs:
     name: Push validated merge to Azure DevOps
     if: github.event_name == 'push' && contains(fromJSON('["develop", "staging", "main"]'), github.ref_name)
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     concurrency:
       group: azure-mirror-${{ github.ref }}
       cancel-in-progress: false
