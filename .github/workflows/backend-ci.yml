@@ -108,6 +108,11 @@ jobs:
             if(!build)throw Error('Matching DEV build not found');
             console.log(JSON.stringify({buildId:build.id,status:build.status,result:build.result,sourceVersion:build.sourceVersion}));
             const timeline=await get('builds/'+build.id+'/timeline?api-version=7.1');
+            for(const previous of builds.value.filter(b=>b.id!==build.id && b.repository.name==='FSCM-Backend' && b.definition.id===build.definition.id && b.result==='succeeded').slice(0,3)){
+              const prior=await get('builds/'+previous.id+'/timeline?api-version=7.1');
+              console.log(JSON.stringify({previousBuild:previous.id,test:prior.records.filter(r=>r.type==='Stage' && r.identifier==='Test').map(r=>({start:r.startTime,finish:r.finishTime,result:r.result}))}));
+            }
+
 
             const logs=await get('builds/'+build.id+'/logs?api-version=7.1');
             console.log(JSON.stringify({publishedLogs:logs.value.map(l=>({id:l.id,lines:l.lineCount,modified:l.lastChangedOn}))}));
