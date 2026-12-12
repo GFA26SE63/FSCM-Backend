@@ -1,0 +1,65 @@
+name: Alternate DEV deployment agent
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact current develop commit that passed Backend CI
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: fscm-alternate-dev-agent
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Validate current DEV source and successful code checks
+        uses: actions/github-script@v8
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        with:
+          script: |
+            const sha = process.env.SOURCE_SHA;
+            if (!/^[0-9a-f]{40}$/.test(sha)) throw Error('Expected an exact source SHA');
+            const { data: branch } = await github.rest.repos.getBranch({ ...context.repo, branch: 'develop' });
+            if (branch.commit.sha !== sha) throw Error('Source must equal current develop');
+            const { data: runs } = await github.rest.actions.listWorkflowRuns({ ...context.repo,
+              workflow_id: 'backend-ci.yml', head_sha: sha, branch: 'develop', event: 'push', per_page: 10 });
+            let validated = false;
+            for (const run of runs.workflow_runs) {
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id });
+              if (jobs.some(job => job.name === 'Restore, build, and test' && job.conclusion === 'success')) validated = true;
+            }
+            if (!validated) throw Error('The develop commit must first pass Backend CI');
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - name: Run existing Azure DEV pipeline on a temporary agent
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+        run: python3 scripts/alternate_dev_agent.py
+      - name: Remove owned queue and pool if interrupted
+        if: always()
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+        run: python3 scripts/alternate_dev_agent.py --cleanup
+      - name: Upload non-secret deployment evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alternate-dev-deployment-${{ github.run_id }}
+          path: ${{ runner.temp }}/fscm-dev-agent-state.json
+          if-no-files-found: ignore
+          retention-days: 14

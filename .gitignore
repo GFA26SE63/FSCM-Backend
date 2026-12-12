@@ -49,3 +49,6 @@ logs/
 
 CLAUDE.md
 graphify-out
+
+# Local bytecode from CI deployment helpers.
+**/__pycache__/

@@ -45,6 +45,9 @@ jobs:
           bash -n scripts/Migrate-AzureDatabase.sh
           bash -n scripts/Migrate-AzureTestDatabase.sh
 
+      - name: Validate alternate DEV agent guards
+        run: python3 -m unittest discover -s tests/ci -v
+
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
         with:
