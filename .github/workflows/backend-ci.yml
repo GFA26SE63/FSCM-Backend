@@ -126,6 +126,7 @@ jobs:
             }else console.log('Agent pool inventory HTTP '+poolResponse.status);
 
             const timeline=await get('builds/'+build.id+'/timeline?api-version=7.1');
+            console.log(JSON.stringify({quotaIssues:timeline.records.flatMap(r=>(r.issues ?? []).filter(i=>/free minutes|parallelism|hosted agents/i.test(i.message ?? '')).map(i=>({type:i.type,message:i.message})))}));
             for(const previous of builds.value.filter(b=>b.id!==build.id && b.repository.name===repository && b.definition.id===build.definition.id && b.result==='succeeded').slice(0,3)){
               const prior=await get('builds/'+previous.id+'/timeline?api-version=7.1');
               console.log(JSON.stringify({previousBuild:previous.id,test:prior.records.filter(r=>r.type==='Stage' && r.identifier==='Test').map(r=>({start:r.startTime,finish:r.finishTime,result:r.result}))}));
