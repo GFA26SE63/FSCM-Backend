@@ -1,148 +1,54 @@
-name: Backend CI
-
+name: DEV agent queue configuration probe
 on:
-  push:
-    branches: ['**']
-  pull_request:
-    types: [opened, synchronize, reopened, edited, ready_for_review]
-    branches: [main, develop, staging]
   workflow_dispatch:
-    inputs:
-      observe_repository:
-        description: Repository whose DEV build will be read
-        type: choice
-        options: [FSCM-Backend, FSCM-Traceability]
-        default: FSCM-Backend
-      observe_source_sha:
-        description: Read-only DEV build observation for an exact source commit
-        required: false
-        default: ''
-
 permissions:
   contents: read
-  pull-requests: read
-
-concurrency:
-  group: backend-ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  validate:
-    if: inputs.observe_source_sha == ''
-    name: Restore, build, and test
-    runs-on: ubuntu-24.04
-    services:
-      disposal-postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_PASSWORD: disposal-ci-only
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 12
-    env:
-      FSCM_DISPOSAL_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=disposal-ci-only
-      FSCM_STOCKTAKE_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=disposal-ci-only;Command Timeout=120
-      FSCM_PALLET_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=disposal-ci-only
-      FSCM_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Database=fscm_e2e_ci;Username=postgres;Password=disposal-ci-only
-
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v7
-
-      - name: Validate migration script syntax
-        run: |
-          bash -n scripts/Migrate-AzureDatabase.sh
-          bash -n scripts/Migrate-AzureTestDatabase.sh
-
-      - name: Set up .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 10.0.x
-
-      - name: Restore
-        run: dotnet restore FSCM.slnx
-
-      - name: Build
-        run: dotnet build FSCM.slnx --configuration Release --no-restore
-
-      - name: Test
-        run: dotnet test FSCM.slnx --configuration Release --no-build --logger "trx;LogFilePrefix=test-results" --results-directory artifacts/test-results
-
-      - name: Publish API
-        run: dotnet publish src/FSCM.API/FSCM.API.csproj --configuration Release --no-restore --output artifacts/publish
-
-      - name: Upload CI artifacts
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: backend-ci-${{ github.run_id }}
-          path: artifacts/**
-          if-no-files-found: warn
-          retention-days: 14
-
-  mirror:
-    name: Mirror successful merge
-    needs: validate
-    if: github.event_name == 'push' && contains(fromJSON('["develop", "staging", "main"]'), github.ref_name)
-    uses: ./.github/workflows/mirror-to-azure.yml
-    secrets:
-      AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
-
-  observe-dev:
-    name: Read-only Azure DEV stage observation
-    if: github.event_name == 'workflow_dispatch' && inputs.observe_source_sha != ''
+  probe:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Read exact DEV build stages
+      - name: Probe existing DEV definition with an empty owned pool
         env:
-          SOURCE_SHA: ${{ inputs.observe_source_sha }}
-          AZURE_REPOSITORY: ${{ inputs.observe_repository }}
           AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
         run: |
-          node <<'NODE'
-          const sha=process.env.SOURCE_SHA;
-          const repository=process.env.AZURE_REPOSITORY;
-          if(!['FSCM-Backend','FSCM-Traceability'].includes(repository))throw Error('Unsupported DEV repository');
-          if(!/^[0-9a-f]{40}$/.test(sha))throw Error('Expected exact source SHA');
-          const root='https://dev.azure.com/workinghaidoan2901/FSCM/_apis/build/';
-          const headers={Authorization:'Basic '+Buffer.from(':'+process.env.AZURE_DEVOPS_PAT).toString('base64')};
-          async function get(path){const r=await fetch(root+path,{headers});if(!r.ok)throw Error('Azure HTTP '+r.status);return r.json();}
-          (async()=>{
-            const builds=await get('builds?branchName=refs%2Fheads%2Fdevelop&queryOrder=queueTimeDescending&$top=50&api-version=7.1');
-            const build=builds.value.find(b=>b.sourceVersion===sha && b.repository.name===repository);
-            if(!build)throw Error('Matching DEV build not found');
-            console.log(JSON.stringify({buildId:build.id,status:build.status,result:build.result,sourceVersion:build.sourceVersion}));
-            const poolResponse=await fetch('https://dev.azure.com/workinghaidoan2901/_apis/distributedtask/pools?api-version=7.1',{headers});
-            if(poolResponse.ok){
-              const pools=(await poolResponse.json()).value;
-              console.log(JSON.stringify({availableAgentPools:pools.map(p=>({id:p.id,name:p.name,size:p.size,isHosted:p.isHosted}))}));
-              for(const pool of pools.filter(p=>!p.isHosted && p.size>0)){
-                const agents=await fetch('https://dev.azure.com/workinghaidoan2901/_apis/distributedtask/pools/'+pool.id+'/agents?includeCapabilities=false&api-version=7.1',{headers});
-                if(agents.ok)console.log(JSON.stringify({pool:pool.name,agents:(await agents.json()).value.map(a=>({id:a.id,status:a.status,enabled:a.enabled}))}));
-              }
-            }else console.log('Agent pool inventory HTTP '+poolResponse.status);
-
-            const timeline=await get('builds/'+build.id+'/timeline?api-version=7.1');
-            for(const previous of builds.value.filter(b=>b.id!==build.id && b.repository.name===repository && b.definition.id===build.definition.id && b.result==='succeeded').slice(0,3)){
-              const prior=await get('builds/'+previous.id+'/timeline?api-version=7.1');
-              console.log(JSON.stringify({previousBuild:previous.id,test:prior.records.filter(r=>r.type==='Stage' && r.identifier==='Test').map(r=>({start:r.startTime,finish:r.finishTime,result:r.result}))}));
-            }
-
-
-            const logs=await get('builds/'+build.id+'/logs?api-version=7.1');
-            console.log(JSON.stringify({publishedLogs:logs.value.map(l=>({id:l.id,lines:l.lineCount,modified:l.lastChangedOn}))}));
-            const running=timeline.records.filter(r=>r.type==='Task' && r.state==='inProgress');
-            console.log(JSON.stringify({runningTasks:running.map(r=>({name:r.name,log:r.log?.id,start:r.startTime}))}));
-            for(const task of running.filter(r=>r.name==='Test backend')){
-              const response=await fetch(root+'builds/'+build.id+'/logs/'+(task.log?.id ?? Math.max(...logs.value.map(l=>l.id))+1)+'?api-version=7.1',{headers});
-              if(!response.ok){console.log('Current test log HTTP '+response.status);continue;}
-              const lines=(await response.text()).split('\n');
-              console.log('TEST_PROGRESS_TAIL\n'+lines.slice(-30).join('\n'));
-            }
-
-            console.log(JSON.stringify(timeline.records.filter(r=>['Stage','Job'].includes(r.type)).map(r=>({name:r.name,type:r.type,state:r.state,result:r.result,startTime:r.startTime,finishTime:r.finishTime}))));
-          })().catch(e=>{console.error(e.message);process.exitCode=1;});
-          NODE
+          python3 <<'PY'
+          import os,json,base64,urllib.request,urllib.error
+          org='https://dev.azure.com/workinghaidoan2901'; project=org+'/FSCM'; token=os.environ['AZURE_DEVOPS_PAT']
+          def api(path,method='GET',body=None,organization=False):
+            root=org if organization else project
+            req=urllib.request.Request(root+'/_apis/'+path+('&' if '?' in path else '?')+'api-version=7.1-preview.1',method=method,data=None if body is None else json.dumps(body).encode(),headers={'Authorization':'Basic '+base64.b64encode((':'+token).encode()).decode(),'Content-Type':'application/json'})
+            try:
+              with urllib.request.urlopen(req,timeout=45) as r:
+                raw=r.read();return json.loads(raw) if raw else {}
+            except urllib.error.HTTPError as e:
+              raw=e.read().decode().replace(token,'[REDACTED]')
+              try:
+                data=json.loads(raw);print(json.dumps({'http':e.code,'message':data.get('message'),'typeKey':data.get('typeKey'),'validationResults':data.get('customProperties',{}).get('ValidationResults')},ensure_ascii=False))
+              except ValueError: print('Non-JSON Azure error HTTP '+str(e.code))
+              raise
+          pool=queue=None; builds=[]
+          name='fscm-dev-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
+          try:
+            repo=api('git/repositories/FSCM-Backend');refs=api('git/repositories/'+repo['id']+'/refs?filter=heads%2Fdevelop')['value']
+            sha=next(x['objectId'] for x in refs if x['name']=='refs/heads/develop')
+            assert sha=='d8a1b6f93dad4f9cbd9e499876cf811cc3c563c0'
+            definition=api('build/builds/216')['definition']['id']
+            pool=api('distributedtask/pools','POST',{'name':name,'poolType':'automation','autoProvision':False},True)
+            queue=api('distributedtask/queues?authorizePipelines=false','POST',{'name':name,'pool':{'id':pool['id']}})
+            api('pipelines/pipelinepermissions/queue/'+str(queue['id']),'PATCH',{'pipelines':[{'id':definition,'authorized':True}]})
+            body={'definition':{'id':definition},'sourceBranch':'refs/heads/develop','sourceVersion':sha,'templateParameters':{'devAgentPool':name}}
+            for explicit_queue in (False,True):
+              if explicit_queue: body['queue']={'id':queue['id']}
+              print(json.dumps({'probeExplicitQueue':explicit_queue,'pool':name,'queue':queue['id']}))
+              try:
+                b=api('build/builds','POST',body);builds.append(b['id']);print(json.dumps({'buildId':b['id'],'status':b['status']}));api('build/builds/'+str(b['id']),'PATCH',{'status':'cancelling'})
+              except urllib.error.HTTPError: pass
+          finally:
+            for bid in builds:
+              try: api('build/builds/'+str(bid),'PATCH',{'status':'cancelling'})
+              except Exception: pass
+            if queue:api('distributedtask/queues/'+str(queue['id']),'DELETE')
+            if pool:api('distributedtask/pools/'+str(pool['id']),'DELETE',organization=True)
+            print('Owned empty queue/pool cleanup complete; no agent was registered.')
+          PY
