@@ -17,7 +17,7 @@ jobs:
           org='https://dev.azure.com/workinghaidoan2901'; project=org+'/FSCM'; token=os.environ['AZURE_DEVOPS_PAT']
           def api(path,method='GET',body=None,organization=False):
             root=org if organization else project
-            req=urllib.request.Request(root+'/_apis/'+path+('&' if '?' in path else '?')+'api-version=7.1-preview.1',method=method,data=None if body is None else json.dumps(body).encode(),headers={'Authorization':'Basic '+base64.b64encode((':'+token).encode()).decode(),'Content-Type':'application/json'})
+            req=urllib.request.Request(root+'/_apis/'+path+('&' if '?' in path else '?')+('api-version=7.1-preview.1' if path.startswith('pipelines/') else 'api-version=7.1'),method=method,data=None if body is None else json.dumps(body).encode(),headers={'Authorization':'Basic '+base64.b64encode((':'+token).encode()).decode(),'Content-Type':'application/json'})
             try:
               with urllib.request.urlopen(req,timeout=45) as r:
                 raw=r.read();return json.loads(raw) if raw else {}
