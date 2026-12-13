@@ -120,6 +120,10 @@ public sealed class ProductionCoordinationPostgresTests
         var later = await Create(20);
         Assert.Equal("Queued", (await Plan(later.Id)).Status);
         forecast.Supply = [..forecast.Supply, new(day3, product, warehouse, 20, today.AddDays(3)) { Version = 1 }];
+        // This scenario exercises production capacity across days, not response expiry.
+        await Db(async db => { foreach (var p in await db.DeliveryPlans.ToArrayAsync()) {
+            p.HoldHours = 72; if (p.HoldExpiresAt.HasValue) p.HoldExpiresAt = clock.Now.AddHours(72);
+        } await db.SaveChangesAsync(); });
         clock.Now = clock.Now.AddDays(1);
         await Run();
         var revised = await Task.WhenAll(roots.Append(later).Select(x => Plan(x.Id)));
@@ -135,7 +139,7 @@ public sealed class ProductionCoordinationPostgresTests
         forecast.Supply = forecast.Supply.Select(x => x.Id == day1 ? x with { Quantity = 0, ReceivedQuantity = 20, Version = 4 } : x).ToArray();
         await Run();
         plans = await Task.WhenAll(roots.Append(later).Select(x => Plan(x.Id)));
-        var lines = plans.SelectMany(p => p.Waves).SelectMany(w => w.Lines).ToArray();
+        var lines = plans.SelectMany(p => p.Waves.Where(w => w.Status != "Cancelled")).SelectMany(w => w.Lines).ToArray();
         Assert.Equal(50, lines.Where(x => x.SourceKind == "Inventory").Sum(x => x.Quantity));
         Assert.Equal(50, lines.Where(x => x.SourceKind == "Production").Sum(x => x.Quantity));
         Assert.Equal(20, lines.Where(x => x.SourceKind == "Unscheduled").Sum(x => x.Quantity));

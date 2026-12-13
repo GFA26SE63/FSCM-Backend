@@ -168,13 +168,15 @@ public sealed partial class WarehouseWorkService
             }).ToArray();
             await deliveryGuard.ValidateDispatchAsync(new(part, order, warehouse, "", shipmentLines), now, ct);
         }
+        var promises = await FSCM.Persistence.DeliveryWaves.DeliveryInventoryHolds.ReadAsync(db, null, ct,
+            now, includeTentatives: true, excludeOrder: part.SalesOrderId);
         foreach (var group in labels.GroupBy(row => row.BatchId))
         {
             var batch = await db.BatchRecords.SingleAsync(row => row.Id == group.Key, ct);
             await ValidBatch(batch, part.WarehouseId, ct);
             var balance = await db.InventoryBalanceRecords.SingleAsync(row => row.BatchId == batch.Id, ct);
             var delta = group.Sum(row => row.Quantity);
-            if (balance.AvailableQuantity < delta)
+            if (balance.AvailableQuantity - promises.Where(h => h.BatchId == batch.Id).Sum(h => h.Quantity) < delta)
                 throw PickingOperationException.Conflict("Tồn khả dụng không đủ để xuất các tem đã quét.");
             balance.PhysicalQuantity -= delta;
             balance.AvailableQuantity -= delta;

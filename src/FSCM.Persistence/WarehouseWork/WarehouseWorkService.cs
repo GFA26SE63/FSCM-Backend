@@ -130,6 +130,8 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
                     throw PickingOperationException.Validation("Chọn kho nhận khác kho xuất và các batch không trùng.");
                 await Access(data.DestinationWarehouseId.Value, actor, role, ct);
                 d.DestinationWarehouseId = data.DestinationWarehouseId;
+                var promised = await FSCM.Persistence.DeliveryWaves.DeliveryInventoryHolds.ReadAsync(db, null, ct,
+                    clock.GetUtcNow(), includeTentatives: true);
                 foreach (var input in data.Lines)
                 {
                     WholeCartons(input.Quantity);
@@ -137,8 +139,8 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
                         ?? throw PickingOperationException.NotFound("Không tìm thấy batch.");
                     await ValidBatch(batch, data.WarehouseId, ct);
                     var balance = await db.InventoryBalanceRecords.SingleAsync(x => x.BatchId == batch.Id, ct);
-                    if (balance.AvailableQuantity < input.Quantity)
-                        throw PickingOperationException.Conflict("Không đủ tồn khả dụng để giữ cho luân chuyển.");
+                    if (balance.AvailableQuantity - promised.Where(h => h.BatchId == batch.Id).Sum(h => h.Quantity) < input.Quantity)
+                        throw PickingOperationException.Conflict("Không đủ tồn tự do để luân chuyển; hàng đã giữ cho SO/DO được bảo vệ.");
                     balance.ReservedQuantity += input.Quantity; balance.AvailableQuantity -= input.Quantity;
                     balance.Version++; balance.UpdatedAt = clock.GetUtcNow();
                     Ledger(d, batch, balance, actor, 0, input.Quantity, "TransferReserve");

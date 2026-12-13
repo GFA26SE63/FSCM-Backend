@@ -74,6 +74,8 @@ public static class DeliveryQueuePlanner
             result.AddRange(parts.Select(x => x with { GroupId = wave.Id }));
             claims.AddRange(parts.Select(x => new DeliveryCommitment(x.SourceKey!, x.ProductId, x.Quantity, x.WarehouseId, true)));
         }
+        foreach (var wave in order.ManualWaves.Where(x => !x.WarehouseId.HasValue && !x.DeliveryDate.HasValue))
+            result.AddRange(wave.Demand.Select(d => new ProposedDelivery(d.ProductId, d.Quantity, null, null, null, "Unscheduled") { GroupId = wave.Id }));
         if (order.Demand.Any(d => result.Where(x => x.ProductId == d.ProductId).Sum(x => x.Quantity) > d.Quantity)) return null;
         var remainder = order.Demand.Select(d => d with { Quantity = d.Quantity - result.Where(x => x.ProductId == d.ProductId).Sum(x => x.Quantity) })
             .Where(x => x.Quantity > 0).ToArray();

@@ -15,6 +15,7 @@ public sealed record RealTimeInventoryCandidate(Batch Batch, InventoryBalance Ba
     Product Product, decimal? WarehouseLatitude, decimal? WarehouseLongitude, decimal ActiveLockedQuantity = 0m,
     decimal PlanningHeldQuantity = 0m, decimal? QuantityLimit = null)
 {
+    public bool IncludesTentativeClaims { get; init; }
     /// <summary>
     /// F100: stock issuable to an order. Active inventory locks (damaged/expired/quality hold) are
     /// held out of the pool without moving OnHand, so allocation must never offer locked quantity.
@@ -149,7 +150,7 @@ public sealed class RealTimeAllocationService(
             ? await store.PlannedQuantitiesAsync(slot, context.Candidates.Select(item => item.Batch.Id).ToArray(), cancellationToken)
             : new Dictionary<Guid, decimal>();
         var remainingByBatch = context.Candidates.ToDictionary(item => item.Batch.Id,
-            item => Math.Max(0, item.IssuableQuantityAt(now) - planned.GetValueOrDefault(item.Batch.Id)));
+            item => Math.Max(0, item.IssuableQuantityAt(now) - (item.IncludesTentativeClaims ? 0 : planned.GetValueOrDefault(item.Batch.Id))));
         foreach (var line in context.Lines.OrderBy(item => item.LineNumber))
         {
             var productCandidates = context.Candidates

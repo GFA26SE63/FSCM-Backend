@@ -121,4 +121,17 @@ public sealed class DeliveryQueuePlannerTests
         Assert.Equal(30, result[0].Deliveries.Single(x => x.SourceKind == "Inventory").Quantity);
         Assert.Equal(70, result[0].Deliveries.Single(x => x.SourceKind == "Unscheduled").Quantity);
     }
+
+    [Fact]
+    public void Explicit_unassigned_manual_remainder_stays_unassigned_until_staff_replans()
+    {
+        var scheduled = Guid.NewGuid(); var unassigned = Guid.NewGuid();
+        var order = Order(1, 20, [Stock(20)]) with { ManualWaves = [
+            new(scheduled, Warehouse, Today.AddDays(2), [new(Product, 5)]),
+            new(unassigned, null, null, [new(Product, 15)])] };
+        var result = DeliveryQueuePlanner.Propose([order], [])[0].Deliveries;
+        Assert.Equal(5, result.Where(x => x.SourceKind == "Inventory").Sum(x => x.Quantity));
+        var remainder = Assert.Single(result.Where(x => x.SourceKind == "Unscheduled"));
+        Assert.Equal(15, remainder.Quantity); Assert.Equal(unassigned, remainder.GroupId);
+    }
 }

@@ -7,7 +7,7 @@ using FSCM.Application.Features.Orders;
 
 namespace FSCM.Persistence.AllocationRuns;
 
-public sealed class RealTimeAllocationStore(AppDbContext db) : IRealTimeAllocationStore
+public sealed class RealTimeAllocationStore(AppDbContext db, TimeProvider? clock = null) : IRealTimeAllocationStore
 {
     public Task<bool> RequiresStaffReviewAsync(Guid orderId, CancellationToken ct) =>
         db.SalesOrderRecords.AnyAsync(x => x.Id == orderId && x.ParentSalesOrderId != null && x.ReviewedAt == null, ct);
@@ -74,7 +74,8 @@ public sealed class RealTimeAllocationStore(AppDbContext db) : IRealTimeAllocati
                         .Sum(l => (decimal?)l.LockedQuantity) ?? 0m)).ToArrayAsync(ct);
         if (!order.IsDemandOrder)
         {
-            var held = await DeliveryInventoryHolds.ReadAsync(db, order.DeliveryWaveId, ct);
+            var held = await DeliveryInventoryHolds.ReadAsync(db, order.DeliveryWaveId, ct,
+                (clock ?? TimeProvider.System).GetUtcNow(), includeTentatives: true, excludeOrder: order.Id);
             var own = order.ParentSalesOrderId.HasValue
                 ? await (from line in db.DeliveryWaveLines.AsNoTracking()
                     join wave in db.DeliveryWaves on line.DeliveryWaveId equals wave.Id
@@ -84,6 +85,7 @@ public sealed class RealTimeAllocationStore(AppDbContext db) : IRealTimeAllocati
                     select new { line.SourceKey, line.ProductId, line.Quantity }).ToArrayAsync(ct) : [];
             positions = positions.Select(x => x with
             {
+                IncludesTentativeClaims = true,
                 PlanningHeldQuantity = held.Where(h => h.BatchId == x.Batch.Id && h.ProductId == x.Product.Id && h.WarehouseId == x.Warehouse.Id).Sum(h => h.Quantity),
                 QuantityLimit = order.ParentSalesOrderId.HasValue ? own.Where(l => l.SourceKey == $"Inventory:{x.Batch.Id}" && l.ProductId == x.Product.Id).Sum(l => l.Quantity) : null
             }).ToArray();

@@ -90,6 +90,10 @@ public sealed class DeliveryWaveAllocationCapacityPostgresTests
         Assert.Equal(40, await Issuable(legacy.Id)); // Both awaiting-review waves already own capacity.
         Assert.Equal(40, await Issuable(child.Id)); // Own 40, never the entire free pool.
         Assert.Equal(0, await Issuable(futureChild.Id)); // Forecast does not authorize taking an unrelated batch.
+        var parentHold = await db.DeliveryPlans.SingleAsync(p => p.SalesOrderId == root.Id);
+        parentHold.HoldStatus = "Expired"; parentHold.HoldExpiresAt = DateTimeOffset.UtcNow.AddHours(-1);
+        await db.SaveChangesAsync();
+        Assert.Equal(40, await Issuable(legacy.Id)); // A captured, unallocated DO retains its own claim after parent hold expiry.
         foreach (var status in new[] { OrderStatuses.OutOfStock, OrderStatuses.AllocationFailed, OrderStatuses.AllocationConflict })
         {
             (await db.SalesOrderRecords.SingleAsync(x => x.Id == child.Id)).Status = status;
