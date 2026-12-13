@@ -57,6 +57,7 @@ class Azure:
                     text = response.read().decode()
                     return json.loads(text) if text else None
             except urllib.error.HTTPError as error:
+                error.close()
                 if method == "DELETE" and error.code == 404:
                     return None
                 transient = error.code in {429, 500, 502, 503, 504}
