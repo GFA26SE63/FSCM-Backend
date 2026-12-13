@@ -19,6 +19,7 @@ public static class ScreenOperationDependencies
             .Where(mapping => role == SystemRoles.Admin || mapping.Api is not ("api:Stocktakes.Approve" or "api:Stocktakes.Reject"))
             .Where(mapping => role == SystemRoles.Admin ||
                 mapping.Api is not ("api:Shipments.CorrectReceipt" or "api:WarehouseDocuments.ResolveDocumentQuarantine"))
+            .Where(mapping => role == SystemRoles.Admin || mapping.Api != "api:DeliveryPlans.AllocateNow")
             .Where(mapping => role is SystemRoles.Admin or SystemRoles.Operator ||
                 (mapping.Api is not ("api:Payments.ListPayOsReconciliations" or "api:Payments.ResolvePayOsReconciliation") &&
                  mapping.Api is not ("api:WarehouseDocuments.PreviewPickingLotPrice" or "api:BusinessReports.PickingLotDifferences") &&

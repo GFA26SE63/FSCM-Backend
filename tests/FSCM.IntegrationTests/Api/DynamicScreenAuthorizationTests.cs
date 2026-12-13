@@ -21,6 +21,26 @@ namespace FSCM.IntegrationTests.Api;
 public sealed class DynamicScreenAuthorizationTests
 {
     [Fact]
+    public async Task Early_delivery_allocation_is_registered_for_admin_and_not_delegated_to_operator()
+    {
+        using var factory = new IdentityAuthorizationTests.IdentityApiFactory();
+        using var client = factory.CreateClient();
+        var path = $"/api/v1/orders/{Guid.NewGuid()}/delivery-plan/allocate-now";
+        var malformed = new { expectedVersion = "invalid" };
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(path, malformed)).StatusCode);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", factory.CreateToken(factory.WarehouseKeeper));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path, malformed)).StatusCode);
+        factory.SetPermissions(SystemRoles.WarehouseKeeper, "orders", "api:DeliveryPlans.AllocateNow");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path, new { expectedVersion = 1 })).StatusCode);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", factory.CreateToken(factory.Admin));
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, malformed)).StatusCode);
+        Assert.Contains("api:DeliveryPlans.AllocateNow", SystemRoleGrants.For(SystemRoles.Admin));
+        Assert.DoesNotContain("api:DeliveryPlans.AllocateNow", SystemRoleGrants.For(SystemRoles.Operator));
+        Assert.DoesNotContain(ScreenOperationDependencies.InitialMappings(), x =>
+            x.ApiCode == "api:DeliveryPlans.AllocateNow" && x.BusinessRole != SystemRoles.Admin);
+    }
+
+    [Fact]
     public async Task Factory_carton_receipt_uses_the_existing_warehouse_receiving_grant()
     {
         using var factory = new IdentityAuthorizationTests.IdentityApiFactory();
