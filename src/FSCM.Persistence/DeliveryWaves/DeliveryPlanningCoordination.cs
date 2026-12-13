@@ -16,6 +16,12 @@ public sealed partial class DeliveryPlanningStore
 {
     public Task<int> ReconcileAsync(CancellationToken ct) => ReconcileCoreAsync(null, 0, null, ct);
 
+    public Task<int> AllocateQueuedNowAsync(Guid actor, string role, CancellationToken ct)
+    {
+        if (role != SystemRoles.Admin) throw OrderOperationException.Forbidden("Chỉ Admin được phân bổ toàn bộ đơn chờ trước giờ chốt.");
+        return ReconcileCoreAsync(null, 0, actor, ct);
+    }
+
     public async Task<DeliveryPlanResult> AllocateNowAsync(Guid orderId, int version, Guid actor, string role, CancellationToken ct)
     {
         if (role != SystemRoles.Admin) throw OrderOperationException.Forbidden("Chỉ Admin được phân bổ trước giờ chốt.");
@@ -26,6 +32,7 @@ public sealed partial class DeliveryPlanningStore
 
     private async Task<int> ReconcileCoreAsync(Guid? earlyOrderId, int version, Guid? actor, CancellationToken ct)
     {
+        var manualRun = actor.HasValue;
         var changed = 0;
         try
         {
@@ -57,10 +64,10 @@ public sealed partial class DeliveryPlanningStore
                     where order.IsDemandOrder && order.Status != OrderStatuses.Withdrawn && order.Status != OrderStatuses.Completed
                     orderby order.ServerReceivedAt, order.OrderCode, order.Id
                     select new { Plan = plan, Order = order }).ToArrayAsync(token);
-                // A manual click advances only the queued prefix. Existing proposals remain protected,
+                // A manual click advances the entire queued snapshot. Existing proposals remain protected,
                 // even if their captured cutoff differs from the current configuration.
-                var due = earlyOrderId.HasValue
-                    ? queue.Take(Array.FindIndex(queue, x => x.Order.Id == earlyOrderId.Value) + 1).Where(x => x.Plan.Status == "Queued").ToArray()
+                var due = manualRun
+                    ? queue.Where(x => x.Plan.Status == "Queued").ToArray()
                     : queue.Where(x => x.Plan.Status != "Queued" || x.Plan.CutoffAt <= clock.GetUtcNow()).ToArray();
                 if (due.Length == 0) return;
                 var dueRootIds = due.Select(d => d.Order.Id).ToArray();
@@ -69,7 +76,7 @@ public sealed partial class DeliveryPlanningStore
                 // Local stock precedes the factory ACK. Wait before combining it with net forecast.
                 if (await HasPendingReceiptSync(productIds, token))
                 {
-                    if (earlyOrderId.HasValue) throw OrderOperationException.Conflict("Đang đối soát hàng nhập với nhà máy. Vui lòng thử phân bổ lại sau.");
+                    if (manualRun) throw OrderOperationException.Conflict("Đang đối soát hàng nhập với nhà máy. Vui lòng thử phân bổ lại sau.");
                     return;
                 }
                 var forecast = await factory.ProductionSupplyAsync(Today, token);
@@ -78,7 +85,7 @@ public sealed partial class DeliveryPlanningStore
                     throw PickingOperationException.BadGateway("Nguồn sản xuất có mã trùng hoặc số lượng không hợp lệ.");
                 var protectedClaims = (await ProtectedExecutionClaims(token)).ToList();
                 protectedClaims.AddRange(await LegacyTentativeClaims(token));
-                if (earlyOrderId.HasValue)
+                if (manualRun)
                 {
                     var plannedClaims = await ProtectedPlannedClaims(token);
                     // Do not interpret received/cancelled/reduced forecast as newly free stock
@@ -112,24 +119,25 @@ public sealed partial class DeliveryPlanningStore
                         item.Order.RequestedDeliveryDate > Today ? item.Order.RequestedDeliveryDate : Today, manual));
                 }
                 var proposals = DeliveryQueuePlanner.Propose(inputs, protectedClaims, await policy.WeightsAsync(token));
+                var runId = manualRun ? Guid.NewGuid() : (Guid?)null;
                 changed = 0;
                 foreach (var proposal in proposals)
                 {
                     var item = due.Single(x => x.Order.Id == proposal.SalesOrderId);
                     var old = pending[item.Order.Id];
-                    if (await ApplyProposal(item.Plan, item.Order, old.Waves, old.Lines, proposal.Deliveries, token, earlyOrderId.HasValue)) changed++;
-                    if (earlyOrderId.HasValue)
+                    if (await ApplyProposal(item.Plan, item.Order, old.Waves, old.Lines, proposal.Deliveries, token, manualRun)) changed++;
+                    if (manualRun)
                         db.AuditLogRecords.Add(new() { Id = Guid.NewGuid(), UserAccountId = actor,
                             EntityName = "DeliveryPlan", EntityId = item.Plan.Id, Action = "AdminAllocatedNow",
-                            NewValues = JsonSerializer.Serialize(new { selectedSalesOrderId = earlyOrderId.Value,
+                            NewValues = JsonSerializer.Serialize(new { scope = "AllQueued", runId, selectedSalesOrderId = earlyOrderId,
                                 item.Order.Id, item.Plan.CutoffAt, item.Plan.PlannedAt, item.Plan.Version }),
-                            Reason = "Admin chạy phân bổ sớm theo thứ tự đơn đến trước; vẫn cần duyệt lịch và retailer xác nhận.",
+                            Reason = "Admin phân bổ toàn bộ SO đang chờ theo thứ tự đơn đến trước; vẫn cần duyệt lịch và retailer xác nhận.",
                             CreatedAt = clock.GetUtcNow() });
                 }
                 await db.SaveChangesAsync(token);
             }, ct);
         }
-        catch (PickingOperationException e) when (!earlyOrderId.HasValue && (e.Code is "service_unavailable" or "bad_gateway" or "not_found"))
+        catch (PickingOperationException e) when (!manualRun && (e.Code is "service_unavailable" or "bad_gateway" or "not_found"))
         {
             // A missing feed is not evidence of cancellation or warehouse arrival.
             logger.LogWarning("Production reconciliation deferred ({Code}); existing schedules and holds retained", e.Code);
