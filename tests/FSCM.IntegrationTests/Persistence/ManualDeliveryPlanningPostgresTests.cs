@@ -88,6 +88,7 @@ public sealed class ManualDeliveryPlanningPostgresTests
         forecast.Supply = [new(day1, product, warehouse, 20, today.AddDays(1)) { Version = 1 }];
         var first = await Create(20); var selected = await Create(20);
         var later = await Create(20); var protectedOrder = await Create(40);
+        var extra1 = await Create(20); var extra2 = await Create(20);
         await Db(async db => {
             (await db.DeliveryPlans.SingleAsync(x => x.SalesOrderId == protectedOrder.Id)).CutoffAt = clock.Now.AddMinutes(-1);
             await db.SaveChangesAsync();
@@ -153,8 +154,13 @@ public sealed class ManualDeliveryPlanningPostgresTests
         Assert.Equal(0, Qty(result, "Inventory"));
         Assert.Equal(0, Qty(result, "Production"));
         Assert.Equal(20, Qty(result, "Unscheduled"));
-        Assert.Equal("Queued", (await Plan(later.Id)).Status);
-        Assert.Empty((await Plan(later.Id)).Waves);
+        foreach (var root in new[] { first, selected, later, extra1, extra2 })
+        {
+            var planned = await Plan(root.Id);
+            Assert.Equal("AwaitingApproval", planned.Status);
+            Assert.Equal(20, planned.Waves.SelectMany(x => x.Lines).Sum(x => x.Quantity));
+            Assert.True(planned.PlannedAt < planned.CutoffAt);
+        }
         var afterProtected = await Plan(protectedOrder.Id);
         Assert.Equal(protectedPlan.Version, afterProtected.Version);
         Assert.Equal(protectedPlan.Waves.Select(x => x.Id), afterProtected.Waves.Select(x => x.Id));
@@ -164,7 +170,7 @@ public sealed class ManualDeliveryPlanningPostgresTests
         await Db(async db => {
             Assert.Empty(await db.SalesOrderRecords.Where(x => x.ParentSalesOrderId == first.Id || x.ParentSalesOrderId == selected.Id).ToArrayAsync());
             var audits = await db.AuditLogRecords.Where(x => x.Action == "AdminAllocatedNow").ToArrayAsync();
-            Assert.Equal(2, audits.Length);
+            Assert.Equal(5, audits.Length);
             Assert.All(audits, x => Assert.Equal(admin, x.UserAccountId));
             Assert.All(audits, x => Assert.Contains(selected.Id.ToString(), x.NewValues));
             Assert.All(await db.DeliveryPlans.Where(x => x.SalesOrderId == first.Id || x.SalesOrderId == selected.Id).ToArrayAsync(),

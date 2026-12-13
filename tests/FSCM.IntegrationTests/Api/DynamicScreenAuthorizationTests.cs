@@ -38,6 +38,18 @@ public sealed class DynamicScreenAuthorizationTests
         Assert.DoesNotContain("api:DeliveryPlans.AllocateNow", SystemRoleGrants.For(SystemRoles.Operator));
         Assert.DoesNotContain(ScreenOperationDependencies.InitialMappings(), x =>
             x.ApiCode == "api:DeliveryPlans.AllocateNow" && x.BusinessRole != SystemRoles.Admin);
+
+        const string global = "/api/v1/delivery-planning/allocate-now";
+        client.DefaultRequestHeaders.Authorization = null;
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(global, new { })).StatusCode);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", factory.CreateToken(factory.WarehouseKeeper));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(global, new { })).StatusCode);
+        factory.SetPermissions(SystemRoles.WarehouseKeeper, "allocation", "api:DeliveryPlanning.AllocateNow");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(global, new { })).StatusCode);
+        Assert.Contains("api:DeliveryPlanning.AllocateNow", SystemRoleGrants.For(SystemRoles.Admin));
+        Assert.DoesNotContain("api:DeliveryPlanning.AllocateNow", SystemRoleGrants.For(SystemRoles.Operator));
+        Assert.DoesNotContain(ScreenOperationDependencies.InitialMappings(), x =>
+            x.ApiCode == "api:DeliveryPlanning.AllocateNow" && x.BusinessRole != SystemRoles.Admin);
     }
 
     [Fact]

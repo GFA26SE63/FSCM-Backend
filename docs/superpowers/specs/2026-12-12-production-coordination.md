@@ -1,6 +1,6 @@
 # Production coordination and FCFS delivery planning
 
-2026-12-13 addition: [Admin early allocation](../../admin-early-delivery-allocation.md) is an explicit per-SO cutoff override. The ordinary scheduled/manual due-only run described below remains unchanged.
+2026-12-13 addition, corrected to global scope: [Admin early allocation](../../admin-early-delivery-allocation.md) explicitly processes **all queued SOs** before their cutoffs. The ordinary scheduled/manual due-only run described below remains unchanged.
 
 Scope authorized by user on2026-12-12: implement all gaps identified in the preceding production-plan and FCFS/FEFO audits, then merge/deploy DEV and test as previously authorized. Engineering details below are implementation decisions, not additional user policy approvals.
 

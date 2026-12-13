@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using FSCM.Application.Features.DeliveryWaves;
+using FSCM.Application.Features.Orders;
 using FSCM.Domain.Authorization;
 using FSCM.Persistence.DeliveryWaves;
 using Microsoft.AspNetCore.Authorization;
@@ -19,5 +20,13 @@ public sealed class DeliveryPlanningController(DeliveryPlanningStore plans) : Co
     {
         DeliveryWaveRules.RequireStaff(User.FindFirstValue(ClaimTypes.Role) ?? "");
         return new { processed = await plans.ReconcileAsync(ct) };
+    }
+
+    [HttpPost("allocate-now")]
+    public async Task<object> AllocateNow(CancellationToken ct)
+    {
+        if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var actor))
+            throw OrderOperationException.Forbidden("Tài khoản không hợp lệ.");
+        return new { processed = await plans.AllocateQueuedNowAsync(actor, User.FindFirstValue(ClaimTypes.Role) ?? "", ct) };
     }
 }

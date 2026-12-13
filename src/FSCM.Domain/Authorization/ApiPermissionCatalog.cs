@@ -204,6 +204,7 @@ public static class ApiPermissionCatalog
         new("QrLabels", "Scan", "Admin", "WarehouseKeeper"),
         new("DeliveryPlanning", "Batches", "Admin", "Operator"),
         new("DeliveryPlanning", "Run", "Admin", "Operator"),
+        new("DeliveryPlanning", "AllocateNow", "Admin"),
         new("DeliveryPlans", "Get", "Admin", "Operator", "Retailer", "Sales", "SalesManager"),
         new("DeliveryPlans", "Propose", "Admin", "Operator"),
         new("DeliveryPlans", "AllocateNow", "Admin"),
