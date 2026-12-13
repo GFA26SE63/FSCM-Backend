@@ -135,6 +135,10 @@ jobs:
 
             const logs=await get('builds/'+build.id+'/logs?api-version=7.1');
             console.log(JSON.stringify({publishedLogs:logs.value.map(l=>({id:l.id,lines:l.lineCount,modified:l.lastChangedOn}))}));
+            for(const task of timeline.records.filter(r=>r.type==='Task' && r.name==='Test backend' && r.state==='completed' && r.log?.id)){
+              const response=await fetch(root+'builds/'+build.id+'/logs/'+task.log.id+'?api-version=7.1',{headers});
+              if(response.ok)console.log(JSON.stringify({nativeTestSummary:(await response.text()).split('\n').filter(line=>/Passed!|Failed!|Total tests:|Test Run Successful/.test(line))}));
+            }
             const running=timeline.records.filter(r=>r.type==='Task' && r.state==='inProgress');
             console.log(JSON.stringify({runningTasks:running.map(r=>({name:r.name,log:r.log?.id,start:r.startTime}))}));
             for(const task of running.filter(r=>r.name==='Test backend')){
