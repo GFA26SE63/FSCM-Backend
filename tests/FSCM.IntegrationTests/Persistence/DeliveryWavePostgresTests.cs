@@ -93,9 +93,14 @@ public sealed class DeliveryWavePostgresTests
         Assert.All(plan.Waves, w => Assert.Null(w.OfficialAmount));
         var hidden = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.GetAsync(root.Id, retailerUser, SystemRoles.Retailer, default));
         Assert.Empty(hidden.Waves);
-        await Assert.ThrowsAsync<OrderOperationException>(() => Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default)));
+        await Assert.ThrowsAsync<OrderOperationException>(() => Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default, plan.TermsAcknowledgement)));
+        if (plan.Terms.LatestArrivalDate is null)
+            plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.UpdateAsync(root.Id,
+                new(plan.Version, "Test shortage deadline", plan.Waves.Where(w => w.Status != "Cancelled" && w.ExecutionOrderId == null)
+                    .Select(w => new DeliveryWaveEdit(w.Id, w.WarehouseId, w.DeliveryDate, w.Lines)).ToArray()) {
+                    Terms = plan.Terms with { LatestArrivalDate = today.AddDays(30) } }, op, SystemRoles.Operator, default));
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ApproveAsync(root.Id, plan.Version, op, SystemRoles.Operator, default));
-        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default));
+        if (plan.Status == "Approved") plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default, plan.TermsAcknowledgement));
         var stockWave = plan.Waves.Single(w => w.Lines.Any(l => l.SourceKind == "Inventory"));
         forecast.Unavailable = true; // Existing owned stock can proceed independently during factory outage.
         await Assert.ThrowsAsync<InvalidOperationException>(() => Call<DeliveryPlanningStore, Guid>(store =>
@@ -169,10 +174,15 @@ public sealed class DeliveryWavePostgresTests
         forecast.Supply = forecast.Supply.Select(x => x.DestinationWarehouseId == warehouse ? x with { Quantity = 0 } : x).ToArray();
         await Call<DeliveryPlanningStore, int>(s => s.ReconcileAsync(default));
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.GetAsync(root.Id, op, SystemRoles.Operator, default));
-        Assert.Equal("AwaitingApproval", plan.Status); Assert.True(plan.RequiresReconfirmation);
+        Assert.Equal("AwaitingApproval", plan.Status); Assert.False(plan.RequiresReconfirmation); // Source-only change retains customer commitments.
+        if (plan.Terms.LatestArrivalDate is null)
+            plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.UpdateAsync(root.Id,
+                new(plan.Version, "Test shortage deadline", plan.Waves.Where(w => w.Status != "Cancelled" && w.ExecutionOrderId == null)
+                    .Select(w => new DeliveryWaveEdit(w.Id, w.WarehouseId, w.DeliveryDate, w.Lines)).ToArray()) {
+                    Terms = plan.Terms with { LatestArrivalDate = today.AddDays(30) } }, op, SystemRoles.Operator, default));
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ApproveAsync(root.Id, plan.Version, op, SystemRoles.Operator, default));
-        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default));
-        productionWave = plan.Waves.Single(w => w.ExecutionOrderId == null && w.Lines.All(l => l.SourceKind == "Inventory"));
+        if (plan.Status == "Approved") plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default, plan.TermsAcknowledgement));
+        productionWave = plan.Waves.Single(w => w.Status != "Cancelled" && w.ExecutionOrderId == null && w.Lines.All(l => l.SourceKind == "Inventory"));
         Guid futureExecution;
         await using (var scope = provider.CreateAsyncScope())
         {
@@ -223,13 +233,13 @@ public sealed class DeliveryWavePostgresTests
         await Call<DeliveryPlanningStore, int>(s => s.ReconcileAsync(default));
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.GetAsync(root.Id, op, SystemRoles.Operator, default));
         Assert.Equal("AwaitingApproval", plan.Status);
-        Assert.Equal(102, plan.Waves.Where(w => w.ExecutionOrderId is null).Sum(w => w.Lines.Sum(l => l.Quantity)));
+        Assert.Equal(102, plan.Waves.Where(w => w.Status != "Cancelled" && w.ExecutionOrderId is null).Sum(w => w.Lines.Sum(l => l.Quantity)));
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.ApproveAsync(root.Id, plan.Version, op, SystemRoles.Operator, default));
-        plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default));
+        if (plan.Status == "Approved") plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default, plan.TermsAcknowledgement));
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.GetAsync(root.Id, op, SystemRoles.Operator, default));
         var abandonedExecution = futureExecution;
         Assert.Contains(plan.Waves, w => w.ExecutionOrderId == abandonedExecution);
-        var replacementWave = plan.Waves.First(w => w.ExecutionOrderId is null && w.Lines.All(l => l.SourceKind == "Inventory"));
+        var replacementWave = plan.Waves.First(w => w.Status != "Cancelled" && w.ExecutionOrderId is null && w.Lines.All(l => l.SourceKind == "Inventory"));
         await using (var scope = provider.CreateAsyncScope())
         {
             var orderService = scope.ServiceProvider.GetRequiredService<OrderService>();
@@ -248,7 +258,7 @@ public sealed class DeliveryWavePostgresTests
         Assert.Equal(OrderStatuses.Quoted, recovered.Status);
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.GetAsync(root.Id, op, SystemRoles.Operator, default));
         var replanned = await Call<DeliveryPlanningStore, DeliveryPlanResult>(store => store.ProposeAsync(root.Id, plan.Version, op, SystemRoles.Operator, default));
-        var remainder = replanned.Waves.Where(w => w.ExecutionOrderId is null).SelectMany(w => w.Lines).ToArray();
+        var remainder = replanned.Waves.Where(w => w.Status != "Cancelled" && w.ExecutionOrderId is null).SelectMany(w => w.Lines).ToArray();
         Assert.Equal(54, remainder.Sum(x => x.Quantity));
         if (!recoverAfterDeadline) Assert.All(remainder, line => Assert.Equal("Unscheduled", line.SourceKind));
     }

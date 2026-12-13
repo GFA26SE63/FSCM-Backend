@@ -16,6 +16,8 @@ public sealed record DeliveryWaveResult(Guid Id, int Sequence, Guid? WarehouseId
     IReadOnlyCollection<DeliveryWaveLineResult> Lines)
 {
     public bool CanPrepare { get; init; }
+    public DeliveryWaveBooking Booking { get; init; } = new();
+    public string? CancellationReason { get; init; }
 }
 public sealed record DeliveryPlanResult(Guid SalesOrderId, bool IsDemandOrder, Guid? ParentSalesOrderId,
     Guid? PlanId, string Status, int Version, string? Note, decimal OrderedQuantity, decimal ReceivedQuantity,
@@ -26,6 +28,21 @@ public sealed record DeliveryPlanResult(Guid SalesOrderId, bool IsDemandOrder, G
     public string? ImpactReason { get; init; }
     public bool RequiresReconfirmation { get; init; }
     public bool CanWithdraw { get; init; }
+    public bool CustomerConfirmationValid { get; init; }
+    public DateTimeOffset? CustomerConfirmedAt { get; init; }
+    public DeliveryPlanTerms Terms { get; init; } = new();
+    public DateOnly? AcceptedLatestArrivalDate { get; init; }
+    public string HoldStatus { get; init; } = "Active";
+    public DateTimeOffset? HoldExpiresAt { get; init; }
+    public string ShortageState { get; init; } = "Open";
+    public string ShortageDisposition { get; init; } = "Backorder";
+    public string? ShortageReason { get; init; }
+    public decimal CancelledQuantity { get; init; }
+    public decimal ProposedCancelledQuantity { get; init; }
+    public string? TermsAcknowledgement { get; init; }
+    public IReadOnlyCollection<DeliveryOperationIssue> Issues { get; init; } = [];
+    public IReadOnlyCollection<DeliveryDemandLineResult> DemandLines { get; init; } = [];
+    public IReadOnlyCollection<DeliveryWarehouseOption> Warehouses { get; init; } = [];
 }
 public sealed record DeliveryPlanningBatchOrder(Guid SalesOrderId, string OrderCode, string RetailerName,
     string Status, int Version, decimal OrderedQuantity, decimal InventoryQuantity, decimal ProductionQuantity,
@@ -36,6 +53,20 @@ public interface IDeliveryPlanningCoordinator
     Task<int> ReconcileAsync(CancellationToken ct);
 }
 public sealed record DeliveryWaveEdit(Guid? Id, Guid? WarehouseId, DateOnly? DeliveryDate,
-    IReadOnlyCollection<DeliveryWaveLineResult> Lines);
-public sealed record UpdateDeliveryPlan(int ExpectedVersion, string? Note, IReadOnlyCollection<DeliveryWaveEdit> Waves);
-public sealed record DeliveryPlanVersion(int ExpectedVersion);
+    IReadOnlyCollection<DeliveryWaveLineResult> Lines)
+{
+    public DeliveryWaveBooking? Booking { get; init; }
+}
+public sealed record UpdateDeliveryPlan(int ExpectedVersion, string? Note, IReadOnlyCollection<DeliveryWaveEdit> Waves)
+{
+    public bool ResolveSources { get; init; }
+    public DeliveryPlanTerms? Terms { get; init; }
+    public string? ShortageDisposition { get; init; }
+    public string? ShortageReason { get; init; }
+    public IReadOnlyCollection<DeliveryCancellationInput>? ProposedCancellations { get; init; }
+}
+public sealed record DeliveryPlanVersion(int ExpectedVersion)
+{
+    public string? TermsAcknowledgement { get; init; }
+    public string? WarningOverrideReason { get; init; }
+}

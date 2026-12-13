@@ -28,11 +28,19 @@ public sealed class DeliveryPlansController(DeliveryPlanningStore plans, OrderSe
 
     [HttpPost("approve")]
     public Task<DeliveryPlanResult> Approve(Guid orderId, DeliveryPlanVersion request, CancellationToken ct) =>
-        plans.ApproveAsync(orderId, request.ExpectedVersion, Actor(), Role(), ct);
+        plans.ApproveAsync(orderId, request.ExpectedVersion, Actor(), Role(), ct, request.WarningOverrideReason);
 
     [HttpPost("confirm")]
     public Task<DeliveryPlanResult> Confirm(Guid orderId, DeliveryPlanVersion request, CancellationToken ct) =>
-        plans.ConfirmAsync(orderId, request.ExpectedVersion, Actor(), Role(), ct);
+        plans.ConfirmAsync(orderId, request.ExpectedVersion, Actor(), Role(), ct, request.TermsAcknowledgement);
+
+    [HttpPost("holds/renew")]
+    public Task<DeliveryPlanResult> RenewHold(Guid orderId, DeliveryPlanVersion request, CancellationToken ct) =>
+        plans.RenewHoldAsync(orderId, request.ExpectedVersion, Actor(), Role(), ct);
+
+    [HttpPost("holds/release")]
+    public Task<DeliveryPlanResult> ReleaseHold(Guid orderId, ReleaseDeliveryHold request, CancellationToken ct) =>
+        plans.ReleaseHoldAsync(orderId, request.ExpectedVersion, request.Reason, Actor(), Role(), ct);
 
     [HttpPost("waves/{waveId:guid}/prepare")]
     public async Task<DeliveryPlanResult> Prepare(Guid orderId, Guid waveId, DeliveryPlanVersion request, CancellationToken ct)

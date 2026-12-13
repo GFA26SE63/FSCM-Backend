@@ -1,0 +1,15 @@
+# Delivery operations — implementation contract
+
+Authorized: delivery-wave table/drawer; add/remove/merge/edit draft waves; customer-impact review matrix; soft-hold lifecycle; shortage deadlines/extension/cancellation; minimum delivery and booking; merge, DEV deploy and end-to-end verification.
+
+Existing dirty worktrees are preserved. Implementation uses isolated `delivery-operations-20261213` worktrees from develop.
+
+- Keep wave IDs stable when edited; removed unexecuted waves are cancelled with history. Executed DO waves are immutable here. Every SKU is conserved across active waves, proposed cancellations, actual cancellation ledger and existing DOs.
+- Resolve new draft quantities against eligible stock and published supply on the server. Existing FEFO/MLOR and other SO/DO commitments remain authoritative. Invalid selected dates/warehouses fail instead of silently moving the request.
+- Customer agreement compares date, per-wave SKU quantities, number of deliveries, booking window, applicable customer terms and warehouse only for pickup. Warehouse/source-only changes need internal review; the last customer confirmation survives. Customer-impact changes need confirmation again. DO quotes keep their existing price/HSD acceptance gates.
+- Soft holds start when a proposal is persisted. Staff approval starts the configured customer-response window (default24h); confirmation holds until execution/deadline. Expired holds are excluded from allocation and need explicit renewal/replanning. Background retries never silently extend a hold. Release/renew/convert is transactional and audited.
+- Retailer delivery defaults are configurable and copied to SOs. Deadlines, MOQ, max deliveries and booking are opt-in; existing orders do not acquire a new automatic cancellation policy. An unscheduled shortage must have a deadline/extension proposal or proposed cancellation before approval. Actual short-close records immutable per-SKU cancellation quantities; never cancel active/paid DOs.
+- Extension and proposed shortage cancellation are customer-visible terms requiring explicit acknowledgement. An extension request does not extend the previously accepted deadline until customer confirmation. Automatic short-close requires an explicitly configured policy; otherwise expiry releases holds and raises an action-needed state.
+- Minimum delivery is distinct from ordering MOQ: warning with documented staff exception. Maximum deliveries and required booking before DO preparation are hard gates. Confirmed booking stores the external reference and VN time window; unique receiving-point/reference prevents duplicate use. Booking is recorded in this system; no external DC API is assumed.
+- Preserve existing API payloads; additions are optional. New terms requiring customer acknowledgement cannot be silently accepted by an old client. Web and retailer mobile render/acknowledge the new terms.
+- Validate with unit rules, disposable PostgreSQL (concurrency/holds/DO protection/short-close/expiry/booking), UI tests and real DEV browser/API flows using owned test data. No money movement.

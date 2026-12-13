@@ -37,6 +37,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             var plan = new DeliveryPlan { Id = Guid.NewGuid(), SalesOrderId = orderId,
                 CreatedAt = clock.GetUtcNow(), UpdatedAt = clock.GetUtcNow(), Status = "Queued",
                 CutoffAt = PurchaseOrderCutoffs.For(order.ServerReceivedAt, await PurchaseOrderCutoffs.ReadAsync(configurations, token)) };
+            await InitializePolicy(plan, order, token);
             db.DeliveryPlans.Add(plan);
             // Demand is not a second sale. Financial amounts belong exclusively to its DOs.
             order.SubtotalAmount = order.DiscountAmount = order.FinalAmount = 0;
@@ -65,6 +66,19 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
         var executions = await db.SalesOrderRecords.AsNoTracking().Where(x => x.ParentSalesOrderId == orderId).ToArrayAsync(ct);
         var executionIds = executions.Select(x => x.Id).ToArray();
         var payments = await db.PaymentRecords.AsNoTracking().Where(x => executionIds.Contains(x.SalesOrderId)).ToDictionaryAsync(x => x.SalesOrderId, ct);
+        var cancelledRows = await db.Set<DeliveryDemandCancellation>().AsNoTracking().Where(c => c.DeliveryPlanId == plan.Id).ToArrayAsync(ct);
+        var cancelledQuantity = cancelledRows.Sum(c => c.Quantity);
+        var customerDraftHidden = role == SystemRoles.Retailer && plan.Status is "Queued" or "AwaitingApproval";
+        var proposed = customerDraftHidden ? [] : ProposedCancellations(plan);
+        var demandRows = await db.SalesOrderLineRecords.AsNoTracking().Where(l => l.SalesOrderId == orderId).ToArrayAsync(ct);
+        var outstanding = await RemainingDemand(orderId, ct, includeProposed: false);
+        var demandView = demandRows.Select(l => {
+            var cancelled = cancelledRows.Where(c => c.ProductId == l.ProductId).Sum(c => c.Quantity);
+            var remaining = outstanding.Single(d => d.ProductId == l.ProductId).Quantity;
+            var pendingCancel = proposed.Where(c => c.ProductId == l.ProductId).Sum(c => c.Quantity);
+            return new DeliveryDemandLineResult(l.ProductId, l.SkuSnapshot, l.ProductNameSnapshot, l.OrderedQuantity,
+                l.OrderedQuantity - cancelled - remaining, cancelled, pendingCancel, remaining - pendingCancel);
+        }).ToArray();
         var received = await db.ShipmentRecords.Where(x => executionIds.Contains(x.SalesOrderId) && x.ReplacementCaseId == null && x.RetryOfShipmentId == null)
             .SumAsync(x => (decimal?)x.ReceivedQuantity, ct) ?? 0;
         received = Math.Min(total, received);
@@ -75,14 +89,14 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             select new { batch.Id, batch.ProductId, batch.WarehouseId, batch.ExpirationDate,
                 Available = balance.AvailableQuantity - (db.RecallHeldBatches.Any(x => x.Id == batch.Id) ? balance.PhysicalQuantity :
                     db.InventoryLockRecords.Where(x => x.BatchId == batch.Id && x.Status == "Active").Sum(x => (decimal?)x.LockedQuantity) ?? 0m) }).ToArrayAsync(ct);
-        var held = await DeliveryInventoryHolds.ReadAsync(db, null, ct);
+        var held = await DeliveryInventoryHolds.ReadAsync(db, null, ct, clock.GetUtcNow());
         bool HasPhysicalStock(DeliveryWave wave) => lines.Where(x => x.DeliveryWaveId == wave.Id).GroupBy(x => x.Data.SourceKey).All(g =>
             physical.Any(p => $"Inventory:{p.Id}" == g.Key && p.WarehouseId == wave.WarehouseId && p.ExpirationDate >= Today &&
                 p.Available >= held.Where(h => h.BatchId == p.Id).Sum(h => h.Quantity)));
-        var visible = role == SystemRoles.Retailer && plan.Status is "AwaitingApproval" or "Queued"
-            ? waves.Where(x => x.ExecutionOrderId.HasValue) : waves;
+        var visible = role == SystemRoles.Retailer && (plan.Status == "Queued" || plan.Status == "AwaitingApproval" && (plan.ConfirmedAt is null || plan.RequiresReconfirmation))
+            ? waves.Where(x => x.ExecutionOrderId.HasValue) : role == SystemRoles.Retailer ? waves.Where(x => x.Status != "Cancelled") : waves;
         return new(orderId, true, null, plan.Id, order.Status == OrderStatuses.Withdrawn ? "Withdrawn" : order.Status == OrderStatuses.Completed ? "Completed" : plan.Status, plan.Version,
-            role == SystemRoles.Retailer ? null : plan.Note, total, received, total - received,
+            role == SystemRoles.Retailer ? null : plan.Note, total, received, Math.Max(0, total - received - cancelledQuantity),
             visible.Select(w =>
             {
                 var execution = executions.SingleOrDefault(x => x.Id == w.ExecutionOrderId);
@@ -94,7 +108,10 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
                     reviewed && !execution!.FinalPricePendingAllocation ? execution.FinalAmount : null,
                     execution is null ? null : payments.GetValueOrDefault(execution.Id)?.Status, w.Version,
                     lines.Where(x => x.DeliveryWaveId == w.Id).Select(x => x.Data).ToArray())
-                { CanPrepare = w.WarehouseId.HasValue && w.DeliveryDate >= Today &&
+                { Booking = new(w.BookingStatus, w.BookingReference, w.SlotStart, w.SlotEnd), CancellationReason = role == SystemRoles.Retailer ? null : w.CancellationReason,
+                    CanPrepare = w.Status != "Cancelled" && HoldCurrent(plan, clock.GetUtcNow()) &&
+                    !DeliveryOperationsRules.DeadlinePassed(AcceptedTerms(plan).LatestArrivalDate, clock.GetUtcNow()) &&
+                    (!plan.BookingRequired || w.BookingStatus == "Confirmed") && w.WarehouseId.HasValue && w.DeliveryDate >= Today &&
                     HasPhysicalStock(w) && lines.Any(x => x.DeliveryWaveId == w.Id) && lines.Where(x => x.DeliveryWaveId == w.Id).All(x => x.Data.SourceKind == "Inventory") &&
                     (execution == null ? plan.Status == "Confirmed" : execution.Status is OrderStatuses.Allocating or OrderStatuses.OutOfStock or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict) &&
                     order.Status != OrderStatuses.Withdrawn };
@@ -102,6 +119,17 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             }).ToArray())
         { CutoffAt = plan.CutoffAt, PlannedAt = plan.PlannedAt, ImpactReason = plan.ImpactReason,
             RequiresReconfirmation = plan.RequiresReconfirmation,
+            CustomerConfirmationValid = plan.ConfirmedAt.HasValue && !plan.RequiresReconfirmation,
+            CustomerConfirmedAt = plan.ConfirmedAt,
+            Terms = customerDraftHidden ? AcceptedTerms(plan) : TermsFor(plan), AcceptedLatestArrivalDate = AcceptedTerms(plan).LatestArrivalDate,
+            HoldStatus = plan.HoldStatus, HoldExpiresAt = plan.HoldExpiresAt, ShortageState = plan.ShortageState,
+            ShortageDisposition = customerDraftHidden ? "Backorder" : plan.ShortageDisposition, ShortageReason = customerDraftHidden ? null : plan.ShortageReason,
+            CancelledQuantity = cancelledQuantity, ProposedCancelledQuantity = proposed.Sum(c => c.Quantity),
+            DemandLines = demandView, TermsAcknowledgement = await AcknowledgementToken(plan, ct),
+            Issues = customerDraftHidden || order.Status is OrderStatuses.Completed or OrderStatuses.Withdrawn ? [] : await OperationIssues(plan, ct),
+            Warehouses = role is SystemRoles.Admin or SystemRoles.Operator
+                ? await db.WarehouseRecords.AsNoTracking().Where(w => w.IsActive).OrderBy(w => w.Code)
+                    .Select(w => new DeliveryWarehouseOption(w.Id, w.Code, w.Name)).ToArrayAsync(ct) : [],
             CanWithdraw = order.Status != OrderStatuses.Withdrawn && order.Status != OrderStatuses.Completed &&
                 executions.All(x => Cancelled.Contains(x.Status)) };
 
@@ -117,6 +145,8 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             var (order, plan) = await LoadPlan(orderId, token);
             DeliveryWaveRules.RequireVersion(plan, version);
             if (plan.Status == "Queued") throw OrderOperationException.Conflict("SO đang chờ giờ chốt phân bổ.");
+            if (!HoldCurrent(plan, clock.GetUtcNow())) throw OrderOperationException.Conflict("Cần giữ lại nguồn trước khi đề xuất tiếp.");
+            await EnsureCustomerSnapshot(plan, token);
             if (plan.IsManuallyAdjusted)
             {
                 plan.IsManuallyAdjusted = false;
@@ -128,51 +158,10 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
         return await GetAsync(orderId, actor, role, ct);
     }
 
-    public async Task<DeliveryPlanResult> UpdateAsync(Guid orderId, UpdateDeliveryPlan request,
-        Guid actor, string role, CancellationToken ct)
-    {
-        DeliveryWaveRules.RequireStaff(role);
-        await Accessible(orderId, actor, role, ct);
-        await ReconcileAsync(ct);
-        if (request.Waves is null || request.Waves.Count is < 1 or > 100 || request.Note?.Length > 1000)
-            throw OrderOperationException.Validation("Kế hoạch cần 1–100 đợt; ghi chú tối đa 1.000 ký tự.");
-        await Atomic(async token =>
-        {
-            var (order, plan) = await LoadPlan(orderId, token);
-            DeliveryWaveRules.RequireVersion(plan, request.ExpectedVersion);
-            if (plan.Status == "Queued") throw OrderOperationException.Conflict("SO đang chờ giờ chốt phân bổ.");
-            var old = await db.DeliveryWaves.Where(x => x.DeliveryPlanId == plan.Id && x.ExecutionOrderId == null).ToArrayAsync(token);
-            db.DeliveryWaves.RemoveRange(old);
-            await db.SaveChangesAsync(token);
-            var next = (await db.DeliveryWaves.Where(x => x.DeliveryPlanId == plan.Id).MaxAsync(x => (int?)x.Sequence, token) ?? 0) + 1;
-            foreach (var edit in request.Waves)
-            {
-                if (edit.Lines is null || edit.Lines.Count == 0 || edit.Lines.Any(x => x.Quantity <= 0 || decimal.Truncate(x.Quantity) != x.Quantity) ||
-                    edit.WarehouseId.HasValue != edit.DeliveryDate.HasValue)
-                    throw OrderOperationException.Validation("Mỗi đợt cần số thùng nguyên dương và đủ cả kho/ngày giao, hoặc để chờ xác định lịch.");
-                var wave = new DeliveryWave { Id = Guid.NewGuid(), DeliveryPlanId = plan.Id, Sequence = next++,
-                    WarehouseId = edit.WarehouseId, DeliveryDate = edit.DeliveryDate };
-                db.DeliveryWaves.Add(wave);
-                db.DeliveryWaveLines.AddRange(edit.Lines.Select(x => new DeliveryWaveLine { Id = Guid.NewGuid(), DeliveryWaveId = wave.Id,
-                    ProductId = x.ProductId, Quantity = x.Quantity, SourceKey = x.SourceKey, SourceKind = x.SourceKind }));
-            }
-            await db.SaveChangesAsync(token);
-            await ValidatePlanAsync(plan, order, token);
-            var previouslyAccepted = plan.Status is "Approved" or "Confirmed";
-            plan.IsManuallyAdjusted = true;
-            plan.RequiresReconfirmation = previouslyAccepted || plan.RequiresReconfirmation;
-            ResetReview(plan, request.Note?.Trim());
-            plan.ImpactReason = "Admin/Operator đã điều chỉnh lịch giao còn lại.";
-            await AddPlanningNotifications(plan, order, plan.RequiresReconfirmation, token);
-            db.AuditLogRecords.Add(new() { Id = Guid.NewGuid(), EntityName = "DeliveryPlan", EntityId = plan.Id,
-                UserAccountId = actor, Action = "ManuallyAdjusted", NewValues = System.Text.Json.JsonSerializer.Serialize(request),
-                Reason = plan.ImpactReason, CreatedAt = clock.GetUtcNow() });
-            await db.SaveChangesAsync(token);
-        }, ct);
-        return await GetAsync(orderId, actor, role, ct);
-    }
+    public Task<DeliveryPlanResult> UpdateAsync(Guid orderId, UpdateDeliveryPlan request,
+        Guid actor, string role, CancellationToken ct) => SaveDraftAsync(orderId, request, actor, role, ct);
 
-    public async Task<DeliveryPlanResult> ApproveAsync(Guid orderId, int version, Guid actor, string role, CancellationToken ct)
+    public async Task<DeliveryPlanResult> ApproveAsync(Guid orderId, int version, Guid actor, string role, CancellationToken ct, string? warningOverrideReason = null)
     {
         await Accessible(orderId, actor, role, ct);
         await ReconcileAsync(ct);
@@ -181,18 +170,23 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             var (order, plan) = await LoadPlan(orderId, token);
             DeliveryWaveRules.RequireApproval(plan, version, role);
             await ValidatePlanAsync(plan, order, token);
-            plan.Status = "Approved"; plan.ApprovedByUserId = actor; plan.ApprovedAt = clock.GetUtcNow();
+            await ValidateApprovalOperations(plan, warningOverrideReason, token);
+            plan.Status = plan.ConfirmedAt.HasValue && !plan.RequiresReconfirmation ? "Confirmed" : "Approved";
+            plan.ApprovedByUserId = actor; plan.ApprovedAt = clock.GetUtcNow();
+            if (plan.Status == "Confirmed") plan.HoldExpiresAt = null;
+            else StartHold(plan, plan.HoldStatus == "Active", restart: true);
             plan.Version++; plan.UpdatedAt = clock.GetUtcNow();
+            AddOperationAudit(plan, actor, "StaffApproved", new { plan.Version, plan.Status, plan.MinimumDeliveryOverrideReason });
             await db.SaveChangesAsync(token);
         }, ct);
         var result = await GetAsync(orderId, actor, role, ct);
-        await notifications.PublishRetailerAsync(orderId, $"DeliveryPlanApprovedV{result.Version}",
+        if (result.Status == "Approved") await notifications.PublishRetailerAsync(orderId, $"DeliveryPlanApprovedV{result.Version}",
             "Lịch giao nhiều đợt chờ xác nhận", "Admin/Operator đã duyệt lịch giao dự kiến. Mở SO để xem và xác nhận lịch.",
             result.PlanId, $"/retailer/orders/{orderId}", ct);
         return result;
     }
 
-    public async Task<DeliveryPlanResult> ConfirmAsync(Guid orderId, int version, Guid actor, string role, CancellationToken ct)
+    public async Task<DeliveryPlanResult> ConfirmAsync(Guid orderId, int version, Guid actor, string role, CancellationToken ct, string? termsAcknowledgement = null)
     {
         if (role != SystemRoles.Retailer) throw OrderOperationException.Forbidden("Retailer xác nhận lịch giao của chính mình.");
         await Accessible(orderId, actor, role, ct);
@@ -203,9 +197,17 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             DeliveryWaveRules.RequireVersion(plan, version);
             if (plan.Status != "Approved") throw OrderOperationException.Conflict("Chỉ xác nhận lịch đã được Admin/Operator duyệt.");
             await ValidatePlanAsync(plan, order, token);
-            plan.RequiresReconfirmation = false;
+            await ValidateApprovalOperations(plan, plan.MinimumDeliveryOverrideReason, token);
+            var acknowledgement = await AcknowledgementToken(plan, token);
+            if (acknowledgement is not null && acknowledgement != termsAcknowledgement)
+                throw OrderOperationException.Conflict("Vui lòng xem và xác nhận điều kiện giao mới trước khi tiếp tục.");
+            plan.ConfirmedCustomerKey = await CustomerKey(plan, token);
+            plan.AcceptedTermsJson = System.Text.Json.JsonSerializer.Serialize(TermsFor(plan));
+            plan.RequiresReconfirmation = false; plan.HoldExpiresAt = null;
             plan.Status = "Confirmed"; plan.ConfirmedByUserId = actor; plan.ConfirmedAt = clock.GetUtcNow();
             plan.Version++; plan.UpdatedAt = clock.GetUtcNow();
+            await ApplyProposedCancellations(plan, order, actor, token);
+            AddOperationAudit(plan, actor, "CustomerConfirmed", new { plan.Version, plan.Status, Terms = TermsFor(plan) });
             await db.SaveChangesAsync(token);
         }, ct);
         return await GetAsync(orderId, actor, role, ct);
@@ -224,6 +226,8 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             var wave = await db.DeliveryWaves.SingleOrDefaultAsync(x => x.Id == waveId && x.DeliveryPlanId == plan.Id, token)
                 ?? throw OrderOperationException.NotFound("Không tìm thấy đợt giao.");
             if (wave.Version != version) throw OrderOperationException.Conflict("Đợt giao đã thay đổi, hãy tải lại.");
+            if (wave.Status == "Cancelled") throw OrderOperationException.Conflict("Đợt giao đã hủy.");
+            ValidatePreparationOperations(plan, wave, existingExecution: wave.ExecutionOrderId.HasValue);
             if (wave.ExecutionOrderId.HasValue) { executionId = wave.ExecutionOrderId.Value; return; }
             DeliveryWaveRules.RequirePreparation(plan, wave);
             var lines = await db.DeliveryWaveLines.Where(x => x.DeliveryWaveId == waveId).ToArrayAsync(token);
@@ -276,17 +280,24 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
         return result;
     }
 
-    private async Task<DeliveryDemand[]> RemainingDemand(Guid rootId, CancellationToken ct)
+    private async Task<DeliveryDemand[]> RemainingDemand(Guid rootId, CancellationToken ct, bool includeProposed = true)
     {
         var demand = await db.SalesOrderLineRecords.Where(x => x.SalesOrderId == rootId).ToArrayAsync(ct);
         var consumed = await (from line in db.SalesOrderLineRecords
             join child in db.SalesOrderRecords on line.SalesOrderId equals child.Id
             where child.ParentSalesOrderId == rootId && !Cancelled.Contains(child.Status)
             group line by line.ProductId into g select new { ProductId = g.Key, Quantity = g.Sum(x => x.OrderedQuantity) }).ToArrayAsync(ct);
+        var deliveryPlan = await db.DeliveryPlans.AsNoTracking().SingleOrDefaultAsync(p => p.SalesOrderId == rootId, ct);
+        var cancelled = deliveryPlan is null ? [] : await db.Set<DeliveryDemandCancellation>()
+            .Where(c => c.DeliveryPlanId == deliveryPlan.Id).Select(c => new DeliveryCancellationInput(c.ProductId, c.Quantity)).ToArrayAsync(ct);
+        var trackedPlan = db.ChangeTracker.Entries<DeliveryPlan>().FirstOrDefault(e => e.Entity.SalesOrderId == rootId)?.Entity ?? deliveryPlan;
+        var proposed = includeProposed && trackedPlan is not null ? ProposedCancellations(trackedPlan) : [];
         var productIds = demand.Select(x => x.ProductId).ToArray();
         var products = await db.ProductRecords.Where(x => productIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.ShelfLifeHours, ct);
         return demand.Select(x => new DeliveryDemand(x.ProductId,
-            Math.Max(0, x.OrderedQuantity - (consumed.SingleOrDefault(c => c.ProductId == x.ProductId)?.Quantity ?? 0)),
+            Math.Max(0, x.OrderedQuantity - (consumed.SingleOrDefault(c => c.ProductId == x.ProductId)?.Quantity ?? 0)
+                - cancelled.Where(c => c.ProductId == x.ProductId).Sum(c => c.Quantity)
+                - proposed.Where(c => c.ProductId == x.ProductId).Sum(c => c.Quantity)),
             x.SkuSnapshot, products[x.ProductId], x.MlorMinimumLifeRatio, x.MlorMinimumLifeHours)).ToArray();
     }
 
@@ -298,14 +309,14 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             let unreserved = db.SalesOrderRecords.Any(child => child.Id == wave.ExecutionOrderId &&
                 (child.Status == OrderStatuses.Allocating || child.Status == OrderStatuses.OutOfStock ||
                  child.Status == OrderStatuses.AllocationFailed || child.Status == OrderStatuses.AllocationConflict))
-            where order.Status != OrderStatuses.Withdrawn && line.SourceKey != null &&
+            where order.Status != OrderStatuses.Withdrawn && wave.Status != "Cancelled" && line.SourceKey != null &&
                 !db.SalesOrderRecords.Any(child => child.Id == wave.ExecutionOrderId && Cancelled.Contains(child.Status)) &&
                 ((wave.ExecutionOrderId != null && (line.SourceKind == "Production" || unreserved)) ||
-                 (plan.Id != excludePlan && plan.Status != "Queued" && wave.ExecutionOrderId == null))
+                 (plan.Id != excludePlan && plan.Status != "Queued" && (plan.HoldStatus == "Active" || plan.HoldStatus == "None") && (!plan.HoldExpiresAt.HasValue || plan.HoldExpiresAt > clock.GetUtcNow()) && wave.ExecutionOrderId == null))
             select new DeliveryCommitment(line.SourceKey!, line.ProductId, line.Quantity, wave.WarehouseId,
                 true)).ToArrayAsync(ct);
 
-    private async Task<DeliverySupply[]> SupplyAsync(SalesOrder order, ProductionDeliverySupply[] forecast, CancellationToken ct)
+    private async Task<DeliverySupply[]> SupplyAsync(SalesOrder order, ProductionDeliverySupply[] forecast, CancellationToken ct, DeliveryPlan? deliveryPlan = null)
     {
         var context = await inventory.LoadForUpdateAsync(order.Id, ct)
             ?? throw OrderOperationException.NotFound("Không tìm thấy SO.");
@@ -356,12 +367,12 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             // Preserve eligible sources, just as the inventory allocation policy does.
             catch (TransitTableOperationException e) when (e.Code == "not_found") { }
         }
-        return result.ToArray();
+        return result.Where(x => deliveryPlan is null || !deliveryPlan.LatestArrivalDate.HasValue || x.AvailableDate <= deliveryPlan.LatestArrivalDate).ToArray();
     }
 
     private async Task ValidatePlanAsync(DeliveryPlan plan, SalesOrder order, CancellationToken ct, Guid? onlyWave = null)
     {
-        var allPending = await db.DeliveryWaves.Where(x => x.DeliveryPlanId == plan.Id && x.ExecutionOrderId == null).ToArrayAsync(ct);
+        var allPending = await db.DeliveryWaves.Where(x => x.DeliveryPlanId == plan.Id && x.ExecutionOrderId == null && x.Status != "Cancelled").ToArrayAsync(ct);
         var pending = allPending.Where(x => !onlyWave.HasValue || x.Id == onlyWave).ToArray();
         var ids = pending.Select(x => x.Id).ToArray();
         var lines = await db.DeliveryWaveLines.Where(x => ids.Contains(x.DeliveryWaveId)).ToArrayAsync(ct);
@@ -372,7 +383,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
         if (lines.Any(x => x.SourceKind == "Production") && await HasPendingReceiptSync(lines.Select(x => x.ProductId).Distinct().ToArray(), ct))
             throw OrderOperationException.Conflict("Đang đồng bộ hàng nhập với nhà máy; tải lại sau khi đồng bộ để không tính trùng nguồn hàng.");
         var forecast = lines.Any(x => x.SourceKind == "Production") ? await factory.ProductionSupplyAsync(Today, ct) : [];
-        var sources = await SupplyAsync(order, forecast, ct);
+        var sources = await SupplyAsync(order, forecast, ct, plan);
         var commitments = (await Commitments(plan.Id, ct)).Concat(await LegacyTentativeClaims(ct)).ToList();
         if (onlyWave.HasValue)
         {
@@ -395,6 +406,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
                 var source = available.SingleOrDefault(x => x.Key == line.SourceKey && x.ProductId == line.ProductId);
                 if (source is null || source.WarehouseId != wave.WarehouseId || source.Kind != line.SourceKind ||
                     !wave.DeliveryDate.HasValue || wave.DeliveryDate < source.AvailableDate || wave.DeliveryDate < Today ||
+                    plan.LatestArrivalDate.HasValue && wave.DeliveryDate > plan.LatestArrivalDate ||
                     source.UsableThroughDate.HasValue && wave.DeliveryDate > source.UsableThroughDate ||
                     lines.Where(x => x.SourceKey == source.Key).Sum(x => x.Quantity) > source.Quantity)
                     throw OrderOperationException.Conflict("Nguồn hàng, số lượng hoặc ngày giao không còn đủ điều kiện. Đề xuất lại kế hoạch.");
@@ -424,7 +436,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
     private void ResetReview(DeliveryPlan plan, string? note)
     {
         plan.Status = "AwaitingApproval"; plan.Version++; plan.Note = note;
-        plan.ApprovedAt = plan.ConfirmedAt = null; plan.ApprovedByUserId = plan.ConfirmedByUserId = null;
+        plan.ApprovedAt = null; plan.ApprovedByUserId = null;
         plan.UpdatedAt = clock.GetUtcNow();
     }
 
@@ -436,6 +448,8 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(867530912)", ct);
             try { await operation(ct); await transaction.CommitAsync(ct); }
+            catch (DbUpdateException e) when (e.InnerException is Npgsql.PostgresException { SqlState: "23505", ConstraintName: "IX_DELIVERY_WAVE_BookingKey" })
+            { throw OrderOperationException.Conflict("Mã booking đã được dùng cho một đợt giao khác tại điểm nhận này."); }
             catch (DbUpdateConcurrencyException) { throw OrderOperationException.Conflict("Dữ liệu đã thay đổi. Tải lại để thử lại."); }
         });
         db.ChangeTracker.Clear();

@@ -129,7 +129,8 @@ public sealed class QuoteStore(AppDbContext db) : IQuoteStore
             .GroupBy(row => row.BatchId).Select(group => new { Id = group.Key, Quantity = group.Sum(row => row.LockedQuantity) })
             .ToDictionaryAsync(row => row.Id, row => row.Quantity, ct);
         var recalled = await db.RecallHeldBatches.Where(row => batchIds.Contains(row.Id)).Select(row => row.Id).ToArrayAsync(ct);
-        var planningHolds = await FSCM.Persistence.DeliveryWaves.DeliveryInventoryHolds.ReadAsync(db, null, ct);
+        var planningHolds = await FSCM.Persistence.DeliveryWaves.DeliveryInventoryHolds.ReadAsync(db, null, ct,
+            now, includeTentatives: true, excludeOrder: orderId);
         var groups = rows.GroupBy(row => row.Batch.Id).ToArray();
         foreach (var group in groups)
         {

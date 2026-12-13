@@ -166,6 +166,10 @@ public sealed partial class WarehouseWorkService
                     allocation.SalesOrderLineId == source.Allocation.SalesOrderLineId), ct))
             throw PickingOperationException.Conflict("Cần dòng chưa quét thùng và lô khác đủ tồn, chưa dùng cho cùng dòng đơn.");
         await ValidBatch(source.Batch, source.Batch.WarehouseId, ct);
+        var promises = await FSCM.Persistence.DeliveryWaves.DeliveryInventoryHolds.ReadAsync(db, null, ct,
+            clock.GetUtcNow(), includeTentatives: true, excludeOrder: source.Order.Id);
+        if (source.Balance.AvailableQuantity - promises.Where(h => h.BatchId == source.Batch.Id).Sum(h => h.Quantity) < source.Line.Quantity)
+            throw PickingOperationException.Conflict("Lô thay thế đã giữ cho đơn khác; chọn nguồn tồn tự do.");
         var warehouse = await db.WarehouseRecords.SingleAsync(row => row.Id == source.Batch.WarehouseId, ct);
         var backorderPart = await db.PickingListRecords.Where(row => row.Id == source.Item.PickingListId)
             .Select(row => row.BackorderPart).SingleAsync(ct);

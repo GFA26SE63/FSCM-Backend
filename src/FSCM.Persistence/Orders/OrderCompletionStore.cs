@@ -103,11 +103,18 @@ public sealed class OrderCompletionStore(AppDbContext dbContext) : IOrderComplet
                 group item by line.ProductId into g
                 select new { ProductId = g.Key, Quantity = g.Sum(x => x.ReceivedQuantity) }).ToArrayAsync(cancellationToken);
             var demand = await dbContext.SalesOrderLineRecords.Where(x => x.SalesOrderId == parentId).ToArrayAsync(cancellationToken);
+            var cancelled = await (from c in dbContext.Set<DeliveryDemandCancellation>()
+                join p in dbContext.DeliveryPlans on c.DeliveryPlanId equals p.Id
+                where p.SalesOrderId == parentId group c by c.ProductId into g
+                select new { ProductId = g.Key, Quantity = g.Sum(c => c.Quantity) }).ToArrayAsync(cancellationToken);
             if (parent.Status != OrderStatuses.Completed && children.Length > 0 && children.All(x => x.Status == OrderStatuses.Completed) &&
-                demand.All(x => received.Any(r => r.ProductId == x.ProductId && r.Quantity >= x.OrderedQuantity)))
+                demand.All(x => received.Where(r => r.ProductId == x.ProductId).Sum(r => r.Quantity) +
+                    cancelled.Where(c => c.ProductId == x.ProductId).Sum(c => c.Quantity) >= x.OrderedQuantity))
             {
                 var previous = parent.Status;
                 parent.Status = OrderStatuses.Completed; parent.Version++; parent.UpdatedAt = now;
+                var deliveryPlan = await dbContext.DeliveryPlans.SingleOrDefaultAsync(p => p.SalesOrderId == parentId, cancellationToken);
+                if (deliveryPlan is not null) { deliveryPlan.Status = "Completed"; deliveryPlan.HoldStatus = "Released"; deliveryPlan.HoldExpiresAt = null; deliveryPlan.Version++; }
                 dbContext.OrderStatusHistoryRecords.Add(new() { Id = Guid.NewGuid(), SalesOrderId = parentId,
                     FromStatus = previous, ToStatus = OrderStatuses.Completed, ChangedByUserId = actorUserId,
                     Reason = "Các DO đã nhận đủ từng SKU, thanh toán đủ và hoàn tất xử lý.", ChangedAt = now });

@@ -34,6 +34,8 @@ public sealed partial class DeliveryPlanningStore
     {
         var manualRun = actor.HasValue;
         var changed = 0;
+        // Deadlines and hold expiry must commit even while the factory feed is unavailable.
+        await Atomic(SweepOperations, ct);
         try
         {
             await Atomic(async token =>
@@ -54,8 +56,9 @@ public sealed partial class DeliveryPlanningStore
                     var slots = await PurchaseOrderCutoffs.ReadAsync(configurations, token);
                     foreach (var order in missing)
                     {
-                        db.DeliveryPlans.Add(new() { Id = Guid.NewGuid(), SalesOrderId = order.Id, Status = "Queued",
-                            CutoffAt = PurchaseOrderCutoffs.For(order.ServerReceivedAt, slots), CreatedAt = clock.GetUtcNow(), UpdatedAt = clock.GetUtcNow() });
+                        var captured = new DeliveryPlan { Id = Guid.NewGuid(), SalesOrderId = order.Id, Status = "Queued",
+                            CutoffAt = PurchaseOrderCutoffs.For(order.ServerReceivedAt, slots), CreatedAt = clock.GetUtcNow(), UpdatedAt = clock.GetUtcNow() };
+                        await InitializePolicy(captured, order, token); db.DeliveryPlans.Add(captured);
                         order.SubtotalAmount = order.DiscountAmount = order.FinalAmount = 0;
                         order.PaymentMethod = null; order.FinalPricePendingAllocation = true;
                     }
@@ -71,7 +74,7 @@ public sealed partial class DeliveryPlanningStore
                 // even if their captured cutoff differs from the current configuration.
                 var due = manualRun
                     ? queue.Where(x => x.Plan.Status == "Queued").ToArray()
-                    : queue.Where(x => x.Plan.Status != "Queued" || x.Plan.CutoffAt <= clock.GetUtcNow()).ToArray();
+                    : queue.Where(x => x.Plan.Status == "Queued" ? x.Plan.CutoffAt <= clock.GetUtcNow() : x.Plan.HoldStatus is "Active" or "None").ToArray();
                 if (due.Length == 0) return;
                 var dueRootIds = due.Select(d => d.Order.Id).ToArray();
                 var productIds = await db.SalesOrderLineRecords.Where(x => dueRootIds.Contains(x.SalesOrderId))
@@ -108,7 +111,7 @@ public sealed partial class DeliveryPlanningStore
                 var pending = new Dictionary<Guid, (DeliveryWave[] Waves, DeliveryWaveLine[] Lines)>();
                 foreach (var item in due)
                 {
-                    var waves = await db.DeliveryWaves.Where(x => x.DeliveryPlanId == item.Plan.Id && x.ExecutionOrderId == null).OrderBy(x => x.Sequence).ToArrayAsync(token);
+                    var waves = await db.DeliveryWaves.Where(x => x.DeliveryPlanId == item.Plan.Id && x.ExecutionOrderId == null && x.Status != "Cancelled").OrderBy(x => x.Sequence).ToArrayAsync(token);
                     var ids = waves.Select(x => x.Id).ToArray();
                     var lines = await db.DeliveryWaveLines.Where(x => ids.Contains(x.DeliveryWaveId)).ToArrayAsync(token);
                     pending[item.Order.Id] = (waves, lines);
@@ -118,7 +121,7 @@ public sealed partial class DeliveryPlanningStore
                             lines.Where(x => x.DeliveryWaveId == w.Id).GroupBy(x => x.ProductId).Select(g =>
                                 demand.Single(d => d.ProductId == g.Key) with { Quantity = g.Sum(x => x.Quantity) }).ToArray())).ToArray() : null;
                     inputs.Add(new(item.Order.Id, item.Order.ServerReceivedAt, item.Order.OrderCode, demand,
-                        await SupplyAsync(item.Order, forecast, token),
+                        await SupplyAsync(item.Order, forecast, token, item.Plan),
                         item.Order.RequestedDeliveryDate > Today ? item.Order.RequestedDeliveryDate : Today, manual));
                 }
                 var proposals = DeliveryQueuePlanner.Propose(inputs, protectedClaims, await policy.WeightsAsync(token));
@@ -154,7 +157,8 @@ public sealed partial class DeliveryPlanningStore
             join plan in db.DeliveryPlans on wave.DeliveryPlanId equals plan.Id
             join root in db.SalesOrderRecords on plan.SalesOrderId equals root.Id
             where root.Status != OrderStatuses.Withdrawn && root.Status != OrderStatuses.Completed &&
-                plan.Status != "Queued" && wave.ExecutionOrderId == null && line.SourceKey != null
+                (plan.HoldStatus == "Active" || plan.HoldStatus == "None") && (!plan.HoldExpiresAt.HasValue || plan.HoldExpiresAt > clock.GetUtcNow()) &&
+                plan.Status != "Queued" && wave.Status != "Cancelled" && wave.ExecutionOrderId == null && line.SourceKey != null
             select new DeliveryCommitment(line.SourceKey!, line.ProductId, line.Quantity, wave.WarehouseId, true)).ToArrayAsync(ct);
 
     private async Task<bool> HasPendingReceiptSync(Guid[] productIds, CancellationToken ct)
@@ -186,7 +190,7 @@ public sealed partial class DeliveryPlanningStore
             join plan in db.DeliveryPlans on wave.DeliveryPlanId equals plan.Id
             join root in db.SalesOrderRecords on plan.SalesOrderId equals root.Id
             join child in db.SalesOrderRecords on wave.ExecutionOrderId equals child.Id
-            where root.Status != OrderStatuses.Withdrawn && !Cancelled.Contains(child.Status) && line.SourceKey != null &&
+            where root.Status != OrderStatuses.Withdrawn && wave.Status != "Cancelled" && !Cancelled.Contains(child.Status) && line.SourceKey != null &&
                 (line.SourceKind == "Production" || child.Status == OrderStatuses.Allocating || child.Status == OrderStatuses.OutOfStock ||
                     child.Status == OrderStatuses.AllocationFailed || child.Status == OrderStatuses.AllocationConflict)
             select new DeliveryCommitment(line.SourceKey!, line.ProductId, line.Quantity, wave.WarehouseId, true)).ToArrayAsync(ct);
@@ -198,6 +202,7 @@ public sealed partial class DeliveryPlanningStore
     private async Task<bool> ApplyProposal(DeliveryPlan plan, SalesOrder order, DeliveryWave[] oldWaves,
         DeliveryWaveLine[] oldLines, IReadOnlyList<ProposedDelivery> parts, CancellationToken ct, bool early = false)
     {
+        await EnsureCustomerSnapshot(plan, ct);
         var proposed = parts.GroupBy(x => new { x.GroupId, x.WarehouseId, x.DeliveryDate,
                 Kind = x.GroupId.HasValue ? "Manual" : x.SourceKind }).Select(g => new
             { g.Key, Parts = g.ToArray(), Business = BusinessKey(g.Key.WarehouseId, g.Key.DeliveryDate, g.Select(x => (x.ProductId, x.Quantity))) }).ToArray();
@@ -207,39 +212,51 @@ public sealed partial class DeliveryPlanningStore
         var businessChanged = !oldKeys.SequenceEqual(proposed.Select(x => x.Business).Order());
         var matched = new HashSet<Guid>();
         var sourceChanged = false;
+        var sourceAssignmentChanged = false;
         var next = (await db.DeliveryWaves.Where(x => x.DeliveryPlanId == plan.Id).MaxAsync(x => (int?)x.Sequence, ct) ?? 0) + 1;
         foreach (var group in proposed)
         {
             var wave = oldWaves.FirstOrDefault(w => !matched.Contains(w.Id) &&
                 (group.Key.GroupId == null || group.Key.GroupId == w.Id) && BusinessKey(w.WarehouseId, w.DeliveryDate,
                     oldLines.Where(x => x.DeliveryWaveId == w.Id).Select(x => (x.ProductId, x.Quantity))) == group.Business);
+            if (wave is null && !plan.CustomerPickup && !group.Key.GroupId.HasValue)
+                wave = oldWaves.FirstOrDefault(w => !matched.Contains(w.Id) &&
+                    BusinessKey(null, w.DeliveryDate, oldLines.Where(l => l.DeliveryWaveId == w.Id).Select(l => (l.ProductId, l.Quantity))) ==
+                    BusinessKey(null, group.Key.DeliveryDate, group.Parts.Select(l => (l.ProductId, l.Quantity))));
             if (wave is null)
             {
                 wave = new() { Id = Guid.NewGuid(), DeliveryPlanId = plan.Id, Sequence = next++,
-                    WarehouseId = group.Key.WarehouseId, DeliveryDate = group.Key.DeliveryDate };
+                    WarehouseId = group.Key.WarehouseId, DeliveryDate = group.Key.DeliveryDate,
+                    BookingStatus = plan.BookingRequired && group.Key.WarehouseId.HasValue ? "Pending" : "NotRequired" };
                 db.DeliveryWaves.Add(wave);
             }
             else matched.Add(wave.Id);
+            wave.WarehouseId = group.Key.WarehouseId; wave.DeliveryDate = group.Key.DeliveryDate;
             var before = oldLines.Where(x => x.DeliveryWaveId == wave.Id).ToArray();
             static string Sources(IEnumerable<DeliveryWaveLine> lines) => JsonSerializer.Serialize(lines.OrderBy(x => x.ProductId).ThenBy(x => x.SourceKey)
                 .Select(x => new { x.ProductId, Quantity = x.Quantity.ToString("G29", CultureInfo.InvariantCulture), x.SourceKey, x.SourceKind, x.SourceVersion }));
             var after = group.Parts.Select(x => new DeliveryWaveLine { Id = Guid.NewGuid(), DeliveryWaveId = wave.Id,
                 ProductId = x.ProductId, Quantity = x.Quantity, SourceKey = x.SourceKey, SourceKind = x.SourceKind, SourceVersion = x.SourceVersion }).ToArray();
+            sourceAssignmentChanged |= Sources(before.Select(l => new DeliveryWaveLine { ProductId = l.ProductId, Quantity = l.Quantity, SourceKey = l.SourceKey, SourceKind = l.SourceKind })) !=
+                Sources(after.Select(l => new DeliveryWaveLine { ProductId = l.ProductId, Quantity = l.Quantity, SourceKey = l.SourceKey, SourceKind = l.SourceKind }));
             if (Sources(before) != Sources(after))
             {
                 db.DeliveryWaveLines.RemoveRange(before); db.DeliveryWaveLines.AddRange(after);
                 wave.Version++; sourceChanged = true;
             }
         }
-        db.DeliveryWaves.RemoveRange(oldWaves.Where(x => !matched.Contains(x.Id)));
+        foreach (var removed in oldWaves.Where(x => !matched.Contains(x.Id)))
+            CancelWave(removed, "Nguồn thay đổi; đợt chưa thực hiện được thay bằng phương án mới.");
         if (!initial && !businessChanged && !sourceChanged) return false;
         var oldStatus = plan.Status;
         plan.PlannedAt = clock.GetUtcNow();
-        if (initial || businessChanged)
+        if (initial || businessChanged || sourceAssignmentChanged)
         {
-            plan.RequiresReconfirmation |= oldStatus is "Approved" or "Confirmed";
+            await db.SaveChangesAsync(ct);
+            await UpdateCustomerImpact(plan, ct);
             plan.ImpactReason = initial ? null : "Nguồn hàng, tồn kho hoặc kế hoạch sản xuất thay đổi; lịch giao còn lại cần được duyệt lại.";
             ResetReview(plan, plan.Note);
+            StartHold(plan, parts.Any(x => x.SourceKey != null));
             if (!parts.Any(x => x.GroupId.HasValue)) plan.IsManuallyAdjusted = false;
             await AddPlanningNotifications(plan, order, !initial && plan.RequiresReconfirmation, ct);
         }
@@ -278,7 +295,7 @@ public sealed partial class DeliveryPlanningStore
         var ids = rows.Select(x => x.Plan.Id).ToArray();
         var quantities = await (from line in db.DeliveryWaveLines.AsNoTracking()
             join wave in db.DeliveryWaves on line.DeliveryWaveId equals wave.Id
-            where ids.Contains(wave.DeliveryPlanId) && wave.ExecutionOrderId == null
+            where ids.Contains(wave.DeliveryPlanId) && wave.ExecutionOrderId == null && wave.Status != "Cancelled"
             select new { wave.DeliveryPlanId, line.SourceKind, line.Quantity }).ToArrayAsync(ct);
         var rootIds = rows.Select(x => x.Order.Id).ToArray();
         var totals = await db.SalesOrderLineRecords.Where(x => rootIds.Contains(x.SalesOrderId)).GroupBy(x => x.SalesOrderId)
