@@ -1424,6 +1424,16 @@ namespace FSCM.Persistence.Migrations
                     b.Property<Guid?>("ExecutionOrderId")
                         .HasColumnType("uuid");
 
+                    b.Property<DateTimeOffset?>("NextPreparationAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("PreparationAttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PreparationError")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
                     b.Property<int>("Sequence")
                         .HasColumnType("integer");
 

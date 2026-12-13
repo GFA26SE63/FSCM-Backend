@@ -72,6 +72,10 @@ public sealed class DeliveryOperationsPostgresTests
             await db.SaveChangesAsync();
         });
         var day1 = Guid.NewGuid(); var day2 = Guid.NewGuid(); var day3 = Guid.NewGuid();
+        // Keep future booking/expiry scenarios inside an explicitly configured preparation window.
+        await Call<FSCM.Application.Features.WarehouseConfiguration.WarehouseConfigurationService,
+            FSCM.Application.Features.WarehouseConfiguration.ConfigurationResult>(s => s.UpdateConfigurationAsync(
+                DeliveryPreparationSettings.Key, "{\"enabled\":true,\"leadHours\":168,\"retryMinutes\":15}", op, default));
         forecast.Supply = [new(day1, product, warehouse, 40, today.AddDays(1)) { Version = 1 },
             new(day2, product, warehouse, 30, today.AddDays(2)) { Version = 1 }];
         async Task<OrderDetailResult> Create(int quantity)

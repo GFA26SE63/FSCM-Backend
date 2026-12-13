@@ -14,7 +14,7 @@ public sealed class OrderDeadlineStore(AppDbContext db) : IOrderDeadlineStore
         await (from quote in db.SalesOrderQuoteRecords.AsNoTracking()
                join order in db.SalesOrderRecords.AsNoTracking() on quote.SalesOrderId equals order.Id
                where quote.Status == SalesOrderQuoteStatuses.Issued && quote.ExpiresAt <= now &&
-                     order.Status == OrderStatuses.Quoted
+                     order.Status == OrderStatuses.Quoted && (order.ParentSalesOrderId == null || order.ReviewedAt != null)
                select order.Id).ToArrayAsync(ct);
 
     public async Task<IReadOnlyCollection<Guid>> ListExpiredPrepaidOrderIdsAsync(

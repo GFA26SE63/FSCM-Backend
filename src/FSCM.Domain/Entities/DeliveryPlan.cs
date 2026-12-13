@@ -54,6 +54,9 @@ public sealed class DeliveryWave
     public DateTimeOffset? SlotEnd { get; set; }
     public DateTimeOffset? CancelledAt { get; set; }
     public string? CancellationReason { get; set; }
+    public DateTimeOffset? PreparationAttemptedAt { get; set; }
+    public DateTimeOffset? NextPreparationAttemptAt { get; set; }
+    public string? PreparationError { get; set; }
 }
 
 public sealed class DeliveryWaveLine

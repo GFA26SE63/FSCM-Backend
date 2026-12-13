@@ -325,6 +325,11 @@ public sealed partial class WarehouseConfigurationService(
                 JsonSerializer.SerializeToElement(PurchaseOrderCutoffs.Defaults),
                 BusinessConfigurationKeys.Supported[PurchaseOrderCutoffs.ConfigurationKey].Description,
                 "array", 0, true, null, DateTimeOffset.UnixEpoch));
+        const string preparationKey = FSCM.Application.Features.DeliveryWaves.DeliveryPreparationSettings.Key;
+        if (results.All(item => item.Key != preparationKey))
+            results.Add(new(Guid.Empty, preparationKey,
+                JsonSerializer.SerializeToElement(new FSCM.Application.Features.DeliveryWaves.DeliveryPreparationSettings(), EmailTemplates.JsonOptions),
+                BusinessConfigurationKeys.Supported[preparationKey].Description, "object", 0, true, null, DateTimeOffset.UnixEpoch));
         return results;
     }
 
@@ -450,6 +455,9 @@ public sealed partial class WarehouseConfigurationService(
 
         switch (key)
         {
+            case FSCM.Application.Features.DeliveryWaves.DeliveryPreparationSettings.Key:
+                FSCM.Application.Features.DeliveryWaves.DeliveryPreparationSettings.Parse(value);
+                break;
             case FSCM.Application.Features.Retailers.RetailerTypeSettings.Key:
                 FSCM.Application.Features.Retailers.RetailerTypeSettings.Parse(value);
                 break;

@@ -58,6 +58,7 @@ public static class DependencyInjection
         services.AddHostedService<AllocationRecoveryHostedService>();
         services.AddHostedService<PurchaseOrderBatchHostedService>();
         services.AddHostedService<DeliveryPlanningHostedService>();
+        services.AddHostedService<DeliveryPreparationHostedService>();
         services.AddSingleton<IPayOsGateway>(_ => new PayOsGateway(configuration));
 
         services.AddHttpClient("OpenAI", client =>

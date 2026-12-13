@@ -16,6 +16,10 @@ public sealed record DeliveryWaveResult(Guid Id, int Sequence, Guid? WarehouseId
     IReadOnlyCollection<DeliveryWaveLineResult> Lines)
 {
     public bool CanPrepare { get; init; }
+    public DateTimeOffset? PreparationOpensAt { get; init; }
+    public DateTimeOffset? NextPreparationAttemptAt { get; init; }
+    public string? PreparationError { get; init; }
+    public string? PreparationBlockReason { get; init; }
     public DeliveryWaveBooking Booking { get; init; } = new();
     public string? CancellationReason { get; init; }
 }

@@ -20,6 +20,21 @@ namespace FSCM.IntegrationTests.Api;
 
 public sealed class DynamicScreenAuthorizationTests
 {
+    [Theory]
+    [InlineData("/api/v1/delivery-planning/prepare-ready")]
+    [InlineData("/api/v1/orders/11111111-1111-4111-8111-111111111111/delivery-plan/prepare-ready")]
+    public async Task Bulk_preparation_requires_authentication_and_staff_permissions(string path)
+    {
+        using var factory = new IdentityAuthorizationTests.IdentityApiFactory();
+        using var client = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(path, new { })).StatusCode);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", factory.CreateToken(factory.WarehouseKeeper));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path, new { })).StatusCode);
+        Assert.Contains("api:DeliveryPlans.PrepareReady", SystemRoleGrants.For(SystemRoles.Operator));
+        Assert.Contains("api:DeliveryPlanning.PrepareReady", SystemRoleGrants.For(SystemRoles.Operator));
+        Assert.DoesNotContain("api:DeliveryPlans.PrepareReady", SystemRoleGrants.For(SystemRoles.Retailer));
+    }
+
     [Fact]
     public async Task Early_delivery_allocation_is_registered_for_admin_and_not_delegated_to_operator()
     {

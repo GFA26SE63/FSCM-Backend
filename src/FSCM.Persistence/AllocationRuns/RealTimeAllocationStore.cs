@@ -12,7 +12,8 @@ public sealed class RealTimeAllocationStore(AppDbContext db, TimeProvider? clock
     public Task<bool> RequiresStaffReviewAsync(Guid orderId, CancellationToken ct) =>
         db.SalesOrderRecords.AnyAsync(x => x.Id == orderId && x.ParentSalesOrderId != null && x.ReviewedAt == null, ct);
     public async Task<IReadOnlyCollection<(Guid Id, Guid Actor)>> ListRecoverableAsync(DateTimeOffset before, CancellationToken ct) =>
-        (await db.SalesOrderRecords.AsNoTracking().Where(o => !o.IsDemandOrder && o.Status == OrderStatuses.Allocating &&
+        // Delivery waves use their preparation window and persisted retry schedule instead.
+        (await db.SalesOrderRecords.AsNoTracking().Where(o => !o.IsDemandOrder && o.ParentSalesOrderId == null && o.Status == OrderStatuses.Allocating &&
                 !o.OrderCode.StartsWith(OrderRequestCodes.Prefix) && !o.OrderCode.StartsWith(OrderRequestCodes.LegacyPrefix) && o.UpdatedAt < before)
             .OrderBy(o => o.UpdatedAt).ThenBy(o => o.Id).Take(50).Select(o => new { o.Id, o.CreatedByUserId }).ToArrayAsync(ct))
             .Select(o => (o.Id, o.CreatedByUserId)).ToArray();

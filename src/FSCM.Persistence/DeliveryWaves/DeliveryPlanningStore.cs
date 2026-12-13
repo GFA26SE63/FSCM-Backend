@@ -54,6 +54,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
         var plan = await db.DeliveryPlans.AsNoTracking().SingleOrDefaultAsync(x => x.SalesOrderId == orderId, ct);
         var total = await db.SalesOrderLineRecords.Where(x => x.SalesOrderId == orderId).SumAsync(x => x.OrderedQuantity, ct);
         if (plan is null) return new(orderId, true, null, null, "AwaitingPlanning", 0, null, total, 0, total, []);
+        var preparation = await DeliveryPreparationSettings.ReadAsync(configurations, ct);
         var waves = await db.DeliveryWaves.AsNoTracking().Where(x => x.DeliveryPlanId == plan.Id).OrderBy(x => x.Sequence).ToArrayAsync(ct);
         var ids = waves.Select(x => x.Id).ToArray();
         var lines = await (from line in db.DeliveryWaveLines.AsNoTracking()
@@ -101,6 +102,8 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             {
                 var execution = executions.SingleOrDefault(x => x.Id == w.ExecutionOrderId);
                 var reviewed = execution is not null && (role != SystemRoles.Retailer || DeliveryWaveRules.IsQuoteVisible(execution));
+                var block = PreparationBlock(plan, w, execution, lines.Where(x => x.DeliveryWaveId == w.Id).Select(x => x.Data).ToArray(),
+                    HasPhysicalStock(w), preparation);
                 return new DeliveryWaveResult(w.Id, w.Sequence, w.WarehouseId,
                     w.WarehouseId.HasValue ? warehouses.GetValueOrDefault(w.WarehouseId.Value) : null,
                     w.DeliveryDate, w.Status, reviewed ? w.ExecutionOrderId : null, reviewed ? execution?.OrderCode : null,
@@ -109,12 +112,11 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
                     execution is null ? null : payments.GetValueOrDefault(execution.Id)?.Status, w.Version,
                     lines.Where(x => x.DeliveryWaveId == w.Id).Select(x => x.Data).ToArray())
                 { Booking = new(w.BookingStatus, w.BookingReference, w.SlotStart, w.SlotEnd), CancellationReason = role == SystemRoles.Retailer ? null : w.CancellationReason,
-                    CanPrepare = w.Status != "Cancelled" && HoldCurrent(plan, clock.GetUtcNow()) &&
-                    !DeliveryOperationsRules.DeadlinePassed(AcceptedTerms(plan).LatestArrivalDate, clock.GetUtcNow()) &&
-                    (!plan.BookingRequired || w.BookingStatus == "Confirmed") && w.WarehouseId.HasValue && w.DeliveryDate >= Today &&
-                    HasPhysicalStock(w) && lines.Any(x => x.DeliveryWaveId == w.Id) && lines.Where(x => x.DeliveryWaveId == w.Id).All(x => x.Data.SourceKind == "Inventory") &&
-                    (execution == null ? plan.Status == "Confirmed" : execution.Status is OrderStatuses.Allocating or OrderStatuses.OutOfStock or OrderStatuses.AllocationFailed or OrderStatuses.AllocationConflict) &&
-                    order.Status != OrderStatuses.Withdrawn };
+                    CanPrepare = block is null && order.Status is not (OrderStatuses.Withdrawn or OrderStatuses.Completed),
+                    PreparationOpensAt = preparation.OpensAt(w.DeliveryDate, w.SlotStart),
+                    PreparationBlockReason = role == SystemRoles.Retailer ? null : block,
+                    PreparationError = role == SystemRoles.Retailer ? null : w.PreparationError,
+                    NextPreparationAttemptAt = role == SystemRoles.Retailer ? null : w.NextPreparationAttemptAt };
 
             }).ToArray())
         { CutoffAt = plan.CutoffAt, PlannedAt = plan.PlannedAt, ImpactReason = plan.ImpactReason,
@@ -214,7 +216,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
     }
 
     public async Task<Guid> PrepareAsync(Guid orderId, Guid waveId, int version, Guid actor, string role,
-        Func<SalesOrder, DeliveryWave, DeliveryWaveLine[], CancellationToken, Task<Guid>> capture, CancellationToken ct)
+        Func<SalesOrder, DeliveryWave, DeliveryWaveLine[], CancellationToken, Task<Guid>> capture, CancellationToken ct, bool automatic = false)
     {
         DeliveryWaveRules.RequireStaff(role);
         await Accessible(orderId, actor, role, ct);
@@ -227,8 +229,19 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
                 ?? throw OrderOperationException.NotFound("Không tìm thấy đợt giao.");
             if (wave.Version != version) throw OrderOperationException.Conflict("Đợt giao đã thay đổi, hãy tải lại.");
             if (wave.Status == "Cancelled") throw OrderOperationException.Conflict("Đợt giao đã hủy.");
+            DeliveryWaveRules.RequirePreparation(plan, wave);
+            var preparation = await DeliveryPreparationSettings.ReadAsync(configurations, token);
+            if (preparation.OpensAt(wave.DeliveryDate, wave.SlotStart) > clock.GetUtcNow() || wave.DeliveryDate < Today)
+                throw OrderOperationException.Conflict("Chưa tới thời điểm chuẩn bị DO hoặc ngày giao đã qua.");
+            if (automatic && (!preparation.Enabled || wave.NextPreparationAttemptAt > clock.GetUtcNow()))
+                throw OrderOperationException.Conflict("Tự động chuẩn bị đang tắt hoặc chưa tới thời điểm thử lại.");
             ValidatePreparationOperations(plan, wave, existingExecution: wave.ExecutionOrderId.HasValue);
-            if (wave.ExecutionOrderId.HasValue) { executionId = wave.ExecutionOrderId.Value; return; }
+            if (wave.ExecutionOrderId.HasValue) {
+                executionId = wave.ExecutionOrderId.Value;
+                wave.PreparationAttemptedAt = clock.GetUtcNow();
+                wave.NextPreparationAttemptAt = clock.GetUtcNow().AddMinutes(preparation.RetryMinutes);
+                await db.SaveChangesAsync(token); return;
+            }
             DeliveryWaveRules.RequirePreparation(plan, wave);
             var lines = await db.DeliveryWaveLines.Where(x => x.DeliveryWaveId == waveId).ToArrayAsync(token);
             if (lines.Length == 0 || lines.Any(x => x.SourceKind != "Inventory" || x.SourceKey == null))
@@ -239,6 +252,8 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             wave = await db.DeliveryWaves.SingleAsync(x => x.Id == waveId, token);
             plan = await db.DeliveryPlans.SingleAsync(x => x.Id == wave.DeliveryPlanId, token);
             wave.ExecutionOrderId = executionId; wave.Status = "Prepared"; wave.Version++;
+            wave.PreparationAttemptedAt = clock.GetUtcNow();
+            wave.NextPreparationAttemptAt = clock.GetUtcNow().AddMinutes(preparation.RetryMinutes);
             plan.Version++; plan.UpdatedAt = clock.GetUtcNow();
             await db.SaveChangesAsync(token);
         }, ct);

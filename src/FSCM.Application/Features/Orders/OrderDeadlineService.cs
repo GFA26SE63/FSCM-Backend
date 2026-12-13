@@ -89,6 +89,7 @@ public sealed class OrderDeadlineService(
         {
             var view = await store.LoadForUpdateAsync(orderId, ct);
             if (view is null || view.Order.Status != OrderStatuses.Quoted ||
+                (view.Order.ParentSalesOrderId.HasValue && !view.Order.ReviewedAt.HasValue) ||
                 view.Quote.Status != SalesOrderQuoteStatuses.Issued || view.Quote.ExpiresAt > now)
                 return;
 
