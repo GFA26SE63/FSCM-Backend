@@ -175,7 +175,22 @@ public sealed class DisposalPostgresTests
             await using var request = Open();
             await new InventoryLockService(new InventoryLockStore(request), clock).CreateAsync(keeper.Id, keeper.Role, data, default);
         }
-        await Hold(new(future.Id, 0, InventoryLockReasons.Damaged, null, PalletCode: pallet.Code));
+        // Persist an existing historical group lock. New business operations cannot create pallet locks.
+        await using (var history = Open())
+        {
+            var legacyHold = new InventoryLock { Id = Guid.NewGuid(), BatchId = future.Id, WarehouseId = warehouse.Id,
+                ProductId = product.Id, TargetCode = pallet.Code, PalletId = pallet.Id, PalletLockGroupId = Guid.NewGuid(),
+                LockedQuantity = 2, Status = InventoryLockStatuses.Active, Reason = InventoryLockReasons.Damaged,
+                LockedByUserId = keeper.Id, CreatedAt = now, UpdatedAt = now };
+            history.Add(legacyHold);
+            foreach (var carton in await history.BatchQrLabelRecords.Where(row => row.CurrentPalletId == pallet.Id).ToArrayAsync())
+            {
+                carton.InventoryLockId = legacyHold.Id;
+                carton.Status = QrLabelStatuses.Quarantined;
+                carton.Version++;
+            }
+            await history.SaveChangesAsync();
+        }
         await Hold(new(future.Id, 0, InventoryLockReasons.Damaged, null, CartonCode: "FUTURE-3"));
         await Hold(new(todayBatch.Id, 2, InventoryLockReasons.Damaged, null));
         var statuses = await BatchManagementQuery.From(verify.BatchRecords, verify, today)

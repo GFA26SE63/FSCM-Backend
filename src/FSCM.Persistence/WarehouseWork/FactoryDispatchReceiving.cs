@@ -125,27 +125,27 @@ public sealed partial class WarehouseWorkService
 
     private async Task<FactoryReceiptExpectation?> ExpectationOf(WarehouseDocument d, CancellationToken ct)
     {
-        if (!d.OperationKey.StartsWith("factory-dispatch:", StringComparison.Ordinal)) return null;
+        var legacySource = d.OperationKey.StartsWith("factory-pallet:", StringComparison.Ordinal)
+            && Guid.TryParseExact(d.OperationKey["factory-pallet:".Length..], "N", out _);
+        if (!legacySource && !d.OperationKey.StartsWith("factory-dispatch:", StringComparison.Ordinal)) return null;
         var json = await db.Set<AuditLog>().AsNoTracking()
             .Where(e => e.EntityName == "WarehouseDocument" && e.EntityId == d.Id && e.Action == ExpectedPalletsAction)
             .OrderBy(e => e.CreatedAt).Select(e => e.NewValues).FirstOrDefaultAsync(ct);
         var expectation = json is null ? null : JsonSerializer.Deserialize<FactoryReceiptExpectation>(json);
-        if (expectation is null) throw PickingOperationException.Conflict("Phiếu nhập thiếu danh sách pallet của phiếu xuất nhà máy.");
+        if (expectation is null && legacySource) expectation = await LegacyFactoryExpectation(d, ct);
+        if (expectation is null) throw PickingOperationException.Conflict("Phiếu nhập thiếu danh sách dòng của phiếu xuất nhà máy.");
         var ids = expectation.Pallets.Select(p => p.PalletId).ToArray();
         var received = await db.Set<FactoryPallet>().AsNoTracking()
             .Where(p => ids.Contains(p.Id) && p.Status == "Received" && p.ReceiptDocumentId == d.Id)
             .Select(p => new { p.Id, p.ReceivedAt, p.ReceiptInspectionJson })
             .ToDictionaryAsync(p => p.Id, ct);
         var excess = new Dictionary<Guid, int>();
-        if (expectation.Pallets.Any(row => IsCartonLine(row.PalletCode)))
+        var countRecords = await db.AuditLogRecords.AsNoTracking().Where(row =>
+            row.EntityId == d.Id && row.Action == CartonCountAction && row.NewValues != null).Select(row => row.NewValues).ToArrayAsync(ct);
+        foreach (var jsonRecord in countRecords)
         {
-            var countRecords = await db.AuditLogRecords.AsNoTracking().Where(row =>
-                row.EntityId == d.Id && row.Action == CartonCountAction && row.NewValues != null).Select(row => row.NewValues).ToArrayAsync(ct);
-            foreach (var jsonRecord in countRecords)
-            {
-                using var record = JsonDocument.Parse(jsonRecord!);
-                excess[record.RootElement.GetProperty("PalletId").GetGuid()] = record.RootElement.GetProperty("ExcessCount").GetInt32();
-            }
+            using var record = JsonDocument.Parse(jsonRecord!);
+            excess[record.RootElement.GetProperty("PalletId").GetGuid()] = record.RootElement.GetProperty("ExcessCount").GetInt32();
         }
         return expectation with
         {
@@ -153,6 +153,33 @@ public sealed partial class WarehouseWorkService
                 ? WithCartonCounts(p, r.ReceivedAt, r.ReceiptInspectionJson, excess.GetValueOrDefault(p.PalletId))
                 : p with { Received = false, ReceivedAt = null, Missing = false }).ToArray(),
         };
+    }
+
+    // Old open receipts contain only the immutable source id. Resolve that source from the factory's
+    // warehouse-scoped dispatch feed; after receiving, use the local audit snapshot instead of the pending feed.
+    private async Task<FactoryReceiptExpectation> LegacyFactoryExpectation(WarehouseDocument document, CancellationToken ct)
+    {
+        if (document.Kind != "Receipt" || document.Reason != "Factory" || document.GoodsReceiptId is not null)
+            throw PickingOperationException.Conflict("Nguồn nhà máy không thuộc phiếu nhập này.");
+        var sourceId = Guid.ParseExact(document.OperationKey["factory-pallet:".Length..], "N");
+        var cached = await db.Set<FactoryPallet>().AsNoTracking().SingleOrDefaultAsync(row => row.Id == sourceId, ct);
+        if (cached is { Status: "Received" })
+        {
+            if (cached.ReceiptDocumentId != document.Id || cached.DestinationWarehouseId != document.WarehouseId)
+                throw PickingOperationException.Conflict("Dòng nguồn đã được nhận trên phiếu khác hoặc sai kho đích.");
+            var batch = await db.Set<FactoryProductionBatch>().AsNoTracking().SingleAsync(row => row.Id == cached.ProductionBatchId, ct);
+            var cartonCount = await db.Set<FactoryCarton>().CountAsync(row => row.PalletId == sourceId, ct);
+            if (cartonCount <= 0) throw PickingOperationException.Conflict("Dòng nguồn không có danh sách carton.");
+            return new(Guid.Empty, cached.Code, null, null,
+                [new(sourceId, cached.Code, batch.Code, batch.Sku, batch.ProductName, cartonCount, batch.ExpirationDate)]);
+        }
+        var sources = await factory.DispatchedAsync([document.WarehouseId], ct);
+        var matches = sources.Where(row => row.PalletId == sourceId && row.DestinationWarehouseId == document.WarehouseId).ToArray();
+        if (matches.Length != 1 || matches[0].CartonCount <= 0 || string.IsNullOrWhiteSpace(matches[0].PalletCode))
+            throw PickingOperationException.Conflict("Không tìm thấy đúng dòng nguồn đang chờ nhận cho kho của phiếu nhập.");
+        var source = matches[0];
+        return new(source.DispatchNoteId ?? Guid.Empty, source.DispatchCode ?? source.PalletCode, source.VehicleNumber, source.DriverName,
+            [new(source.PalletId, source.PalletCode, source.BatchCode, source.Sku, source.ProductName, source.CartonCount, source.ExpirationDate)]);
     }
 
     private static FactoryExpectedPallet WithCartonCounts(FactoryExpectedPallet line, DateTimeOffset? receivedAt, string? json, int excess)

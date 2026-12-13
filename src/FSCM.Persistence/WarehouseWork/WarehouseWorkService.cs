@@ -87,38 +87,8 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         var lines = await Lines.AsNoTracking().Where(x => x.DocumentId == id).ToArrayAsync(ct);
         var shortages = await ReadPickingShortagesAsync(d.Kind == "Picking" && d.Reason == "Order" ? [id] : [], cartons, ct);
         return new(d, lines, cartons, await PalletMappings(cartons.Select(c => c.CartonId).ToArray(), ct), transportStatus,
-            await DemoCartonIds(d, lines, cartons, actor, role, ct), shortages.Contains(id) ? shortages[id].ToArray() : null,
+            null, shortages.Contains(id) ? shortages[id].ToArray() : null,
             await ReadTransferSupplementsAsync(d, ct));
-    }
-
-    /// <summary>
-    /// Demo fast scan: a receipt's unscanned cartons, or for an issue the available single-carton
-    /// labels of each line's batch at the issuing warehouse, enough to fill what is still unscanned.
-    /// Non-null only while the admin switch is on; the real scan endpoint re-validates every code.
-    /// </summary>
-    private async Task<IReadOnlyCollection<string>?> DemoCartonIds(WarehouseDocument d, WarehouseDocumentLine[] lines,
-        WarehouseDocumentCarton[] cartons, Guid actor, string role, CancellationToken ct)
-    {
-        var receipt = d.Kind == "Receipt" && d.Reason != "Factory";
-        if (!(receipt || d.Kind is "Picking" or "Issue") || d.Status != "Open" || !await HasAccess(d.WarehouseId, actor, role, ct))
-            return null;
-        var flag = await db.SystemConfigurationRecords.AsNoTracking()
-            .Where(x => x.ConfigKey == BusinessConfigurationKeys.DemoFastScanEnabled && x.IsActive)
-            .Select(x => x.ConfigValue).FirstOrDefaultAsync(ct);
-        if (flag?.Trim() != "true") return null;
-        if (receipt) return cartons.Where(c => c.ScannedAt is null && c.ResolvedAt is null).Select(c => c.CartonId).ToArray();
-        var codes = new List<string>();
-        foreach (var line in lines.Where(x => x.BatchId.HasValue))
-        {
-            var remaining = (int)line.Quantity - cartons.Count(c => c.LineId == line.Id);
-            if (remaining <= 0) continue;
-            var taken = codes.ToArray();
-            codes.AddRange(await db.BatchQrLabelRecords.AsNoTracking()
-                .Where(x => x.BatchId == line.BatchId && x.CurrentWarehouseId == d.WarehouseId &&
-                            x.Status == QrLabelStatuses.Available && x.Quantity == 1 && !taken.Contains(x.QrCode))
-                .OrderBy(x => x.QrCode).Select(x => x.QrCode).Take(remaining).ToArrayAsync(ct));
-        }
-        return codes;
     }
 
     public Task<Guid> CreateRequestAsync(CreateWarehouseRequest data, string key, Guid actor, string role, CancellationToken ct) =>
@@ -242,7 +212,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             if (d.Status == "Cancelled") throw PickingOperationException.Conflict("Phiếu đã hủy.");
             cartonId = cartonId.Trim();
             if (d.Kind == "Receipt" && d.Reason == "Factory" && d.GoodsReceiptId is null)
-                throw PickingOperationException.Conflict("Quét pallet trên phiếu nhập và xác nhận kết quả kiểm đếm trước khi cộng tồn.");
+                throw PickingOperationException.Conflict("Kiểm đếm carton theo dòng lô hàng trước khi cộng tồn.");
             var existing = await Cartons.SingleOrDefaultAsync(x => x.DocumentId == id && x.CartonId == cartonId, ct);
             // A repeated scanner delivery is an idempotent read, including after another scan changed the version.
             if (existing?.ScannedAt is not null) return id;
@@ -362,7 +332,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
             var lines = await Lines.Where(x => x.DocumentId == workId).ToArrayAsync(ct);
             var cartons = await Cartons.Where(x => x.DocumentId == workId).ToArrayAsync(ct);
             if (lines.Length == 0 && !(d.Reason == "Factory" && d.GoodsReceiptId is null &&
-                (await ExpectationOf(d, ct)) is { AllReceived: true } expectation && expectation.Pallets.All(p => IsCartonLine(p.PalletCode))))
+                (await ExpectationOf(d, ct)) is { AllReceived: true }))
                 throw PickingOperationException.Conflict("Phiếu chưa có kết quả nhận hàng.");
             foreach (var l in lines)
                 if (cartons.Count(x => x.LineId == l.Id && x.ScannedAt.HasValue) != l.Quantity)
@@ -503,7 +473,7 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         var cartonIds = manifest.Cartons.Select(c => c.Id).ToArray();
         var cachedCartonIds = await db.Set<FactoryCarton>().Where(c => cartonIds.Contains(c.Id)).Select(c => c.Id).ToArrayAsync(ct);
         foreach (var carton in manifest.Cartons.Where(c => !cachedCartonIds.Contains(c.Id))) db.Add(carton);
-        if (accepted.Count > 0 || !IsCartonLine(p.Code) || results.Any(row => row.Disposition == "Damaged"))
+        if (accepted.Count > 0 || results.Any(row => row.Disposition == "Damaged"))
             await StockFactoryCartonsAsync(d, manifest with { Batch = fb }, accepted, actor, ct);
         p.ReceiptInspectionJson = inspectionJson;
         p.Status = "Received"; p.ReceiptDocumentId = d.Id; p.ReceivedAt = clock.GetUtcNow(); p.Version++;

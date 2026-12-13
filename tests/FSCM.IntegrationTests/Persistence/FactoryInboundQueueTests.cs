@@ -89,7 +89,12 @@ public sealed class FactoryInboundQueueTests
             "Bearer", factory.CreateToken(factory.WarehouseKeeper));
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/v1/warehouse-documents/factory-pending")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(
-            "/api/v1/warehouse-documents/factory-receipts/from-pallet", new { palletCode = "PID-1" })).StatusCode);
+            "/api/v1/warehouse-documents/factory-receipts/from-line", new { lineCode = "CDL-1" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(
+            $"/api/v1/warehouse-documents/{Guid.NewGuid()}/receive-cartons", new { expectedVersion = 1, requestId = Guid.NewGuid(),
+                line = new { lineId = Guid.NewGuid(), receivedCount = 1, receivedCodes = new[] { "CID-1" } } })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(
+            $"/api/v1/warehouse-documents/{Guid.NewGuid()}/receive-carton-supplement", new { expectedVersion = 1, palletCode = "CDL-1" })).StatusCode);
     }
 
     [Theory]

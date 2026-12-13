@@ -46,6 +46,9 @@ public sealed class CurrentPickingService(IPickingStore store, TimeProvider time
         code = Required(code, "Picking code");
         operationKey = Required(operationKey, "Idempotency-Key");
         var qrCode = Required(data.QrCode, "QR code");
+        if (data.Quantity.HasValue && data.Quantity != 1 ||
+            data.Splits is { Count: > 1 } || data.Splits?.Any(item => item.Quantity != 1) == true)
+            throw PickingOperationException.Validation("Each scan must identify exactly one physical carton and one allocation.");
         var prior = await store.FindOperationAsync(operationKey, ct);
         if (prior is not null)
         {
@@ -83,6 +86,9 @@ public sealed class CurrentPickingService(IPickingStore store, TimeProvider time
                 throw PickingOperationException.Conflict(
                     "QR label must be available in the picking warehouse.");
 
+            if (label.Quantity != 1)
+                throw PickingOperationException.Conflict("Scan the individual carton QR; grouped labels cannot record physical picking.");
+
             // F4 step 10 / F100: never pick an expired batch or one whose active lock eats into
             // stock already reserved for orders, even if it was valid when the sheet was issued.
             var batchState = await store.FindBatchPickStateAsync(label.BatchId, token)
@@ -110,11 +116,9 @@ public sealed class CurrentPickingService(IPickingStore store, TimeProvider time
             if (requested.Count > 0 && targets.Length != requested.Count)
                 throw PickingOperationException.Conflict("Allocation is not part of this picking list and batch.");
 
-            var quantity = data.Quantity ?? (requested.Count == 0
-                ? targets.Sum(item => item.Item.RequestedQuantity - item.Item.PickedQuantity)
-                : requested.Values.Sum());
-            if (quantity <= 0 || quantity > label.Quantity)
-                throw PickingOperationException.Conflict("Scanned quantity is invalid for the QR label.");
+            const decimal quantity = 1;
+            if (requested.Count > 0 && requested.Values.Sum() != quantity)
+                throw PickingOperationException.Conflict("A carton scan must target exactly one allocation.");
             var remaining = quantity;
             foreach (var target in targets)
             {
@@ -134,50 +138,10 @@ public sealed class CurrentPickingService(IPickingStore store, TimeProvider time
                 throw PickingOperationException.Conflict("Scanned quantity was not fully assigned to picking items.");
 
             var now = timeProvider.GetUtcNow();
-            BatchQrLabel pickedLabel;
-            if (quantity < label.Quantity)
-            {
-                var split = QrLabelSplit.Create(label, quantity,
-                    await store.NextQrCodeAsync(token), await store.NextQrCodeAsync(token), QrLabelStatuses.Picked, now);
-                pickedLabel = split.Taken;
-                store.AddLabel(pickedLabel);
-                store.AddLabel(split.Replacement);
-                store.AddLabelEvent(new QrLabelEvent
-                {
-                    Id = Guid.NewGuid(), BatchQrLabelId = label.Id,
-                    WarehouseId = view.List.WarehouseId, PerformedByUserId = actorId,
-                    OperationKey = $"{operationKey}:source", EventType = QrLabelEventTypes.Split,
-                    FromStatus = QrLabelStatuses.Available, ToStatus = QrLabelStatuses.Split,
-                    Quantity = label.Quantity, ReferenceCode = pickedLabel.QrCode,
-                    Note = $"Replaced by {pickedLabel.QrCode} and {split.Replacement.QrCode}", OccurredAt = now
-                });
-                store.AddLabelEvent(new QrLabelEvent
-                {
-                    Id = Guid.NewGuid(), BatchQrLabelId = split.Replacement.Id,
-                    WarehouseId = view.List.WarehouseId, PerformedByUserId = actorId,
-                    OperationKey = $"{operationKey}:replacement", EventType = QrLabelEventTypes.Split,
-                    FromStatus = QrLabelStatuses.Available, ToStatus = QrLabelStatuses.Available,
-                    Quantity = split.Replacement.Quantity, ReferenceCode = label.QrCode,
-                    Note = $"Replacement for source label {label.QrCode}", OccurredAt = now
-                });
-                store.AddLabelEvent(new QrLabelEvent
-                {
-                    Id = Guid.NewGuid(), BatchQrLabelId = pickedLabel.Id,
-                    WarehouseId = view.List.WarehouseId, PerformedByUserId = actorId,
-                    OperationKey = $"{operationKey}:split", EventType = QrLabelEventTypes.Split,
-                    FromStatus = QrLabelStatuses.Available, ToStatus = QrLabelStatuses.Available,
-                    Quantity = quantity, ReferenceCode = label.QrCode,
-                    Note = $"Split {quantity:0.###} cartons for {view.List.PickingCode}",
-                    OccurredAt = now
-                });
-            }
-            else
-            {
-                pickedLabel = label;
-                label.Status = QrLabelStatuses.Picked;
-                label.Version++;
-                label.UpdatedAt = now;
-            }
+            var pickedLabel = label;
+            label.Status = QrLabelStatuses.Picked;
+            label.Version++;
+            label.UpdatedAt = now;
             pickedLabel.CurrentPalletId = null;
             view.List.AssignedToUserId ??= actorId;
             view.List.StartedAt ??= now;

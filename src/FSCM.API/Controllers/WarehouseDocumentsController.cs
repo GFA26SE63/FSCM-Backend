@@ -113,10 +113,15 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [HttpGet("{id:guid}/expected-pallets")]
     public async Task<ActionResult<FactoryReceiptExpectation>> ExpectedPallets(Guid id, CancellationToken ct) =>
         await service.FactoryExpectationAsync(id, Actor, Role, ct) is { } expectation ? expectation : NoContent();
-    [HttpPost("factory-receipts/from-pallet")]
+    public sealed record PrepareFactoryLineReceiptRequest(string LineCode);
+    [HttpPost("factory-receipts/from-line")]
     [Authorize]
-    public async Task<WarehouseWorkResult> PrepareFactory(PrepareFactoryReceiptRequest request, CancellationToken ct) =>
-        await Get(await service.PrepareFactoryAsync(request, Actor, Role, ct), ct);
+    public async Task<WarehouseWorkResult> PrepareFactory(PrepareFactoryLineReceiptRequest request, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.LineCode))
+            throw PickingOperationException.Validation("Select a factory dispatch line before receiving cartons.");
+        return await Get(await service.PrepareFactoryAsync(new(request.LineCode.Trim()), Actor, Role, ct), ct);
+    }
     [HttpPost("requests")]
     [Authorize]
     public async Task<WarehouseWorkResult> CreateRequest(CreateWarehouseRequest request,
@@ -132,16 +137,9 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     public async Task<WarehouseWorkResult> Factory(FactoryReceiptRequest request,
         [FromHeader(Name = "Idempotency-Key")] string key, CancellationToken ct) =>
         await Get(await service.CreateFactoryAsync(request, key, Actor, Role, ct), ct);
-    [HttpGet("{id:guid}/pallet-preview")]
-    [Authorize]
-    public Task<PalletManifest> PreviewPallet(Guid id, string code, CancellationToken ct) => service.PreviewPalletAsync(id, code, Actor, Role, ct);
     [HttpGet("{id:guid}/receipt-reports")]
     public Task<PalletReceiptReport[]> ReceiptReports(Guid id, CancellationToken ct, bool includeReplacementDispatches = false) =>
         service.ReceiptReportsAsync(id, Actor, Role, ct, includeReplacementDispatches);
-    [HttpPost("{id:guid}/pallet-scans")]
-    [Authorize]
-    public Task<ReceiptPalletScan> ScanPallet(Guid id, ReceiptPalletScanRequest request, CancellationToken ct) =>
-        service.ScanReceiptPalletAsync(id, request, Actor, Role, Request.Headers.UserAgent.ToString(), ct);
     [HttpGet("{id:guid}/pallet-scans")]
     public Task<ReceiptPalletScan[]> PalletScans(Guid id, CancellationToken ct) => service.ReceiptScansAsync(id, Actor, Role, ct);
     [HttpGet("{id:guid}/receipt-print")]
@@ -150,33 +148,25 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [HttpGet("{id:guid}/issue-print")]
     public async Task<ContentResult> IssuePrint(Guid id, CancellationToken ct) =>
         Content(await print.IssuePrint(id, Actor, Role, ct), "text/html; charset=utf-8");
-    /// <summary>Dispatch-note PNK: records a pallet that never arrived as "Thiếu cả pallet" (all cartons Missing).</summary>
-    [HttpPost("{id:guid}/missing-pallet")]
-    [Authorize]
-    public async Task<WarehouseWorkResult> MissingPallet(Guid id, MissingPalletRequest request, CancellationToken ct) =>
-        await Get(await service.MarkPalletMissingAsync(id, request, Actor, Role, ct), ct);
-    [HttpPost("{id:guid}/receive-pallet")]
-    [Authorize]
-    public async Task<WarehouseWorkResult> ReceivePallet(Guid id, InspectedPalletRequest request, CancellationToken ct) =>
-        await Get(request.Supplement is null
-            ? await service.ReceiveInspectedPalletAsync(id, request, Actor, Role, ct)
-            : await service.ReceiveFactorySupplementAsync(id, request, Actor, Role, ct), ct);
+    [HttpPost("{id:guid}/receive-carton-supplement")]
+    [ActionName("ReceivePallet")]
+    [Authorize(Policy = "operation:WarehouseDocuments.ReceivePallet")]
+    public async Task<WarehouseWorkResult> ReceiveCartonSupplement(Guid id, InspectedPalletRequest request, CancellationToken ct)
+    {
+        if (request.Supplement is null)
+            throw PickingOperationException.Validation("Carton supplement linkage is required.");
+        return await Get(await service.ReceiveFactorySupplementAsync(id, request, Actor, Role, ct), ct);
+    }
     public sealed record ScanRequest(string CartonId, int ExpectedVersion);
     public sealed record PostRequest(int ExpectedVersion, ReceiptCartonInspection[]? CartonExceptions = null,
         TransferReceiptSupplementRequest? TransferSupplement = null);
     public sealed record RemoveCartonRequest(string CartonCode, string? ReplacementCode, string Reason, int ExpectedVersion,
         string? QuarantineLocation = null);
     [HttpPost("{id:guid}/receive-cartons")]
-    [ActionName(nameof(ReceivePallet))]
+    [ActionName("ReceivePallet")]
     [Authorize(Policy = "operation:WarehouseDocuments.ReceivePallet")]
     public async Task<WarehouseWorkResult> ReceiveCartons(Guid id, FactoryCartonCountRequest request, CancellationToken ct) =>
         await Get(await service.ReceiveFactoryCartonCountAsync(id, request, Actor, Role, ct), ct);
-    [HttpGet("{id:guid}/picking-pallet")]
-    public Task<WarehousePalletDetail> PickingPallet(Guid id, string code, CancellationToken ct) =>
-        service.PickingPalletAsync(id, code, Actor, Role, ct);
-    [HttpPost("{id:guid}/pick-pallet")]
-    public async Task<WarehouseWorkResult> PickPallet(Guid id, PickWarehousePalletRequest request, CancellationToken ct) =>
-        await Get(await service.PickWarehousePalletAsync(id, request, Actor, Role, ct), ct);
     [HttpPost("{id:guid}/remove-carton")]
     [Authorize]
     public async Task<WarehouseWorkResult> RemoveCarton(Guid id, RemoveCartonRequest request, CancellationToken ct) =>
