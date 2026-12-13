@@ -18,6 +18,10 @@ public sealed class DeliveryPlansController(DeliveryPlanningStore plans, OrderSe
     public Task<DeliveryPlanResult> Propose(Guid orderId, DeliveryPlanVersion request, CancellationToken ct) =>
         plans.ProposeAsync(orderId, request.ExpectedVersion, Actor(), Role(), ct);
 
+    [HttpPost("allocate-now")]
+    public Task<DeliveryPlanResult> AllocateNow(Guid orderId, DeliveryPlanVersion request, CancellationToken ct) =>
+        plans.AllocateNowAsync(orderId, request.ExpectedVersion, Actor(), Role(), ct);
+
     [HttpPut]
     public Task<DeliveryPlanResult> Update(Guid orderId, UpdateDeliveryPlan request, CancellationToken ct) =>
         plans.UpdateAsync(orderId, request, Actor(), Role(), ct);

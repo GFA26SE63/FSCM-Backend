@@ -14,13 +14,29 @@ namespace FSCM.Persistence.DeliveryWaves;
 
 public sealed partial class DeliveryPlanningStore
 {
-    public async Task<int> ReconcileAsync(CancellationToken ct)
+    public Task<int> ReconcileAsync(CancellationToken ct) => ReconcileCoreAsync(null, 0, null, ct);
+
+    public async Task<DeliveryPlanResult> AllocateNowAsync(Guid orderId, int version, Guid actor, string role, CancellationToken ct)
+    {
+        if (role != SystemRoles.Admin) throw OrderOperationException.Forbidden("Chỉ Admin được phân bổ trước giờ chốt.");
+        await Accessible(orderId, actor, role, ct);
+        await ReconcileCoreAsync(orderId, version, actor, ct);
+        return await GetAsync(orderId, actor, role, ct);
+    }
+
+    private async Task<int> ReconcileCoreAsync(Guid? earlyOrderId, int version, Guid? actor, CancellationToken ct)
     {
         var changed = 0;
         try
         {
             await Atomic(async token =>
             {
+                if (earlyOrderId.HasValue)
+                {
+                    var (_, selected) = await LoadPlan(earlyOrderId.Value, token);
+                    DeliveryWaveRules.RequireVersion(selected, version);
+                    if (selected.Status != "Queued") throw OrderOperationException.Conflict("SO đã được lập phương án. Tải lại để xem lịch giao.");
+                }
                 var missing = await db.SalesOrderRecords.Where(x => x.IsDemandOrder && x.Status != OrderStatuses.Withdrawn &&
                     x.Status != OrderStatuses.Completed && !db.DeliveryPlans.Any(p => p.SalesOrderId == x.Id)).ToArrayAsync(token);
                 if (missing.Length > 0)
@@ -36,24 +52,48 @@ public sealed partial class DeliveryPlanningStore
                     await db.SaveChangesAsync(token);
                 }
                 // The feed is read after the common reservation lock: concurrent jobs cannot apply an older snapshot last.
-                var due = await (from plan in db.DeliveryPlans
+                var queue = await (from plan in db.DeliveryPlans
                     join order in db.SalesOrderRecords on plan.SalesOrderId equals order.Id
-                    where order.IsDemandOrder && order.Status != OrderStatuses.Withdrawn && order.Status != OrderStatuses.Completed &&
-                        (plan.Status != "Queued" || plan.CutoffAt <= clock.GetUtcNow())
+                    where order.IsDemandOrder && order.Status != OrderStatuses.Withdrawn && order.Status != OrderStatuses.Completed
                     orderby order.ServerReceivedAt, order.OrderCode, order.Id
                     select new { Plan = plan, Order = order }).ToArrayAsync(token);
+                // A manual click advances only the queued prefix. Existing proposals remain protected,
+                // even if their captured cutoff differs from the current configuration.
+                var due = earlyOrderId.HasValue
+                    ? queue.Take(Array.FindIndex(queue, x => x.Order.Id == earlyOrderId.Value) + 1).Where(x => x.Plan.Status == "Queued").ToArray()
+                    : queue.Where(x => x.Plan.Status != "Queued" || x.Plan.CutoffAt <= clock.GetUtcNow()).ToArray();
                 if (due.Length == 0) return;
                 var dueRootIds = due.Select(d => d.Order.Id).ToArray();
                 var productIds = await db.SalesOrderLineRecords.Where(x => dueRootIds.Contains(x.SalesOrderId))
                     .Select(x => x.ProductId).Distinct().ToArrayAsync(token);
                 // Local stock precedes the factory ACK. Wait before combining it with net forecast.
-                if (await HasPendingReceiptSync(productIds, token)) return;
+                if (await HasPendingReceiptSync(productIds, token))
+                {
+                    if (earlyOrderId.HasValue) throw OrderOperationException.Conflict("Đang đối soát hàng nhập với nhà máy. Vui lòng thử phân bổ lại sau.");
+                    return;
+                }
                 var forecast = await factory.ProductionSupplyAsync(Today, token);
                 if (forecast.Any(x => x.Id == Guid.Empty || x.ProductId == Guid.Empty || x.DestinationWarehouseId == Guid.Empty || x.Quantity < 0) ||
                     forecast.Select(x => x.Id).Distinct().Count() != forecast.Length)
                     throw PickingOperationException.BadGateway("Nguồn sản xuất có mã trùng hoặc số lượng không hợp lệ.");
                 var protectedClaims = (await ProtectedExecutionClaims(token)).ToList();
                 protectedClaims.AddRange(await LegacyTentativeClaims(token));
+                if (earlyOrderId.HasValue)
+                {
+                    var plannedClaims = await ProtectedPlannedClaims(token);
+                    // Do not interpret received/cancelled/reduced forecast as newly free stock
+                    // while an existing proposal still refers to the old production revision.
+                    // The normal coordinator first reconciles those proposals and their reviews.
+                    foreach (var group in plannedClaims.Where(x => x.SourceKey.StartsWith("Production:", StringComparison.Ordinal))
+                                 .GroupBy(x => x.SourceKey))
+                    {
+                        var source = forecast.SingleOrDefault(x => $"Production:{x.Id}" == group.Key);
+                        if (source is null || source.Status != "Published" || source.Quantity < group.Sum(x => x.Quantity) ||
+                            group.Any(x => x.ProductId != source.ProductId || x.WarehouseId != source.DestinationWarehouseId))
+                            throw OrderOperationException.Conflict("Nguồn sản xuất của lịch giao hiện có đã thay đổi. Chạy lập lịch đến hạn để đồng bộ rồi thử phân bổ lại.");
+                    }
+                    protectedClaims.AddRange(plannedClaims);
+                }
                 var inputs = new List<DeliveryQueueOrder>();
                 var pending = new Dictionary<Guid, (DeliveryWave[] Waves, DeliveryWaveLine[] Lines)>();
                 foreach (var item in due)
@@ -77,12 +117,19 @@ public sealed partial class DeliveryPlanningStore
                 {
                     var item = due.Single(x => x.Order.Id == proposal.SalesOrderId);
                     var old = pending[item.Order.Id];
-                    if (await ApplyProposal(item.Plan, item.Order, old.Waves, old.Lines, proposal.Deliveries, token)) changed++;
+                    if (await ApplyProposal(item.Plan, item.Order, old.Waves, old.Lines, proposal.Deliveries, token, earlyOrderId.HasValue)) changed++;
+                    if (earlyOrderId.HasValue)
+                        db.AuditLogRecords.Add(new() { Id = Guid.NewGuid(), UserAccountId = actor,
+                            EntityName = "DeliveryPlan", EntityId = item.Plan.Id, Action = "AdminAllocatedNow",
+                            NewValues = JsonSerializer.Serialize(new { selectedSalesOrderId = earlyOrderId.Value,
+                                item.Order.Id, item.Plan.CutoffAt, item.Plan.PlannedAt, item.Plan.Version }),
+                            Reason = "Admin chạy phân bổ sớm theo thứ tự đơn đến trước; vẫn cần duyệt lịch và retailer xác nhận.",
+                            CreatedAt = clock.GetUtcNow() });
                 }
                 await db.SaveChangesAsync(token);
             }, ct);
         }
-        catch (PickingOperationException e) when (e.Code is "service_unavailable" or "bad_gateway" or "not_found")
+        catch (PickingOperationException e) when (!earlyOrderId.HasValue && (e.Code is "service_unavailable" or "bad_gateway" or "not_found"))
         {
             // A missing feed is not evidence of cancellation or warehouse arrival.
             logger.LogWarning("Production reconciliation deferred ({Code}); existing schedules and holds retained", e.Code);
@@ -90,6 +137,15 @@ public sealed partial class DeliveryPlanningStore
         }
         return changed;
     }
+
+    private async Task<DeliveryCommitment[]> ProtectedPlannedClaims(CancellationToken ct) =>
+        await (from line in db.DeliveryWaveLines
+            join wave in db.DeliveryWaves on line.DeliveryWaveId equals wave.Id
+            join plan in db.DeliveryPlans on wave.DeliveryPlanId equals plan.Id
+            join root in db.SalesOrderRecords on plan.SalesOrderId equals root.Id
+            where root.Status != OrderStatuses.Withdrawn && root.Status != OrderStatuses.Completed &&
+                plan.Status != "Queued" && wave.ExecutionOrderId == null && line.SourceKey != null
+            select new DeliveryCommitment(line.SourceKey!, line.ProductId, line.Quantity, wave.WarehouseId, true)).ToArrayAsync(ct);
 
     private async Task<bool> HasPendingReceiptSync(Guid[] productIds, CancellationToken ct)
     {
@@ -130,7 +186,7 @@ public sealed partial class DeliveryPlanningStore
             .Select(g => new { product = g.Key, quantity = g.Sum(x => x.Quantity).ToString("G29", CultureInfo.InvariantCulture) }).ToArray() });
 
     private async Task<bool> ApplyProposal(DeliveryPlan plan, SalesOrder order, DeliveryWave[] oldWaves,
-        DeliveryWaveLine[] oldLines, IReadOnlyList<ProposedDelivery> parts, CancellationToken ct)
+        DeliveryWaveLine[] oldLines, IReadOnlyList<ProposedDelivery> parts, CancellationToken ct, bool early = false)
     {
         var proposed = parts.GroupBy(x => new { x.GroupId, x.WarehouseId, x.DeliveryDate,
                 Kind = x.GroupId.HasValue ? "Manual" : x.SourceKind }).Select(g => new
@@ -179,7 +235,7 @@ public sealed partial class DeliveryPlanningStore
         }
         else { plan.Version++; plan.UpdatedAt = clock.GetUtcNow(); }
         db.AuditLogRecords.Add(new() { Id = Guid.NewGuid(), EntityName = "DeliveryPlan", EntityId = plan.Id,
-            Action = initial ? "CutoffPlanned" : businessChanged ? "SupplyReplanned" : "SourcesRefreshed",
+            Action = initial ? early ? "EarlyPlanned" : "CutoffPlanned" : businessChanged ? "SupplyReplanned" : "SourcesRefreshed",
             OldValues = JsonSerializer.Serialize(new { status = oldStatus, waves = oldKeys }),
             NewValues = JsonSerializer.Serialize(new { plan.Status, plan.Version, waves = proposed.Select(x => x.Business) }),
             Reason = plan.ImpactReason, CreatedAt = clock.GetUtcNow() });
@@ -196,7 +252,7 @@ public sealed partial class DeliveryPlanningStore
             db.NotificationRecords.Add(new() { Id = Guid.NewGuid(), UserAccountId = user, SalesOrderId = order.Id,
                 RelatedEntityType = "DeliveryPlan", RelatedEntityId = plan.Id, Type = $"DeliveryPlanReviewV{plan.Version}",
                 Title = retailer == user ? "Lịch giao cần xác nhận lại" : "Lịch giao chờ duyệt",
-                Message = plan.ImpactReason ?? $"{order.OrderCode} đã được phân bổ theo giờ chốt; kiểm tra và duyệt lịch giao.",
+                Message = plan.ImpactReason ?? $"{order.OrderCode} đã có phương án phân bổ; kiểm tra và duyệt lịch giao.",
                 DeepLink = retailer == user ? $"/retailer/orders/{order.Id}" : $"/admin/orders/{order.Id}", CreatedAt = clock.GetUtcNow() });
         }
     }
