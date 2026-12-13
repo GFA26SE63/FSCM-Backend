@@ -49,15 +49,24 @@ class Azure:
         request = urllib.request.Request(url, method=method,
             data=None if body is None else json.dumps(body).encode(),
             headers={"Authorization": self.authorization, "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(request, timeout=45) as response:
-                text = response.read().decode()
-                return json.loads(text) if text else None
-        except urllib.error.HTTPError as error:
-            if method == "DELETE" and error.code == 404:
-                return None
-            # Do not emit response bodies or authenticated request headers.
-            raise RuntimeError(f"Azure {method} {path.split('?')[0]} returned HTTP {error.code}") from None
+        # Retry reads only: replaying a POST could queue a second build after a lost response.
+        attempts = 6 if method == "GET" else 1
+        for attempt in range(attempts):
+            try:
+                with urllib.request.urlopen(request, timeout=45) as response:
+                    text = response.read().decode()
+                    return json.loads(text) if text else None
+            except urllib.error.HTTPError as error:
+                if method == "DELETE" and error.code == 404:
+                    return None
+                transient = error.code in {429, 500, 502, 503, 504}
+                if not transient or attempt + 1 == attempts:
+                    # Do not emit response bodies or authenticated request headers.
+                    raise RuntimeError(f"Azure {method} {path.split('?')[0]} returned HTTP {error.code}") from None
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                if attempt + 1 == attempts:
+                    raise RuntimeError(f"Azure {method} {path.split('?')[0]} connection failed") from None
+            time.sleep(min(2 ** (attempt + 1), 30))
 
 
 def read_timeline(azure, build):
