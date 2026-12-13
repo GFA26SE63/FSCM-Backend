@@ -38,6 +38,9 @@ public sealed partial class DeliveryPlanningStore
         {
             await Atomic(async token =>
             {
+                // A serialization retry may find an empty queue after the winning run.
+                // Do not return the rolled-back attempt's processed count.
+                changed = 0;
                 if (earlyOrderId.HasValue)
                 {
                     var (_, selected) = await LoadPlan(earlyOrderId.Value, token);
@@ -120,7 +123,6 @@ public sealed partial class DeliveryPlanningStore
                 }
                 var proposals = DeliveryQueuePlanner.Propose(inputs, protectedClaims, await policy.WeightsAsync(token));
                 var runId = manualRun ? Guid.NewGuid() : (Guid?)null;
-                changed = 0;
                 foreach (var proposal in proposals)
                 {
                     var item = due.Single(x => x.Order.Id == proposal.SalesOrderId);
