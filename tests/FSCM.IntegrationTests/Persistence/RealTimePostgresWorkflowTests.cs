@@ -357,7 +357,7 @@ public sealed class RealTimePostgresWorkflowTests
         var qrGenerationAfterIssueVerified = false;
         ComplaintResult? earlyReturn = null;
         Guid earlyAllocation = default;
-        var twoChildSplitVerified = false;
+        var individualCartonScanVerified = false;
         // The claim window shares order.completion_grace_days; 0 closes requests at receipt confirmation.
         async Task SetClaimWindowDays(int days) => await Db(async db =>
         {
@@ -386,6 +386,47 @@ public sealed class RealTimePostgresWorkflowTests
                     db.PaymentRecords.Any(p => p.Id == x.PaymentId && p.SalesOrderId == orderId)));
             });
         }
+        // Explicit historical receipt shape for compatibility regressions. Current picking never creates grouped labels.
+        async Task SeedLegacyGroupedReceipt(Guid shipmentId, string code)
+        {
+            await Db(async db =>
+            {
+                var shipment = await db.ShipmentRecords.SingleAsync(row => row.Id == shipmentId);
+                var receipt = await db.ReceiptConfirmationRecords.SingleAsync(row => row.ShipmentId == shipmentId);
+                var orderCode = await db.SalesOrderRecords.Where(row => row.Id == shipment.SalesOrderId).Select(row => row.OrderCode).SingleAsync();
+                var candidates = await (from link in db.ReceiptConfirmationQrLabelRecords
+                    join label in db.BatchQrLabelRecords on link.BatchQrLabelId equals label.Id
+                    where link.ReceiptConfirmationId == receipt.Id && label.Quantity == 1 && label.Status == QrLabelStatuses.Delivered &&
+                        !db.ReceiptDiscrepancyItemRecords.Any(item => item.BatchQrLabelId == label.Id)
+                    orderby label.QrCode select label).ToArrayAsync();
+                var originals = candidates.GroupBy(row => row.BatchId).First(group => group.Count() >= 2).Take(2).ToArray();
+                var ids = originals.Select(row => row.Id).ToArray();
+                var events = await db.QrLabelEventRecords.Where(row => ids.Contains(row.BatchQrLabelId) &&
+                    row.EventType == QrLabelEventTypes.Issued && row.ReferenceCode == shipment.ShipmentCode).ToArrayAsync();
+                if (shipment.RetryOfShipmentId.HasValue) Assert.Equal(2, events.Length);
+                else Assert.Empty(events);
+                db.QrLabelEventRecords.RemoveRange(events);
+                foreach (var original in originals) { original.Status = QrLabelStatuses.Split; original.Version++; }
+                var now = DateTimeOffset.UtcNow;
+                var grouped = new BatchQrLabel { Id = Guid.NewGuid(), BatchId = originals[0].BatchId,
+                    CurrentWarehouseId = shipment.WarehouseId, QrCode = code, Quantity = originals.Sum(row => row.Quantity),
+                    Status = QrLabelStatuses.Delivered, GeneratedAt = now, UpdatedAt = now };
+                grouped.RootLabelId = grouped.Id;
+                db.BatchQrLabelRecords.Add(grouped);
+                db.ReceiptConfirmationQrLabelRecords.Add(new ReceiptConfirmationQrLabel { Id = Guid.NewGuid(),
+                    ReceiptConfirmationId = receipt.Id, BatchQrLabelId = grouped.Id, ScannedAt = now });
+                var kinds = shipment.RetryOfShipmentId.HasValue
+                    ? new[] { QrLabelEventTypes.Issued, QrLabelEventTypes.RetailerReceived }
+                    : new[] { QrLabelEventTypes.RetailerReceived };
+                foreach (var kind in kinds)
+                    db.QrLabelEventRecords.Add(new QrLabelEvent { Id = Guid.NewGuid(), BatchQrLabelId = grouped.Id,
+                        WarehouseId = shipment.WarehouseId, PerformedByUserId = retailerUser, OperationKey = $"legacy:{code}:{kind}",
+                        EventType = kind, FromStatus = QrLabelStatuses.Picked, ToStatus = QrLabelStatuses.Delivered,
+                        Quantity = grouped.Quantity, ReferenceCode = kind == QrLabelEventTypes.Issued ? shipment.ShipmentCode : orderCode,
+                        OccurredAt = now });
+                await db.SaveChangesAsync();
+            });
+        }
         async Task Fulfill(Guid orderId, bool collect = true)
         {
             var lists = await Call<CurrentPickingService, IReadOnlyCollection<CurrentPickingResult>>(s => s.ListAsync(keeper, SystemRoles.WarehouseKeeper, null, null, default));
@@ -394,49 +435,45 @@ public sealed class RealTimePostgresWorkflowTests
                 var picking = await Call<CurrentPickingService, CurrentPickingResult>(s => s.GetAsync(list.PickingCode, keeper, SystemRoles.WarehouseKeeper, default));
                 foreach (var item in picking.Items.Where(i => i.RemainingQuantity > 0))
                 {
-                    var remaining = item.RemainingQuantity;
-                    if (orderId == main.Id && remaining >= 3)
-                    {
-                        for (var carton = 0; carton < 3; carton++)
-                        {
-                            var single = await Call<QrLabelService, QrLabelResult>(s => s.GenerateAsync(
-                                new(item.BatchId, 1, null), Guid.NewGuid().ToString(), keeper, SystemRoles.WarehouseKeeper, default));
-                            picking = await Call<CurrentPickingService, CurrentPickingResult>(s => s.ScanAsync(
-                                list.PickingCode, new(single.QrCode, 1, picking.Version, single.Version,
-                                    [new(item.AllocationId, 1)]), Guid.NewGuid().ToString(), keeper, SystemRoles.WarehouseKeeper, default));
-                            remaining--;
-                        }
-                    }
-                    if (remaining == 0) continue;
-                    var labelQuantity = remaining;
+                    var generatedCartons = new List<QrLabelResult>();
                     if (orderId == late.Id)
-                        labelQuantity = (await Call<QrLabelService, QrGenerationCapacityResult>(s =>
-                            s.GetGenerationCapacityAsync(item.BatchId, keeper, SystemRoles.WarehouseKeeper, default))).UnlabelledQuantity;
-                    var label = await Call<QrLabelService, QrLabelResult>(s => s.GenerateAsync(new(item.BatchId, labelQuantity, null), Guid.NewGuid().ToString(), keeper, SystemRoles.WarehouseKeeper, default));
-                    var scanKey = Guid.NewGuid().ToString();
-                    var scanRequest = new ScanPickingLabelData(label.QrCode, remaining, picking.Version, label.Version,
-                        [new RunPickingSplitQuantityData(item.AllocationId, remaining)]);
-                    picking = await Call<CurrentPickingService, CurrentPickingResult>(s => s.ScanAsync(list.PickingCode, scanRequest, scanKey, keeper, SystemRoles.WarehouseKeeper, default));
-                    var scan = Assert.Single(picking.Scans, s => s.OperationKey == scanKey);
-                    if (labelQuantity > remaining)
                     {
-                        Assert.Equal(label.QrCode, scan.SourceQrCode);
-                        Assert.NotEqual(label.QrCode, scan.QrCode);
-                        Assert.NotNull(scan.ReplacementQrCode);
-                        Assert.NotEqual(scan.QrCode, scan.ReplacementQrCode);
-                        var source = await Call<QrLabelService, QrLabelDetailResult>(s => s.GetAsync(label.QrCode, keeper, SystemRoles.WarehouseKeeper, default));
-                        Assert.Equal(labelQuantity, source.Label.Quantity);
-                        Assert.Equal(QrLabelStatuses.Split, source.Label.Status);
-                        var children = source.Lineage.Where(l => l.ParentLabelId == label.Id).ToArray();
-                        Assert.Equal(2, children.Length);
-                        Assert.Equal(labelQuantity, children.Sum(l => l.Quantity));
-                        Assert.Equal(QrLabelStatuses.Picked, children.Single(l => l.QrCode == scan.QrCode).Status);
-                        Assert.Equal(QrLabelStatuses.Available, children.Single(l => l.QrCode == scan.ReplacementQrCode).Status);
-                        var scanReplay = await Call<CurrentPickingService, CurrentPickingResult>(s => s.ScanAsync(list.PickingCode, scanRequest, scanKey, keeper, SystemRoles.WarehouseKeeper, default));
+                        var capacity = await Call<QrLabelService, QrGenerationCapacityResult>(s =>
+                            s.GetGenerationCapacityAsync(item.BatchId, keeper, SystemRoles.WarehouseKeeper, default));
+                        for (var carton = 0; carton < capacity.UnlabelledQuantity; carton++)
+                            generatedCartons.Add(await Call<QrLabelService, QrLabelResult>(s => s.GenerateAsync(new(item.BatchId, 1, null),
+                                Guid.NewGuid().ToString(), keeper, SystemRoles.WarehouseKeeper, default)));
+                        Assert.True(generatedCartons.Count >= item.RemainingQuantity);
+                    }
+                    for (var carton = 0; carton < item.RemainingQuantity; carton++)
+                    {
+                        QrLabelResult label;
+                        if (orderId == late.Id)
+                            label = generatedCartons[carton];
+                        else
+                            label = await Call<QrLabelService, QrLabelResult>(s => s.GenerateAsync(new(item.BatchId, 1, null),
+                                Guid.NewGuid().ToString(), keeper, SystemRoles.WarehouseKeeper, default));
+                        var scanKey = Guid.NewGuid().ToString();
+                        var scanRequest = new ScanPickingLabelData(label.QrCode, 1, picking.Version, label.Version,
+                            [new RunPickingSplitQuantityData(item.AllocationId, 1)]);
+                        picking = await Call<CurrentPickingService, CurrentPickingResult>(s =>
+                            s.ScanAsync(list.PickingCode, scanRequest, scanKey, keeper, SystemRoles.WarehouseKeeper, default));
+                        var scan = Assert.Single(picking.Scans, s => s.OperationKey == scanKey);
+                        Assert.Equal(label.QrCode, scan.QrCode);
+                        Assert.Null(scan.ReplacementQrCode);
+                        Assert.Equal(1, scan.Quantity);
+                        var picked = await Call<QrLabelService, QrLabelDetailResult>(s =>
+                            s.GetAsync(label.QrCode, keeper, SystemRoles.WarehouseKeeper, default));
+                        Assert.Equal(1, picked.Label.Quantity);
+                        Assert.Equal(QrLabelStatuses.Picked, picked.Label.Status);
+                        Assert.DoesNotContain(picked.Lineage, row => row.ParentLabelId == label.Id);
+                        var scanReplay = await Call<CurrentPickingService, CurrentPickingResult>(s =>
+                            s.ScanAsync(list.PickingCode, scanRequest, scanKey, keeper, SystemRoles.WarehouseKeeper, default));
                         Assert.Equal(scan, scanReplay.Scans.Single(s => s.OperationKey == scanKey));
                         await Assert.ThrowsAsync<PickingOperationException>(() => Call<CurrentPickingService, CurrentPickingResult>(s =>
-                            s.ScanAsync(list.PickingCode, scanRequest with { ExpectedPickingVersion = picking.Version, ExpectedLabelVersion = source.Label.Version }, Guid.NewGuid().ToString(), keeper, SystemRoles.WarehouseKeeper, default)));
-                        twoChildSplitVerified = true;
+                            s.ScanAsync(list.PickingCode, scanRequest with { ExpectedPickingVersion = picking.Version,
+                                ExpectedLabelVersion = picked.Label.Version }, Guid.NewGuid().ToString(), keeper, SystemRoles.WarehouseKeeper, default)));
+                        individualCartonScanVerified = true;
                     }
                 }
                 await Call<CurrentPickingService, CurrentPickingResult>(s => s.CompleteAsync(list.PickingCode, new(picking.Version, null, "E2E complete"), keeper, SystemRoles.WarehouseKeeper, default));
@@ -720,7 +757,11 @@ public sealed class RealTimePostgresWorkflowTests
                     Assert.Equal(redeliveryBatchId, cartonForPickup.BatchId);
                     Assert.DoesNotContain(await Call<ComplaintService, IReadOnlyCollection<ComplaintTarget>>(s =>
                         s.ListTargetsAsync(retailerUser, orderId, default)), row => row.ShipmentId == redelivered.ShipmentId);
-                    var grouped = otherRetry.First(row => row.ReceivedQuantity > 1);
+                    const string legacyGroupCode = "TEM-E2E-LEGACY-REDELIVERY";
+                    await SeedLegacyGroupedReceipt(otherRetry[0].ShipmentId, legacyGroupCode);
+                    var grouped = (await Call<ComplaintService, IReadOnlyCollection<ComplaintTarget>>(s =>
+                        s.ListTargetsAsync(retailerUser, orderId, default))).Single(row => row.LabelCode == legacyGroupCode);
+                    Assert.Equal(2, grouped.ReceivedQuantity);
                     var groupedClaim = await Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser,
                         new(part.OrderCode, grouped.Sku, grouped.LabelCode, grouped.ExpectedQuantity - 1, "One carton is damaged",
                             null, grouped.ShipmentId, AllocationId: grouped.AllocationId, IssueType: "Damaged",
@@ -1055,7 +1096,7 @@ public sealed class RealTimePostgresWorkflowTests
         var ql = await Quote(late.Id);
         await Call<QuoteService, SalesOrderQuoteResult>(s => s.AcceptAsync(ql.Id, ql.Version, OrderPaymentMethods.Credit, retailerUser, SystemRoles.Retailer, default));
         await Fulfill(late.Id, collect: false);
-        Assert.True(twoChildSplitVerified, "Exercise immutable source A and distinct picked/replacement labels B/C.");
+        Assert.True(individualCartonScanVerified, "Exercise individual carton scans, replay safety and duplicate rejection without splitting labels.");
         var interruptedRequest = new CreateAssistedOrderData(Guid.NewGuid(), retailer, OrderPaymentMethods.Credit,
             null, null, "Recovery E2E", [new(product, 1)]);
         await using (var scope = provider.CreateAsyncScope())
@@ -1145,6 +1186,7 @@ public sealed class RealTimePostgresWorkflowTests
         }
 
         const string exchangeCode = "TEM-E2E-EXCHANGE-RETURN";
+        await SeedLegacyGroupedReceipt(returnTarget.ShipmentId, "TEM-E2E-LEGACY-EXCHANGE");
         await Db(async db =>
         {
             var receipt = await db.ReceiptConfirmationRecords.SingleAsync(row => row.ShipmentId == returnTarget.ShipmentId);
