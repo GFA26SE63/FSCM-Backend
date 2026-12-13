@@ -49,11 +49,8 @@ public sealed class InventoryLockStore(AppDbContext dbContext) : IInventoryLockS
         if (!pallet)
             return new(null, await labels.Where(label => label.BatchId == batchId && label.QrCode == code).ToArrayAsync(ct));
 
-        var target = await dbContext.Set<WarehousePallet>()
-            .SingleOrDefaultAsync(item => item.WarehouseId == warehouseId && item.Code == code, ct);
-        if (target is null) return null;
-        var members = await labels.Where(label => label.CurrentPalletId == target.Id).ToArrayAsync(ct);
-        return members.Any(label => label.BatchId == batchId) ? new(target, members) : null;
+        return null; // Physical transport grouping is outside carton inventory management.
+
     }
 
     public Task<InventoryLock[]> FindActiveGroupAsync(Guid groupId, CancellationToken ct) =>

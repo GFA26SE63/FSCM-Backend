@@ -37,7 +37,7 @@ public sealed partial class WarehouseWorkService
                 return id;
             }
             var expectation = await ExpectationOf(document, ct);
-            var line = expectation?.Pallets.SingleOrDefault(x => x.PalletId == request.Line.LineId && IsCartonLine(x.PalletCode))
+            var line = expectation?.Pallets.SingleOrDefault(x => x.PalletId == request.Line.LineId)
                 ?? throw PickingOperationException.Conflict("Dòng carton không thuộc phiếu xuất của phiếu nhập này.");
             if (line.Received || document.Status != "Open")
                 throw PickingOperationException.Conflict("Dòng carton đã được xác nhận hoặc phiếu đã đóng.");

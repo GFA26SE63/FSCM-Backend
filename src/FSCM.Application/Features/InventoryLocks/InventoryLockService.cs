@@ -23,9 +23,9 @@ public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider
             throw InventoryLockOperationException.Validation("Batch identifier is required.");
         var carton = NormalizeTarget(data.CartonCode);
         var pallet = NormalizeTarget(data.PalletCode);
-        if (carton is not null && pallet is not null)
-            throw InventoryLockOperationException.Validation("Chỉ chọn một mã thùng hoặc một mã pallet.");
-        var targetCode = carton ?? pallet;
+        if (pallet is not null)
+            throw InventoryLockOperationException.Validation("Pallet operations have been retired. Select an individual carton.");
+        var targetCode = carton;
         if (data.WholeBatch && targetCode is not null)
             throw InventoryLockOperationException.Validation("Chọn khóa cả lô hoặc khóa theo mã thùng / pallet.");
         if (!data.WholeBatch && targetCode is null && (data.Quantity <= 0 || decimal.Truncate(data.Quantity) != data.Quantity))
@@ -54,11 +54,11 @@ public sealed class InventoryLockService(IInventoryLockStore store, TimeProvider
         else
         {
             var target = await store.FindTargetAsync(context.Batch.WarehouseId, data.BatchId,
-                targetCode, pallet is not null, cancellationToken);
-            if (target is null || target.Labels.Length == 0)
+                targetCode, false, cancellationToken);
+            if (target is null || target.Pallet is not null || target.Labels.Length != 1)
                 throw InventoryLockOperationException.NotFound("Không tìm thấy thùng hoặc pallet trong lô tại kho này.");
             if (target.Labels.Any(label => label.Status != QrLabelStatuses.Available || label.InventoryLockId.HasValue ||
-                label.Quantity <= 0 || decimal.Truncate(label.Quantity) != label.Quantity))
+                label.Quantity != 1))
                 throw InventoryLockOperationException.Conflict("Chỉ khóa thùng còn khả dụng. Kiểm tra hàng đang soạn hoặc đã bị khóa trong pallet.");
 
             var groupId = target.Pallet is null ? (Guid?)null : Guid.NewGuid();

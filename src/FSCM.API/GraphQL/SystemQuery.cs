@@ -151,10 +151,7 @@ public sealed partial class SystemQuery
         service.ListAsync(CurrentUser.Id(accessor), CurrentUser.Role(accessor), warehouseId, search, status,
             syncStatus, page, pageSize, ct, regionId);
 
-    [Authorize(Policy = "operation:Inventory.PalletCount")]
-    public Task<WarehousePalletCount> WarehousePalletCount(Guid warehouseId, [Service] FactoryQrInventoryService service,
-        [Service] IHttpContextAccessor accessor, CancellationToken ct) =>
-        service.CurrentPalletCountAsync(CurrentUser.Id(accessor), CurrentUser.Role(accessor), warehouseId, ct);
+
 
     [Authorize(Policy = "operation:BusinessReports.Financial")]
     public Task<FinancialReportResult> FinancialReport(
