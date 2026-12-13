@@ -81,6 +81,10 @@ public sealed class DeliveryWavePostgresTests
             s.EstimateAsync(new(unreachableWarehouse, retailer), default)));
         forecast.Supply = [new(Guid.NewGuid(), product, unreachableWarehouse, 100, today.AddDays(3)),
             new(Guid.NewGuid(), product, warehouse, 48, today.AddDays(3))];
+        // This scenario exercises future DO settlement; window boundaries have their own tests.
+        await Call<FSCM.Application.Features.WarehouseConfiguration.WarehouseConfigurationService,
+            FSCM.Application.Features.WarehouseConfiguration.ConfigurationResult>(s => s.UpdateConfigurationAsync(
+                DeliveryPreparationSettings.Key, "{\"enabled\":true,\"leadHours\":168,\"retryMinutes\":15}", op, default));
         var root = await Call<OrderService, OrderDetailResult>(s => s.CreateAsync(
             new(Guid.NewGuid(), retailer, null, null, null, "Delivery waves PostgreSQL", [new(product, 150)]), retailerUser, default, SystemRoles.Retailer));
         Assert.True(root.IsDemandOrder); Assert.Equal(0, root.FinalAmount);

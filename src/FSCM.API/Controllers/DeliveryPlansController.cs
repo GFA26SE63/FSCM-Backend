@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace FSCM.API.Controllers;
 
 [ApiController, Authorize, Route("api/v1/orders/{orderId:guid}/delivery-plan")]
-public sealed class DeliveryPlansController(DeliveryPlanningStore plans, OrderService orders) : ControllerBase
+public sealed class DeliveryPlansController(DeliveryPlanningStore plans, IDeliveryPreparationService preparation) : ControllerBase
 {
     [HttpGet]
     public Task<DeliveryPlanResult> Get(Guid orderId, CancellationToken ct) => plans.GetAsync(orderId, Actor(), Role(), ct);
@@ -31,8 +31,13 @@ public sealed class DeliveryPlansController(DeliveryPlanningStore plans, OrderSe
         plans.ApproveAsync(orderId, request.ExpectedVersion, Actor(), Role(), ct, request.WarningOverrideReason);
 
     [HttpPost("confirm")]
+    // The background sweep prepares confirmed waves without delaying the retailer's response.
     public Task<DeliveryPlanResult> Confirm(Guid orderId, DeliveryPlanVersion request, CancellationToken ct) =>
         plans.ConfirmAsync(orderId, request.ExpectedVersion, Actor(), Role(), ct, request.TermsAcknowledgement);
+
+    [HttpPost("prepare-ready")]
+    public Task<DeliveryPreparationBatch> PrepareReady(Guid orderId, CancellationToken ct) =>
+        preparation.PrepareReadyAsync(orderId, Actor(), Role(), ct);
 
     [HttpPost("holds/renew")]
     public Task<DeliveryPlanResult> RenewHold(Guid orderId, DeliveryPlanVersion request, CancellationToken ct) =>
@@ -43,26 +48,8 @@ public sealed class DeliveryPlansController(DeliveryPlanningStore plans, OrderSe
         plans.ReleaseHoldAsync(orderId, request.ExpectedVersion, request.Reason, Actor(), Role(), ct);
 
     [HttpPost("waves/{waveId:guid}/prepare")]
-    public async Task<DeliveryPlanResult> Prepare(Guid orderId, Guid waveId, DeliveryPlanVersion request, CancellationToken ct)
-    {
-        var executionId = await plans.PrepareAsync(orderId, waveId, request.ExpectedVersion, Actor(), Role(),
-            async (root, wave, lines, token) =>
-            {
-                var captured = await orders.CreateAsync(new(wave.Id, root.RetailerId, null,
-                    wave.DeliveryDate, root.DeliveryAddress, root.Note,
-                    lines.GroupBy(x => x.ProductId).Select(g => new CreateOrderLineData(g.Key, checked((int)g.Sum(x => x.Quantity)))).ToArray())
-                {
-                    Execution = new(root.Id, wave.Id, wave.WarehouseId!.Value,
-                        $"DO-{root.OrderCode}-{wave.Sequence:00}", root.ResponsibleSalesUserIdAtOrder, DeferAllocation: true)
-                }, root.CreatedByUserId, token, SystemRoles.Admin);
-                return captured.Id;
-            }, ct);
-        // Stock allocation owns a separate retryable transaction, after DO capture is durable.
-        var execution = await orders.GetAsync(executionId, Actor(), Role(), ct);
-        if (execution.Status is "Allocating" or "OutOfStock" or "AllocationFailed" or "AllocationConflict")
-            await orders.RetryAllocationAsync(execution.Id, execution.Version, Actor(), Role(), ct);
-        return await plans.GetAsync(orderId, Actor(), Role(), ct);
-    }
+    public Task<DeliveryPlanResult> Prepare(Guid orderId, Guid waveId, DeliveryPlanVersion request, CancellationToken ct) =>
+        preparation.PrepareAsync(orderId, waveId, request.ExpectedVersion, Actor(), Role(), ct);
 
     [HttpPost("waves/{waveId:guid}/approve-quote")]
     public Task<DeliveryPlanResult> ApproveQuote(Guid orderId, Guid waveId, DeliveryPlanVersion request, CancellationToken ct) =>

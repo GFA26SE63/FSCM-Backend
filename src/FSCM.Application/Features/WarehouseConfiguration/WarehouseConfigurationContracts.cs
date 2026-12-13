@@ -115,6 +115,7 @@ public static class BusinessConfigurationKeys
     public static readonly IReadOnlyDictionary<string, BusinessConfigurationDefinition> Supported =
         new Dictionary<string, BusinessConfigurationDefinition>(StringComparer.Ordinal)
         {
+            [FSCM.Application.Features.DeliveryWaves.DeliveryPreparationSettings.Key] = new("object", "Tự động chuẩn bị DO: thời gian chuẩn bị trước ngày giao và chu kỳ thử lại"),
             [FSCM.Application.Features.Identity.PasswordSecurityPolicy.Key] = new("object", "Quy tắc nhập sai mật khẩu và khóa tài khoản"),
             [EmailTemplates.FailedPasswordKey] = new("object", "Email cảnh báo nhập sai mật khẩu"),
             [EmailTemplates.AccountLockedKey] = new("object", "Email thông báo khóa tài khoản"),

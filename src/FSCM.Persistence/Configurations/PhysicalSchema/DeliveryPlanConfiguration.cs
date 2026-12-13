@@ -44,6 +44,7 @@ public sealed class DeliveryWaveConfiguration : IEntityTypeConfiguration<Deliver
         b.Property(x => x.BookingReference).HasMaxLength(100);
         b.Property(x => x.BookingKey).HasMaxLength(240);
         b.Property(x => x.CancellationReason).HasMaxLength(1000);
+        b.Property(x => x.PreparationError).HasMaxLength(1000);
         b.HasIndex(x => x.BookingKey).IsUnique().HasFilter("\"BookingKey\" IS NOT NULL");
         b.Property(x => x.Version).IsConcurrencyToken();
         b.HasIndex(x => new { x.DeliveryPlanId, x.Sequence }).IsUnique();

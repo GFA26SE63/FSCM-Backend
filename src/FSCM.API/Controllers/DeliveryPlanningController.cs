@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace FSCM.API.Controllers;
 
 [ApiController, Authorize, Route("api/v1/delivery-planning")]
-public sealed class DeliveryPlanningController(DeliveryPlanningStore plans) : ControllerBase
+public sealed class DeliveryPlanningController(DeliveryPlanningStore plans, IDeliveryPreparationService preparation) : ControllerBase
 {
     [HttpGet("batches")]
     public Task<IReadOnlyCollection<DeliveryPlanningBatch>> Batches(CancellationToken ct) =>
@@ -29,4 +29,8 @@ public sealed class DeliveryPlanningController(DeliveryPlanningStore plans) : Co
             throw OrderOperationException.Forbidden("Tài khoản không hợp lệ.");
         return new { processed = await plans.AllocateQueuedNowAsync(actor, User.FindFirstValue(ClaimTypes.Role) ?? "", ct) };
     }
+
+    [HttpPost("prepare-ready")]
+    public Task<DeliveryPreparationBatch> PrepareReady(CancellationToken ct) => preparation.PrepareReadyAsync(null,
+        Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), User.FindFirstValue(ClaimTypes.Role) ?? "", ct);
 }

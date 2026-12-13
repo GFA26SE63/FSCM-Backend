@@ -27,7 +27,7 @@ public static class DeliveryWaveRules
 
     public static void RequirePreparation(DeliveryPlan plan, DeliveryWave wave)
     {
-        if (plan.Status != "Confirmed" || !wave.WarehouseId.HasValue || !wave.DeliveryDate.HasValue)
+        if (plan.Status != "Confirmed" || plan.RequiresReconfirmation || !wave.WarehouseId.HasValue || !wave.DeliveryDate.HasValue)
             throw OrderOperationException.Conflict("Cần retailer xác nhận lịch và xác định kho/ngày giao trước khi chuẩn bị DO.");
     }
 
