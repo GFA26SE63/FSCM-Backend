@@ -12,6 +12,10 @@ existing constraints remain unchanged.
 | jobs.inventory_outbox | enabled; pollIntervalSeconds (1–300); batchSize (1–500) |
 | jobs.order_deadline | enabled; pollIntervalMinutes (1–60); prepaidPaymentWindowDays (1–30) |
 | jobs.allocation_recovery | enabled; existing fixed 1-minute recovery interval |
+| jobs.production_planning | `enabled` and `period` (`month` or `year`). Only Admin can change this job. |
+
+Migration `20261214063801_AddProductionPlans` enables monthly [production planning](ProductionPlanning.md).
+The worker checks for a missing plan at startup, on re-enable or a period change, and once per Vietnam calendar day.
 
 Read with GraphQL businessConfigurations, under the existing BusinessConfigurations.List
 operation policy. Full results require Admin or the config screen grant; other callers receive

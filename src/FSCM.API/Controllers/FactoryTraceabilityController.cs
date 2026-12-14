@@ -1,8 +1,10 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using FSCM.Application.Features.ProductionPlanning;
 using FSCM.Domain.Authorization;
 using FSCM.Persistence.DbContexts;
+using FSCM.Persistence.ProductionPlanning;
 using FSCM.Persistence.WarehouseWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -42,6 +44,24 @@ public sealed class FactoryTraceabilityController(FactoryTraceabilityService ser
             .OrderBy(product => product.Id)
             .Select(product => new FactorySkuMasterItem(product.Id, product.Sku, product.Name, product.Status,
                 product.ShelfLifeHours, product.UpdatedAt)).ToArrayAsync(ct);
+    }
+
+    [AllowAnonymous]
+    [HttpGet("production-schedules")]
+    public async Task<ActionResult<FactoryScheduleItem[]>> ProductionSchedules([FromQuery] DateOnly from,
+        [FromQuery] DateOnly to, [FromServices] ProductionPlanService planning, CancellationToken ct)
+    {
+        if (!HasIntegrationKey()) return Unauthorized();
+        return await planning.ScheduleAsync(from, to, ct);
+    }
+
+    [AllowAnonymous]
+    [HttpGet("production-schedules/active")]
+    public async Task<ActionResult<FactoryScheduleFeed>> ActiveProductionSchedules(
+        [FromServices] ProductionPlanService planning, CancellationToken ct)
+    {
+        if (!HasIntegrationKey()) return Unauthorized();
+        return await planning.ActiveScheduleAsync(ct);
     }
 
     private bool HasIntegrationKey()

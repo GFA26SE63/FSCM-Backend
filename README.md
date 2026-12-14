@@ -11,6 +11,8 @@ The solution follows Clean Architecture boundaries across API, Application, Doma
 - [FSCM Frontend](https://github.com/GFA26SE63/FSCM-Frontend)
 - [FSCM Mobile](https://github.com/GFA26SE63/FSCM-Mobile)
 
+See [Production planning](docs/ProductionPlanning.md) for the FSCM forecast, review workflow and read-only factory calendar.
+
 Cross-system architecture documentation is stored beside the local repositories under `FSCM/.docs` and `FSCM/.diagram`.
 
 ## Architecture and folder structure

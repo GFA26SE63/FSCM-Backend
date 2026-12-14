@@ -125,6 +125,7 @@ public static class BusinessConfigurationKeys
             [EmailTemplates.PasswordResetKey] = new("object", "Email đặt lại mật khẩu"),
             [FSCM.Application.Features.Identity.PasswordResetPolicy.Key] = new("object", "Quy tắc gửi email đặt lại mật khẩu"),
             [BackgroundJobSettings.AllocationRecoveryKey] = new("object", "Tự động phục hồi phân bổ bị gián đoạn"),
+            [BackgroundJobSettings.ProductionPlanningKey] = new("object", "Tự động lập kế hoạch sản xuất theo tháng hoặc năm"),
             [BackgroundJobSettings.DateTrackerKey] = new("object", "Lịch kiểm tra hạn sử dụng lô hàng"),
             [BackgroundJobSettings.InventoryOutboxKey] = new("object", "Xử lý thông báo lô hết hạn"),
             [BackgroundJobSettings.OrderDeadlineKey] = new("object", "Kiểm tra hạn báo giá và thanh toán trả trước"),

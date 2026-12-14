@@ -30,6 +30,7 @@ public sealed class RoleService(
         new ScreenFeatureDto(SystemScreenKeys.WarehouseTransfers, "Luân chuyển kho", "Quản lý điều chuyển hàng hóa giữa các kho nội bộ", "warehouse", "Kho vận"),
         new ScreenFeatureDto(SystemScreenKeys.Batches, "Quản lý lô hàng", "Theo dõi chi tiết số lô, hạn sử dụng, in mã QR và truy xuất nguồn gốc", "warehouse", "Kho vận"),
         new ScreenFeatureDto(SystemScreenKeys.WarehouseTrace, "Tra cứu kiện / thùng", "Quét mã QR tra cứu thông tin thùng hàng và lịch sử luân chuyển", "warehouse", "Kho vận"),
+        new ScreenFeatureDto(SystemScreenKeys.ProductionPlans, "Kế hoạch sản xuất", "Dự báo nhu cầu theo SKU và kho, lập và điều chỉnh lịch sản xuất", "warehouse", "Kho vận"),
         new ScreenFeatureDto(SystemScreenKeys.Readiness, "Điều phối giao hàng", "Chuẩn bị đơn hàng, phân công xe, tài xế và kế hoạch vận chuyển", "warehouse", "Kho vận"),
         new ScreenFeatureDto(SystemScreenKeys.BatchPromo, "Giảm giá theo HSD", "Thiết lập chính sách giảm giá linh hoạt cho các lô hàng cận hạn", "warehouse", "Kho vận"),
         new ScreenFeatureDto(SystemScreenKeys.Disposal, "Hủy hàng hết hạn", "Lập biên bản tiêu hủy, kiểm duyệt và xóa sổ hàng hư hại / hết date", "warehouse", "Kho vận"),
