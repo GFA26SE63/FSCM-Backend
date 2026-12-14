@@ -1,12 +1,18 @@
 namespace FSCM.Application.Features.ProductionPlanning;
 
+public sealed record ProductionSourceOrder(Guid OrderId, string OrderCode, DateTimeOffset AcceptedAt,
+    string? RetailerCode, string? RetailerName, string? Region, decimal Cartons);
+public sealed record ProductionOrderDetail(bool Reconstructed, ProductionSourceOrder[] Orders);
+
 // A confirmed order can be split across several lots at the same warehouse.
 public sealed record ProductionDemand(DateOnly Month, Guid ProductId, string Sku, string ProductName,
-    Guid WarehouseId, string WarehouseCode, string WarehouseName, int OrderCount, decimal OrderedCartons);
+    Guid WarehouseId, string WarehouseCode, string WarehouseName, int OrderCount, decimal OrderedCartons,
+    ProductionSourceOrder[]? Orders = null);
 
 public interface IProductionDemandReader
 {
-    Task<ProductionDemand[]> ReadAsync(DateOnly start, DateOnly endExclusive, CancellationToken ct);
+    Task<ProductionDemand[]> ReadAsync(DateOnly start, DateOnly endExclusive, CancellationToken ct,
+        Guid? productId = null, Guid? warehouseId = null);
 }
 
 public sealed record GenerateProductionPlan(string Period, DateOnly StartDate, DateOnly? HistoryStart = null);

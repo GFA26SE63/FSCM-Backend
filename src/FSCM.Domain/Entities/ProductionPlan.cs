@@ -40,6 +40,8 @@ public sealed class ProductionPlanLine
     public Guid WarehouseId { get; set; }
     public string WarehouseCode { get; set; } = "";
     public string WarehouseName { get; set; } = "";
+    // Legacy runs only captured totals. Null distinguishes them from a captured empty month.
+    public string? SourceOrdersJson { get; set; }
     public int OrderCount { get; set; }
     public decimal OrderedCartons { get; set; }
     public int SuggestedCartons { get; set; }

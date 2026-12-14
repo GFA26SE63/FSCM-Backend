@@ -29,6 +29,7 @@ public sealed class ProductionPlanLineConfiguration : IEntityTypeConfiguration<P
         builder.ToTable("PRODUCTION_PLAN_LINE", t => t.HasCheckConstraint("CK_PRODUCTION_PLAN_LINE_Quantities",
             "\"PlannedCartons\" >= 0 AND \"OrderedCartons\" >= 0 AND \"OrderCount\" >= 0 AND \"SuggestedCartons\" >= 0"));
         builder.HasKey(x => new { x.PlanId, x.Month, x.ProductId, x.WarehouseId });
+        builder.Property(x => x.SourceOrdersJson).HasColumnType("jsonb");
         builder.Property(x => x.OrderedCartons).HasPrecision(18, 3);
         builder.HasOne<ProductionPlan>().WithMany().HasForeignKey(x => x.PlanId);
     }

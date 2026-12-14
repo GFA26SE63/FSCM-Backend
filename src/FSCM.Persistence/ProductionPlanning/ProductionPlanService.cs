@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text.Json;
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.ProductionPlanning;
 using FSCM.Domain.Entities;
@@ -33,6 +34,38 @@ public sealed partial class ProductionPlanService(AppDbContext db, IProductionDe
                 x.WarehouseId, x.WarehouseCode, x.WarehouseName, x.OrderCount, x.OrderedCartons,
                 x.SuggestedCartons, x.PlannedCartons, x.PreviousCartons, x.DailyCartons)).ToArrayAsync(ct);
         return new(Summary(plan, monthly), items);
+    }
+
+    public async Task<ProductionOrderDetail> OrdersAsync(Guid id, Guid productId, Guid warehouseId, DateOnly? month,
+        CancellationToken ct)
+    {
+        // The caller can only inspect a pair actually recorded in this plan.
+        // Derive the history window from its lines, never from a client-provided date range.
+        var rows = await Lines.AsNoTracking()
+            .Where(x => x.PlanId == id && x.ProductId == productId && x.WarehouseId == warehouseId &&
+                        (month == null || x.Month == month))
+            .Select(x => new { x.HistoryMonth, x.OrderCount, x.SourceOrdersJson }).ToArrayAsync(ct);
+        if (rows.Length == 0) throw InventoryOperationException.NotFound("Không tìm thấy dòng kế hoạch.");
+
+        var orders = new List<ProductionSourceOrder>();
+        var missing = new HashSet<DateOnly>();
+        foreach (var line in rows)
+        {
+            if (line.OrderCount == 0) continue;
+            if (line.SourceOrdersJson is null) missing.Add(line.HistoryMonth);
+            else orders.AddRange(JsonSerializer.Deserialize<ProductionSourceOrder[]>(line.SourceOrdersJson)!);
+        }
+        if (missing.Count > 0)
+        {
+            // Runs created before snapshots are read-only. Never rewrite a published
+            // plan or claim that a fresh lookup is the exact historical membership.
+            var legacy = await demand.ReadAsync(missing.Min(), missing.Max().AddMonths(1), ct, productId, warehouseId);
+            foreach (var row in legacy.Where(x => x.ProductId == productId && x.WarehouseId == warehouseId &&
+                                                 missing.Contains(x.Month)))
+                orders.AddRange(row.Orders ?? []);
+        }
+        return new(missing.Count > 0, orders.OrderByDescending(x => x.AcceptedAt)
+            .ThenBy(x => x.OrderCode).ThenBy(x => x.OrderId).ToArray());
     }
 
     public async Task<FactoryScheduleItem[]> ScheduleAsync(DateOnly from, DateOnly to, CancellationToken ct)

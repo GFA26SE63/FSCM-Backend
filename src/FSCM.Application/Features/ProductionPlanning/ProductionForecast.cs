@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FSCM.Application.Features.Inventory;
 using FSCM.Domain.Entities;
 
@@ -54,6 +55,8 @@ public static class ProductionForecast
                     PlanId = plan.Id, Month = month, HistoryMonth = sourceMonth,
                     ProductId = pair.ProductId, Sku = pair.Sku, ProductName = pair.ProductName,
                     WarehouseId = pair.WarehouseId, WarehouseCode = pair.WarehouseCode, WarehouseName = pair.WarehouseName,
+                    SourceOrdersJson = source is null ? "[]" :
+                        source.Orders is null ? null : JsonSerializer.Serialize(source.Orders),
                     OrderCount = source?.OrderCount ?? 0, OrderedCartons = ordered, SuggestedCartons = suggested
                 };
                 Distribute(line, suggested);

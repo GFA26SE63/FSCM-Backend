@@ -27,6 +27,14 @@ public sealed class ProductionPlansController(ProductionPlanService service) : C
         return service.GetAsync(id, ct);
     }
 
+    [HttpGet("{id:guid}/orders")]
+    public Task<ProductionOrderDetail> Orders(Guid id, [FromQuery] Guid productId, [FromQuery] Guid warehouseId,
+        [FromQuery] DateOnly? month, CancellationToken ct)
+    {
+        Actor();
+        return service.OrdersAsync(id, productId, warehouseId, month, ct);
+    }
+
     [HttpPost]
     public Task<ProductionPlanDetail> Generate(GenerateProductionPlan request, CancellationToken ct) =>
         service.GenerateAsync(request, Actor(), ct);

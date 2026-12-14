@@ -43,6 +43,11 @@ public sealed class ProductionPlanWorkflowTests
                 .Select(x => x.PermissionKey).ToArrayAsync();
             Assert.Contains(SystemScreenKeys.ProductionPlans, grants);
             Assert.Contains("api:ProductionPlans.Adjust", grants);
+            Assert.Contains("api:ProductionPlans.Orders", grants);
+            var adminRoleId = await db.RoleDefinitionRecords
+                .Where(x => x.IsSystem && x.Code == SystemRoles.Admin).Select(x => x.Id).SingleAsync();
+            Assert.True(await db.RolePermissionRecords.AnyAsync(x => x.RoleId == adminRoleId &&
+                x.PermissionKey == "api:ProductionPlans.Orders"));
             Assert.DoesNotContain("api:ProductionPlans.Approve", grants);
             Assert.DoesNotContain("api:ProductionPlans.Reject", grants);
             var clock = new TestClock();
@@ -107,9 +112,26 @@ public sealed class ProductionPlanWorkflowTests
             });
             var line = Assert.Single(initial.Lines);
             Assert.Equal(3, line.OrderCount);
+            string Orders(Guid planId, DateOnly? productionMonth = null, Guid? warehouseId = null) =>
+                $"{Path}/{planId}/orders?productId={line.ProductId}&warehouseId={warehouseId ?? line.WarehouseId}" +
+                (productionMonth.HasValue ? $"&month={productionMonth:yyyy-MM-dd}" : "");
+            var original = (await planner.GetFromJsonAsync<ProductionOrderDetail>(Orders(first, month)))!;
+            Assert.False(original.Reconstructed);
+            Assert.Equal(line.OrderCount, original.Orders.Length);
+            Assert.Equal(line.OrderedCartons, original.Orders.Sum(x => x.Cartons));
+            Assert.Equal(original.Orders, (await admin.GetFromJsonAsync<ProductionOrderDetail>(Orders(first)))!.Orders);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await factory.GetAsync(Orders(first, month))).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync(Orders(first, month, Guid.NewGuid()))).StatusCode);
+            Assert.DoesNotContain("Retailer at order time", await factory.GetStringAsync(feed));
+
+            // A proposal inherits the original evidence even if the source orders have since changed.
+            source.Cartons = 22;
             object Change(int qty) => new AdjustProductionPlan([new(month, line.ProductId, line.WarehouseId, qty)], "  Nhu cầu tăng  ");
             var proposal = await Run(planner, $"{Path}/{first}/adjust", Change(62));
             Assert.Equal(ProductionPlan.Pending, proposal.Run.Status);
+            var proposedOrders = (await planner.GetFromJsonAsync<ProductionOrderDetail>(Orders(proposal.Run.Id, month)))!;
+            Assert.False(proposedOrders.Reconstructed);
+            Assert.Equal(original.Orders, proposedOrders.Orders);
             Assert.Equal("Nhu cầu tăng", proposal.Run.Reason);
             Assert.Equal(HttpStatusCode.Forbidden, (await planner.PostAsJsonAsync($"{Path}/{proposal.Run.Id}/approve", new { })).StatusCode);
             Assert.Null(await Scheduled());
@@ -122,6 +144,7 @@ public sealed class ProductionPlanWorkflowTests
             Assert.Equal(ProductionPlan.Published, approved.Run.Status);
             Assert.NotNull(approved.Run.ReviewedAt);
             Assert.Equal(93, await VisibleCartons());
+            Assert.Equal(original.Orders, (await admin.GetFromJsonAsync<ProductionOrderDetail>(Orders(approved.Run.Id)))!.Orders);
             var updated = (await factory.GetFromJsonAsync<FactoryScheduleFeed>(feed))!;
             Assert.Equal(baseline.Lines.Select(x => (x.ScheduleId, x.DistributionId)),
                 updated.Lines.Select(x => (x.ScheduleId, x.DistributionId)));
@@ -136,6 +159,9 @@ public sealed class ProductionPlanWorkflowTests
             source.Cartons = 20;
             var rerun = await Run(admin, Path, new GenerateProductionPlan("month", month));
             Assert.Equal(20, await VisibleCartons());
+            var newOrders = (await admin.GetFromJsonAsync<ProductionOrderDetail>(Orders(rerun.Run.Id)))!;
+            Assert.Equal(20m, newOrders.Orders.Sum(x => x.Cartons));
+            Assert.Equal(original.Orders, (await planner.GetFromJsonAsync<ProductionOrderDetail>(Orders(first)))!.Orders);
             Assert.Equal(ProductionPlan.Superseded,
                 (await admin.GetFromJsonAsync<ProductionPlanDetail>($"{Path}/{waiting.Run.Id}"))!.Run.Status);
             var annual = await Run(admin, Path, new GenerateProductionPlan("year", month));
@@ -143,6 +169,17 @@ public sealed class ProductionPlanWorkflowTests
             Assert.Equal(11, annual.Run.ActiveMonths.Length);
             Assert.DoesNotContain(month, annual.Run.ActiveMonths);
             Assert.Equal(20 + 29, await VisibleCartons());
+            var fullYear = (await planner.GetFromJsonAsync<ProductionOrderDetail>(Orders(annual.Run.Id)))!;
+            Assert.False(fullYear.Reconstructed);
+            Assert.Equal(6, fullYear.Orders.Select(x => x.OrderId).Distinct().Count());
+            Assert.Equal(39m, fullYear.Orders.Sum(x => x.Cartons));
+            var february = (await admin.GetFromJsonAsync<ProductionOrderDetail>(Orders(annual.Run.Id, month.AddMonths(1))))!;
+            Assert.Equal(3, february.Orders.Length);
+            Assert.Equal(29m, february.Orders.Sum(x => x.Cartons));
+            Assert.All(february.Orders, x => Assert.Equal(annual.Run.HistoryStart.AddMonths(1),
+                DateOnly.FromDateTime(x.AcceptedAt.UtcDateTime)));
+            var noOrders = (await admin.GetFromJsonAsync<ProductionOrderDetail>(Orders(annual.Run.Id, month.AddMonths(2))))!;
+            Assert.Empty(noOrders.Orders);
             var zero = await Run(admin, $"{Path}/{rerun.Run.Id}/adjust", Change(0));
             Assert.Equal(0, zero.Run.PlannedCartons);
             var emptyMonth = (await factory.GetFromJsonAsync<FactoryScheduleFeed>(feed))!;
@@ -203,9 +240,20 @@ public sealed class ProductionPlanWorkflowTests
         private readonly Guid product = Guid.NewGuid(), warehouse = Guid.NewGuid();
         public int Cartons { get; set; } = 31;
 
-        public Task<ProductionDemand[]> ReadAsync(DateOnly start, DateOnly endExclusive, CancellationToken ct)
+        public Task<ProductionDemand[]> ReadAsync(DateOnly start, DateOnly endExclusive, CancellationToken ct,
+            Guid? productId = null, Guid? warehouseId = null)
         {
-            ProductionDemand Row(DateOnly date, int qty) => new(date, product, "ABC", "Bánh", warehouse, "A", "Kho A", 3, qty);
+            if (productId.HasValue && productId != product || warehouseId.HasValue && warehouseId != warehouse)
+                return Task.FromResult<ProductionDemand[]>([]);
+
+            ProductionDemand Row(DateOnly date, int qty)
+            {
+                var accepted = new DateTimeOffset(date.Year, date.Month, date.Day, 4, 0, 0, TimeSpan.Zero);
+                var orders = Enumerable.Range(1, 3).Select(i => new ProductionSourceOrder(Guid.NewGuid(),
+                    $"SO-{date:yyyyMM}-{i}", accepted.AddMinutes(i), "RTL", "Retailer at order time",
+                    "Region A", i == 3 ? qty - 2 : 1)).ToArray();
+                return new(date, product, "ABC", "Bánh", warehouse, "A", "Kho A", orders.Length, qty, orders);
+            }
             return Task.FromResult<ProductionDemand[]>(Cartons == 0 ? [] : start.AddMonths(1) == endExclusive
                 ? [Row(start, Cartons)] : [Row(start, 10), Row(start.AddMonths(1), 29)]);
         }

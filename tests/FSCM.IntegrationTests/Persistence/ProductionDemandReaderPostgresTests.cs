@@ -87,7 +87,8 @@ public sealed class ProductionDemandReaderPostgresTests
             Allocate(first, a, 10, AllocationInventoryStatuses.Released);
             Allocate(first, b, 10, AllocationInventoryStatuses.Tentative);
             AddWave(db, first, a, 10); // The current ledger wins.
-            Allocate(Line(start.AddDays(1), OrderStatuses.ConvertedToPo, 2), a, 2, AllocationInventoryStatuses.Reserved);
+            var reserved = Line(start.AddDays(1), OrderStatuses.ConvertedToPo, 2);
+            Allocate(reserved, a, 2, AllocationInventoryStatuses.Reserved);
             Allocate(Line(start.AddSeconds(-1), OrderStatuses.Completed, 5), a, 5);
             Allocate(Line(start.AddMonths(2), OrderStatuses.Completed, 5), a, 5);
             Allocate(Line(start, OrderStatuses.Quoted, 5), a, 5);
@@ -95,7 +96,8 @@ public sealed class ProductionDemandReaderPostgresTests
             var stopped = Allocate(Line(start, OrderStatuses.Delivered, 5), a, 5, AllocationInventoryStatuses.Reserved);
             db.Add(new Reservation { Id = Guid.NewGuid(), AllocationId = stopped.Id, BatchId = a.Id, Quantity = 5,
                 Status = ReservationStatuses.Released });
-            AddWave(db, Line(start.AddMonths(1), OrderStatuses.Delivered, 7), a, 7);
+            var legacy = Line(start.AddMonths(1), OrderStatuses.Delivered, 7);
+            AddWave(db, legacy, a, 7);
             await db.SaveChangesAsync();
 
             var reader = new ProductionDemandReader(db);
@@ -108,9 +110,22 @@ public sealed class ProductionDemandReaderPostgresTests
             Assert.Contains(rows, r => r.Month == jan && r.WarehouseId == b.WarehouseId && r.OrderCount == 1 && r.OrderedCartons == 4);
             Assert.Contains(rows, r => r.Month == feb && r.WarehouseId == a.WarehouseId && r.OrderCount == 1 && r.OrderedCartons == 7);
 
+            var wave = Assert.Single(rows, r => r.Month == feb);
+            var waveOrder = Assert.Single(wave.Orders!);
+            Assert.Equal(legacy.SalesOrderId, waveOrder.OrderId);
+            Assert.Equal(7m, waveOrder.Cartons);
+            Assert.Equal(start.AddMonths(1), waveOrder.AcceptedAt);
+
             // A single customer demand order ships across two warehouses via three DOs.
             // Quote rejections, withdrawn roots and orders outside January must not count.
             var root = Line(start, OrderStatuses.Allocating, 15, demand: true);
+            var rootOrder = db.SalesOrderRecords.Local.Single(x => x.Id == root.SalesOrderId);
+            rootOrder.RetailerCodeSnapshot = "RT-AT-ORDER";
+            rootOrder.RetailerNameSnapshot = "Original retailer name";
+            var regionName = await (from retailer in db.RetailerRecords
+                                    join region in db.RegionRecords on retailer.RegionId equals region.Id
+                                    where retailer.Id == rootOrder.RetailerId
+                                    select region.Name).SingleAsync();
             var later = start.AddMonths(1);
             Allocate(Line(start, OrderStatuses.Completed, 2, parent: root, source: a), a, 2);
             Allocate(Line(later, OrderStatuses.Delivering, 3, parent: root, source: a), a, 3);
@@ -128,6 +143,22 @@ public sealed class ProductionDemandReaderPostgresTests
             Assert.Contains(january, r => r.WarehouseId == b.WarehouseId && r.OrderCount == 2 && r.OrderedCartons == 8);
             Assert.Equal(7, Assert.Single(await reader.ReadAsync(feb, feb.AddMonths(1), default)).OrderedCartons);
 
+            var filtered = Assert.Single(await reader.ReadAsync(jan, feb, default, product.Id, a.WarehouseId));
+            var byOrder = filtered.Orders!.ToDictionary(x => x.OrderId);
+            Assert.Equal(3, byOrder.Count);
+            Assert.Equal(6m, byOrder[first.SalesOrderId].Cartons);
+            Assert.Equal(2m, byOrder[reserved.SalesOrderId].Cartons);
+            var original = byOrder[root.SalesOrderId];
+            Assert.Equal(5m, original.Cartons);
+            Assert.Equal(start, original.AcceptedAt);
+            Assert.Equal(rootOrder.OrderCode, original.OrderCode);
+            Assert.Equal(rootOrder.RetailerCodeSnapshot, original.RetailerCode);
+            Assert.Equal(rootOrder.RetailerNameSnapshot, original.RetailerName);
+            Assert.Equal(regionName, original.Region);
+            var other = Assert.Single(january, r => r.WarehouseId == b.WarehouseId);
+            Assert.Equal(4m, Assert.Single(other.Orders!, x => x.OrderId == root.SalesOrderId).Cartons);
+            Assert.DoesNotContain(other.Orders!, x => x.OrderId == withdrawn.SalesOrderId);
+
             // Exercise the registered reader through generation and the factory projection.
             var admin = await db.UserAccountRecords.FirstAsync(x => x.Role == SystemRoles.Admin);
             var planner = scope.ServiceProvider.GetRequiredService<ProductionPlanService>();
@@ -140,6 +171,22 @@ public sealed class ProductionDemandReaderPostgresTests
             Assert.Equal(13, production.Where(x => x.WarehouseId == a.WarehouseId).Sum(x => x.CartonCount));
             Assert.Equal(8, production.Where(x => x.WarehouseId == b.WarehouseId).Sum(x => x.CartonCount));
 
+            var frozen = await planner.OrdersAsync(result.Run.Id, product.Id, a.WarehouseId, targetMonth, default);
+            Assert.False(frozen.Reconstructed);
+            Assert.Equal(byOrder.Values.OrderBy(x => x.OrderId), frozen.Orders.OrderBy(x => x.OrderId));
+
+            // A plan made before order snapshots were available only has totals. Its history
+            // month differs from the selected production month and must be used for lookup.
+            var cleared = await db.Set<ProductionPlanLine>()
+                .Where(x => x.PlanId == result.Run.Id && x.WarehouseId == b.WarehouseId)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.SourceOrdersJson, (string?)null));
+            Assert.Equal(1, cleared);
+            db.ChangeTracker.Clear();
+            var rebuilt = await planner.OrdersAsync(result.Run.Id, product.Id, b.WarehouseId, targetMonth, default);
+            Assert.True(rebuilt.Reconstructed);
+            Assert.Equal(other.Orders!.OrderBy(x => x.OrderId), rebuilt.Orders.OrderBy(x => x.OrderId));
+            Assert.Equal(8m, rebuilt.Orders.Sum(x => x.Cartons));
+
             (await db.WarehouseRecords.SingleAsync(x => x.Id == a.WarehouseId)).IsActive = false;
             await db.SaveChangesAsync();
             Assert.Equal(b.WarehouseId, Assert.Single(await reader.ReadAsync(jan, feb, default)).WarehouseId);
@@ -147,6 +194,12 @@ public sealed class ProductionDemandReaderPostgresTests
             await db.SaveChangesAsync();
             Assert.Empty(await reader.ReadAsync(jan, feb, default));
             Assert.Equal(21, (await planner.GetAsync(result.Run.Id, default)).Run.PlannedCartons);
+            var archived = await planner.OrdersAsync(result.Run.Id, product.Id, a.WarehouseId, targetMonth, default);
+            Assert.False(archived.Reconstructed);
+            Assert.Equal(frozen.Orders, archived.Orders);
+            var legacyAfterArchive = await planner.OrdersAsync(result.Run.Id, product.Id, b.WarehouseId, null, default);
+            Assert.True(legacyAfterArchive.Reconstructed);
+            Assert.Equal(rebuilt.Orders, legacyAfterArchive.Orders);
         }
         finally
         {

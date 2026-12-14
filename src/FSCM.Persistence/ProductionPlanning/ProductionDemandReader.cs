@@ -14,7 +14,8 @@ public sealed class ProductionDemandReader(AppDbContext db) : IProductionDemandR
     private static DateTimeOffset MidnightUtc(DateOnly date) =>
         new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(VietnamHours)).ToUniversalTime();
 
-    public Task<ProductionDemand[]> ReadAsync(DateOnly start, DateOnly endExclusive, CancellationToken ct)
+    public async Task<ProductionDemand[]> ReadAsync(DateOnly start, DateOnly endExclusive, CancellationToken ct,
+        Guid? productId = null, Guid? warehouseId = null)
     {
         var since = MidnightUtc(start);
         var until = MidnightUtc(endExclusive);
@@ -49,21 +50,46 @@ public sealed class ProductionDemandReader(AppDbContext db) : IProductionDemandR
                   o.Status == OrderStatuses.Issued || o.Status == OrderStatuses.Delivering ||
                   o.Status == OrderStatuses.Delivered || o.Status == OrderStatuses.Completed
             join line in db.SalesOrderLineRecords on o.Id equals line.SalesOrderId
-            join p in db.ProductRecords on line.ProductId equals p.Id
             join a in current.Concat(legacy) on line.Id equals a.SalesOrderLineId
-            join w in db.WarehouseRecords on a.WarehouseId equals w.Id
-            where p.Status == ProductStatuses.Published && w.IsActive
-            let local = root.AcceptedAt.UtcDateTime.AddHours(VietnamHours)
-            group new { root.Id, a.Cartons } by new
-            {
-                local.Year, local.Month, line.ProductId, p.Sku, ProductName = p.Name,
-                a.WarehouseId, w.Code, WarehouseName = w.Name
-            } into g
-            orderby g.Key.Year, g.Key.Month, g.Key.Sku, g.Key.Code
-            select new ProductionDemand(new DateOnly(g.Key.Year, g.Key.Month, 1),
-                g.Key.ProductId, g.Key.Sku, g.Key.ProductName, g.Key.WarehouseId, g.Key.Code, g.Key.WarehouseName,
-                g.Select(x => x.Id).Distinct().Count(), g.Sum(x => x.Cartons));
+            where (!productId.HasValue || line.ProductId == productId) &&
+                  (!warehouseId.HasValue || a.WarehouseId == warehouseId)
+            group a.Cartons by new { RootId = root.Id, line.ProductId, a.WarehouseId } into g
+            select new { g.Key.RootId, g.Key.ProductId, g.Key.WarehouseId, Cartons = g.Sum() };
 
-        return demand.ToArrayAsync(ct);
+        // Aggregate before joining metadata. The row count and quantity come from
+        // exactly the same per-SO contributions exposed to planners.
+        var entries =
+            from d in demand
+            join root in db.SalesOrderRecords on d.RootId equals root.Id
+            join p in db.ProductRecords on d.ProductId equals p.Id
+            join w in db.WarehouseRecords on d.WarehouseId equals w.Id
+            // A historical pair may have been deactivated after the run.
+            where (productId.HasValue || p.Status == ProductStatuses.Published) && (warehouseId.HasValue || w.IsActive)
+            join retailer in db.RetailerRecords on root.RetailerId equals retailer.Id into retailers
+            from retailer in retailers.DefaultIfEmpty()
+            join area in db.RegionRecords on retailer.RegionId equals area.Id into areas
+            from area in areas.DefaultIfEmpty()
+            orderby root.AcceptedAt descending, root.OrderCode, root.Id
+            select new
+            {
+                d.ProductId, p.Sku, ProductName = p.Name, d.WarehouseId, w.Code, WarehouseName = w.Name,
+                root.Id, root.OrderCode, root.AcceptedAt, root.RetailerCodeSnapshot, root.RetailerNameSnapshot,
+                RetailerCode = retailer.Code, RetailerName = retailer.Name, Region = area.Name, d.Cartons
+            };
+
+        var rows = await entries.ToArrayAsync(ct);
+        return rows.GroupBy(row =>
+        {
+            var local = row.AcceptedAt.UtcDateTime.AddHours(VietnamHours);
+            return new { Month = new DateOnly(local.Year, local.Month, 1), row.ProductId, row.Sku, row.ProductName,
+                row.WarehouseId, row.Code, row.WarehouseName };
+        }).OrderBy(g => g.Key.Month).ThenBy(g => g.Key.Sku).ThenBy(g => g.Key.Code)
+            .Select(g => new ProductionDemand(g.Key.Month, g.Key.ProductId, g.Key.Sku, g.Key.ProductName,
+                g.Key.WarehouseId, g.Key.Code, g.Key.WarehouseName, g.Count(), g.Sum(x => x.Cartons),
+                g.Select(x => new ProductionSourceOrder(x.Id, x.OrderCode, x.AcceptedAt,
+                    string.IsNullOrWhiteSpace(x.RetailerCodeSnapshot) ? x.RetailerCode : x.RetailerCodeSnapshot,
+                    string.IsNullOrWhiteSpace(x.RetailerNameSnapshot) ? x.RetailerName : x.RetailerNameSnapshot,
+                    x.Region, x.Cartons)).ToArray()))
+            .ToArray();
     }
 }

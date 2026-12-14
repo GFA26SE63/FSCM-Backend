@@ -99,7 +99,7 @@ public static class ScreenOperationDependencies
         "InternalTransfers" => ["warehouse-transfers"],
         "GoodsReceipts" => ["warehouse-inbound"],
         "Inventory" or "InventoryLocks" => ["batches"],
-        "ProductionPlans" when action is "List" or "Get" or "Generate" or "Adjust" or "Approve" or "Reject" => [SystemScreenKeys.ProductionPlans],
+        "ProductionPlans" when action is "List" or "Get" or "Orders" or "Generate" or "Adjust" or "Approve" or "Reject" => [SystemScreenKeys.ProductionPlans],
         "FactoryTraceability" or "ProductionRecalls" => ["warehouse-trace"],
         "QrLabels" => role == SystemRoles.Sales ? ["mobile-sales-scan"]
             : role == SystemRoles.Retailer ? ["mobile-rt-scan"]
