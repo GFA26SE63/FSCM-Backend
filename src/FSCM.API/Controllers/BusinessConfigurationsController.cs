@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using FSCM.API.Contracts.WarehouseConfiguration;
+using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
 using Microsoft.AspNetCore.Authorization;
@@ -36,6 +37,7 @@ public sealed class BusinessConfigurationsController(WarehouseConfigurationServi
         if (request.Entries is null || request.Entries.Any(entry => entry is null ||
             entry.Value.ValueKind == System.Text.Json.JsonValueKind.Undefined))
             throw WarehouseConfigurationOperationException.Validation("Configuration entries and values are required.");
+        foreach (var entry in request.Entries) EnsurePlanningAccess(entry.Key);
         if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
             throw WarehouseConfigurationOperationException.Validation("Authenticated user identifier is invalid.");
         return service.UpdateConfigurationsAsync(request.Entries.Select(entry =>
@@ -49,9 +51,18 @@ public sealed class BusinessConfigurationsController(WarehouseConfigurationServi
     {
         if (request.Value.ValueKind == System.Text.Json.JsonValueKind.Undefined)
             throw WarehouseConfigurationOperationException.Validation("Configuration value is required.");
+        EnsurePlanningAccess(key);
         var rawUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (!Guid.TryParse(rawUserId, out var userId))
             throw WarehouseConfigurationOperationException.Validation("Authenticated user identifier is invalid.");
         return service.UpdateConfigurationAsync(key, request.Value.GetRawText(), userId, cancellationToken);
+    }
+
+    private void EnsurePlanningAccess(string key)
+    {
+        // Changing this job can publish a new schedule without a manual review.
+        if (string.Equals(key?.Trim(), BackgroundJobSettings.ProductionPlanningKey, StringComparison.OrdinalIgnoreCase)
+            && User.FindFirstValue(ClaimTypes.Role) != SystemRoles.Admin)
+            throw InventoryOperationException.Forbidden("Chỉ quản trị viên được cấu hình lập kế hoạch sản xuất tự động.");
     }
 }

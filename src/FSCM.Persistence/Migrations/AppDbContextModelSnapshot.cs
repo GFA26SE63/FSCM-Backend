@@ -3602,6 +3602,150 @@ namespace FSCM.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("FSCM.Domain.Entities.ProductionPlan", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("EndDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("HistoryEnd")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("HistoryStart")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Period")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<long>("PlannedCartons")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("RejectionReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTimeOffset?>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ReviewedBy")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("ReviewedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SkuCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("StartDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("WarehouseCount")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StartDate", "Period", "Revision")
+                        .IsUnique();
+
+                    b.HasIndex("StartDate", "Period", "Status")
+                        .IsUnique()
+                        .HasFilter("\"Status\" IN ('Pending', 'Published')");
+
+                    b.ToTable("PRODUCTION_PLAN", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_PRODUCTION_PLAN_Period", "\"Period\" IN ('month', 'year')");
+
+                            t.HasCheckConstraint("CK_PRODUCTION_PLAN_Status", "\"Status\" IN ('Pending', 'Published', 'Superseded', 'Rejected')");
+                        });
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.ProductionPlanLine", b =>
+                {
+                    b.Property<Guid>("PlanId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("Month")
+                        .HasColumnType("date");
+
+                    b.Property<Guid>("ProductId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("WarehouseId")
+                        .HasColumnType("uuid");
+
+                    b.PrimitiveCollection<int[]>("DailyCartons")
+                        .IsRequired()
+                        .HasColumnType("integer[]");
+
+                    b.Property<DateOnly>("HistoryMonth")
+                        .HasColumnType("date");
+
+                    b.Property<int>("OrderCount")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("OrderedCartons")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<int>("PlannedCartons")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("PreviousCartons")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ProductName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Sku")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("SuggestedCartons")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("WarehouseCode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("WarehouseName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("PlanId", "Month", "ProductId", "WarehouseId");
+
+                    b.ToTable("PRODUCTION_PLAN_LINE", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_PRODUCTION_PLAN_LINE_Quantities", "\"PlannedCartons\" >= 0 AND \"OrderedCartons\" >= 0 AND \"OrderCount\" >= 0 AND \"SuggestedCartons\" >= 0");
+                        });
+                });
+
             modelBuilder.Entity("FSCM.Domain.Entities.ProductionRecall", b =>
                 {
                     b.Property<Guid>("Id")
@@ -8186,6 +8330,15 @@ namespace FSCM.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ProductId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.ProductionPlanLine", b =>
+                {
+                    b.HasOne("FSCM.Domain.Entities.ProductionPlan", null)
+                        .WithMany()
+                        .HasForeignKey("PlanId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

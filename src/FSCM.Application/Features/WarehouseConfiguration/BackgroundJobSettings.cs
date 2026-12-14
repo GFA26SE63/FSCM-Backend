@@ -3,6 +3,7 @@ using System.Text.Json;
 namespace FSCM.Application.Features.WarehouseConfiguration;
 
 public sealed record AllocationRecoverySettings(bool Enabled);
+public sealed record ProductionPlanningSettings(bool Enabled, string Period);
 public sealed record DateTrackerSettings(bool Enabled, string TimeZone, string RunAtLocalTime);
 public sealed record InventoryOutboxSettings(bool Enabled, int PollIntervalSeconds, int BatchSize);
 public sealed record OrderDeadlineSettings(bool Enabled, int PollIntervalMinutes, int PrepaidPaymentWindowDays);
@@ -11,6 +12,7 @@ public sealed record OrderDeadlineSettings(bool Enabled, int PollIntervalMinutes
 public sealed class BackgroundJobSettings(IWarehouseConfigurationStore store)
 {
     public const string AllocationRecoveryKey = "jobs.allocation_recovery";
+    public const string ProductionPlanningKey = "jobs.production_planning";
     public const string DateTrackerKey = "jobs.date_tracker";
     public const string InventoryOutboxKey = "jobs.inventory_outbox";
     public const string OrderDeadlineKey = "jobs.order_deadline";
@@ -33,6 +35,10 @@ public sealed class BackgroundJobSettings(IWarehouseConfigurationStore store)
                 case AllocationRecoveryKey:
                     _ = value.Deserialize<AllocationRecoverySettings>(JsonOptions);
                     break;
+                case ProductionPlanningKey:
+                    if (value.Deserialize<ProductionPlanningSettings>(JsonOptions)?.Period is not ("month" or "year"))
+                        throw new FormatException();
+                    break;
                 case DateTrackerKey:
                     var date = value.Deserialize<DateTrackerSettings>(JsonOptions)!;
                     if (!TimeOnly.TryParseExact(date.RunAtLocalTime, "HH:mm", out _)) throw new FormatException();
@@ -52,6 +58,7 @@ public sealed class BackgroundJobSettings(IWarehouseConfigurationStore store)
             var properties = key switch
             {
                 AllocationRecoveryKey => new[] { "enabled" },
+                ProductionPlanningKey => new[] { "enabled", "period" },
                 DateTrackerKey => new[] { "enabled", "timeZone", "runAtLocalTime" },
                 InventoryOutboxKey => new[] { "enabled", "pollIntervalSeconds", "batchSize" },
                 _ => new[] { "enabled", "pollIntervalMinutes", "prepaidPaymentWindowDays" }

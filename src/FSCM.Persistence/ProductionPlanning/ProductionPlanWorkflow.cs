@@ -1,0 +1,176 @@
+using FSCM.Application.Features.Inventory;
+using FSCM.Application.Features.ProductionPlanning;
+using FSCM.Domain.Authorization;
+using FSCM.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
+
+namespace FSCM.Persistence.ProductionPlanning;
+
+public sealed partial class ProductionPlanService
+{
+    public async Task<ProductionPlanDetail> GenerateAsync(GenerateProductionPlan request, ProductionPlanner actor, CancellationToken ct)
+    {
+        EnsurePlanner(actor);
+        var id = await GenerateCoreAsync(request, actor, ct);
+        if (id is null) throw InventoryOperationException.Validation(
+            "Không có đơn đã xác nhận và phân bổ cho kho trong kỳ đối chiếu. Chọn kỳ khác để lập kế hoạch.");
+        return await GetAsync(id.Value, ct);
+    }
+
+    public Task<Guid?> GenerateNextAsync(string period, CancellationToken ct) =>
+        GenerateCoreAsync(new(period, ProductionForecast.Next(period, Today)), null, ct);
+
+    private Task<Guid?> GenerateCoreAsync(GenerateProductionPlan request, ProductionPlanner? actor, CancellationToken ct)
+    {
+        var plan = ProductionForecast.Period(request, Today);
+        return WriteAsync<Guid?>(async () =>
+        {
+            if (await Plans.AnyAsync(x => x.Id == plan.Id, ct)) return plan.Id;
+            // The scheduler never replaces a manual decision or a proposal under review.
+            if (actor is null && await Plans.AnyAsync(x => x.StartDate <= plan.StartDate && x.EndDate >= plan.EndDate &&
+                (x.Status == ProductionPlan.Published || x.Status == ProductionPlan.Pending ||
+                 x.Status == ProductionPlan.Rejected && x.Period == plan.Period), ct))
+                return null;
+            var history = await demand.ReadAsync(plan.HistoryStart, plan.HistoryEnd.AddDays(1), ct);
+            if (history.Length == 0) return null;
+            var lines = ProductionForecast.Build(plan, history);
+            await SaveRevisionAsync(plan, lines, actor, ct);
+            return plan.Id;
+        }, ct);
+    }
+
+    public async Task<ProductionPlanDetail> AdjustAsync(Guid id, AdjustProductionPlan request,
+        ProductionPlanner actor, CancellationToken ct)
+    {
+        EnsurePlanner(actor);
+        var reason = Reason(request.Reason);
+        var revisionId = Guid.NewGuid();
+        await WriteAsync(async () =>
+        {
+            if (await Plans.AnyAsync(x => x.Id == revisionId, ct)) return revisionId;
+            var plan = await FindAsync(id, ct);
+            if (plan.Status is not (ProductionPlan.Published or ProductionPlan.Pending) ||
+                await SamePeriod(plan).AnyAsync(x => x.Revision > plan.Revision && x.Status == ProductionPlan.Pending, ct))
+                throw Stale();
+            var lines = await Lines.AsNoTracking().Where(x => x.PlanId == id).ToArrayAsync(ct);
+            if (plan.Status == ProductionPlan.Pending) await CheckReviewWindowAsync(plan, lines, ct);
+            // Only detached data is edited. A failed validation cannot alter the published version.
+            foreach (var line in lines)
+            {
+                line.PlanId = revisionId;
+                if (plan.Status == ProductionPlan.Published) line.PreviousCartons = null;
+            }
+            ProductionForecast.Adjust(lines, request.Changes, Today, await OverridesAsync(plan, ct));
+            var revision = new ProductionPlan {
+                Id = revisionId, Period = plan.Period, StartDate = plan.StartDate, EndDate = plan.EndDate,
+                HistoryStart = plan.HistoryStart, HistoryEnd = plan.HistoryEnd, Reason = reason
+            };
+            await SaveRevisionAsync(revision, lines, actor, ct);
+            return revisionId;
+        }, ct);
+        return await GetAsync(revisionId, ct);
+    }
+
+    public async Task<ProductionPlanDetail> ReviewAsync(Guid id, ProductionPlanner actor, RejectProductionPlan? rejection,
+        CancellationToken ct)
+    {
+        if (actor.Role != SystemRoles.Admin)
+            throw InventoryOperationException.Forbidden("Chỉ quản trị viên được duyệt hoặc từ chối kế hoạch.");
+        await WriteAsync(async () =>
+        {
+            var plan = await Plans.SingleOrDefaultAsync(x => x.Id == id, ct)
+                ?? throw InventoryOperationException.NotFound("Không tìm thấy lần lập kế hoạch.");
+            if (plan.Status != ProductionPlan.Pending) throw Stale();
+            if (rejection is null)
+            {
+                var lines = await Lines.AsNoTracking().Where(x => x.PlanId == id).ToArrayAsync(ct);
+                await CheckReviewWindowAsync(plan, lines, ct);
+                await SupersedeAsync(plan, ProductionPlan.Published, ct);
+                plan.Status = ProductionPlan.Published;
+            }
+            else
+            {
+                plan.RejectionReason = Reason(rejection.Reason);
+                plan.Status = ProductionPlan.Rejected;
+            }
+            plan.ReviewedAt = clock.GetUtcNow();
+            plan.ReviewedByUserId = actor.Id;
+            plan.ReviewedBy = actor.Name;
+            await db.SaveChangesAsync(ct);
+            return id;
+        }, ct);
+        return await GetAsync(id, ct);
+    }
+
+    private async Task CheckReviewWindowAsync(ProductionPlan plan, ProductionPlanLine[] lines, CancellationToken ct)
+    {
+        var today = Today;
+        if (plan.StartDate <= today)
+        {
+            // In a running year a proposal may only replace future months. Compare
+            // against the actual publication, including changes across pending revisions.
+            var current = await SamePeriod(plan).SingleOrDefaultAsync(x => x.Status == ProductionPlan.Published, ct);
+            if (plan.Reason is null || current is null || plan.HistoryStart != current.HistoryStart ||
+                plan.EndDate <= today) throw Stale();
+            var prior = await Lines.AsNoTracking().Where(x => x.PlanId == current.Id && x.Month <= today)
+                .ToDictionaryAsync(x => (x.Month, x.ProductId, x.WarehouseId), ct);
+            var started = lines.Where(x => x.Month <= today).ToArray();
+            if (started.Length != prior.Count || started.Any(x =>
+                !prior.TryGetValue((x.Month, x.ProductId, x.WarehouseId), out var published) ||
+                !x.DailyCartons.SequenceEqual(published.DailyCartons)))
+                throw Stale();
+        }
+        var overridden = await OverridesAsync(plan, ct);
+        if (lines.Any(x => x.PreviousCartons.HasValue && overridden.Contains(x.Month))) throw Stale();
+    }
+
+    private async Task SaveRevisionAsync(ProductionPlan plan, ProductionPlanLine[] lines, ProductionPlanner? actor, CancellationToken ct)
+    {
+        plan.Revision = 1 + (await SamePeriod(plan).MaxAsync(x => (int?)x.Revision, ct) ?? 0);
+        plan.Status = actor?.Role == SystemRoles.Operator ? ProductionPlan.Pending : ProductionPlan.Published;
+        plan.CreatedAt = clock.GetUtcNow();
+        plan.CreatedByUserId = actor?.Id;
+        plan.CreatedBy = actor?.Name ?? "Hệ thống";
+        plan.SkuCount = lines.Select(x => x.ProductId).Distinct().Count();
+        plan.WarehouseCount = lines.Select(x => x.WarehouseId).Distinct().Count();
+        plan.PlannedCartons = lines.Sum(x => (long)x.PlannedCartons);
+        await SupersedeAsync(plan, ProductionPlan.Pending, ct);
+        if (plan.Status == ProductionPlan.Published) await SupersedeAsync(plan, ProductionPlan.Published, ct);
+        Plans.Add(plan);
+        Lines.AddRange(lines);
+        await db.SaveChangesAsync(ct);
+    }
+
+    private IQueryable<ProductionPlan> SamePeriod(ProductionPlan plan) =>
+        Plans.Where(x => x.Period == plan.Period && x.StartDate == plan.StartDate);
+
+    private Task<int> SupersedeAsync(ProductionPlan plan, string status, CancellationToken ct) =>
+        SamePeriod(plan).Where(x => x.Status == status)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, ProductionPlan.Superseded), ct);
+
+    private Task<T> WriteAsync<T>(Func<Task<T>> action, CancellationToken ct) =>
+        db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            // Different API instances can run the monthly job, a re-run and a review
+            // simultaneously. Serialize only plan writes, including month/year overlaps.
+            await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(61811420261214)", ct);
+            var result = await action();
+            await tx.CommitAsync(ct);
+            return result;
+        });
+
+    private static void EnsurePlanner(ProductionPlanner actor)
+    {
+        if (actor.Role is not (SystemRoles.Admin or SystemRoles.Operator))
+            throw InventoryOperationException.Forbidden("Tài khoản không được lập kế hoạch sản xuất.");
+    }
+
+    private static string Reason(string? reason) =>
+        !string.IsNullOrWhiteSpace(reason) && reason.Trim().Length <= 500 ? reason.Trim() :
+            throw InventoryOperationException.Validation("Nhập lý do từ 1 đến 500 ký tự.");
+
+    private static InventoryOperationException Stale() =>
+        InventoryOperationException.Conflict("Kế hoạch đã thay đổi hoặc kỳ cần điều chỉnh đã bắt đầu. Tải lại danh sách.");
+}

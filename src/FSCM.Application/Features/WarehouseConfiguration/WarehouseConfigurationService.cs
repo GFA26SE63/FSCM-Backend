@@ -484,6 +484,7 @@ public sealed partial class WarehouseConfigurationService(
                 EmailTemplates.ParseAndValidate(key, value);
                 break;
             case BackgroundJobSettings.AllocationRecoveryKey:
+            case BackgroundJobSettings.ProductionPlanningKey:
             case BackgroundJobSettings.DateTrackerKey:
             case BackgroundJobSettings.InventoryOutboxKey:
             case BackgroundJobSettings.OrderDeadlineKey:

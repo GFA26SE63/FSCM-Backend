@@ -120,6 +120,9 @@ public sealed class WarehouseConfigurationServiceTests
     [InlineData(BackgroundJobSettings.OrderDeadlineKey, """{"enabled":true,"pollIntervalMinutes":5,"prepaidPaymentWindowDays":0}""")]
     [InlineData(BackgroundJobSettings.OrderDeadlineKey, """{"enabled":true,"pollIntervalMinutes":5}""")]
     [InlineData(BackgroundJobSettings.AllocationRecoveryKey, """{"enabled":"true"}""")]
+    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true,"period":"week"}""")]
+    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true}""")]
+    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"period":"year"}""")]
     public async Task Invalid_job_settings_are_rejected_before_any_version_is_written(string key, string json)
     {
         var fixture = new Fixture();
@@ -128,6 +131,18 @@ public sealed class WarehouseConfigurationServiceTests
                 new(BusinessConfigurationKeys.OrderStepCartons, "2"), new(key, json)
             ], Guid.NewGuid(), default));
         Assert.Empty(fixture.Store.Configurations);
+    }
+
+    [Fact]
+    public async Task Production_planning_can_switch_period_and_be_disabled_live()
+    {
+        var fixture = new Fixture();
+        var reader = new BackgroundJobSettings(fixture.Store);
+        var key = BackgroundJobSettings.ProductionPlanningKey;
+        await fixture.Service.UpdateConfigurationAsync(key, """{"enabled":true,"period":"month"}""", Guid.NewGuid(), default);
+        Assert.Equal(new ProductionPlanningSettings(true, "month"), await reader.ReadAsync<ProductionPlanningSettings>(key, default));
+        await fixture.Service.UpdateConfigurationAsync(key, """{"enabled":false,"period":"year"}""", Guid.NewGuid(), default);
+        Assert.Equal(new ProductionPlanningSettings(false, "year"), await reader.ReadAsync<ProductionPlanningSettings>(key, default));
     }
 
     [Fact]

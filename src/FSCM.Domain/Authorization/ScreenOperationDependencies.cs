@@ -16,6 +16,7 @@ public static class ScreenOperationDependencies
         // Role saves derive API grants from this table. Counting must not implicitly
         // delegate review; a deliberate persisted mapping can delegate it later.
         return SystemRoles.All.SelectMany(role => dependencies
+            .Where(mapping => role == SystemRoles.Admin || mapping.Api is not ("api:ProductionPlans.Approve" or "api:ProductionPlans.Reject"))
             .Where(mapping => role == SystemRoles.Admin || mapping.Api is not ("api:Stocktakes.Approve" or "api:Stocktakes.Reject"))
             .Where(mapping => role == SystemRoles.Admin ||
                 mapping.Api is not ("api:Shipments.CorrectReceipt" or "api:WarehouseDocuments.ResolveDocumentQuarantine"))
@@ -23,6 +24,7 @@ public static class ScreenOperationDependencies
             .Where(mapping => role is SystemRoles.Admin or SystemRoles.Operator ||
                 (mapping.Api is not ("api:Payments.ListPayOsReconciliations" or "api:Payments.ResolvePayOsReconciliation") &&
                  mapping.Api is not ("api:WarehouseDocuments.PreviewPickingLotPrice" or "api:BusinessReports.PickingLotDifferences") &&
+                 !mapping.Api.StartsWith("api:ProductionPlans.", StringComparison.Ordinal) &&
                  !mapping.Api.StartsWith("api:ProductionRecalls.", StringComparison.Ordinal) &&
                  !mapping.Api.StartsWith("api:PurchaseOrderBatches.", StringComparison.Ordinal) &&
                  !mapping.Api.StartsWith("api:DeliveryPlanning.", StringComparison.Ordinal)))
@@ -97,6 +99,7 @@ public static class ScreenOperationDependencies
         "InternalTransfers" => ["warehouse-transfers"],
         "GoodsReceipts" => ["warehouse-inbound"],
         "Inventory" or "InventoryLocks" => ["batches"],
+        "ProductionPlans" when action is "List" or "Get" or "Generate" or "Adjust" or "Approve" or "Reject" => [SystemScreenKeys.ProductionPlans],
         "FactoryTraceability" or "ProductionRecalls" => ["warehouse-trace"],
         "QrLabels" => role == SystemRoles.Sales ? ["mobile-sales-scan"]
             : role == SystemRoles.Retailer ? ["mobile-rt-scan"]
