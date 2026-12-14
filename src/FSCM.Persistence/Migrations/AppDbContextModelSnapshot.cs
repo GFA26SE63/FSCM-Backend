@@ -3727,6 +3727,9 @@ namespace FSCM.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("SourceOrdersJson")
+                        .HasColumnType("jsonb");
+
                     b.Property<int>("SuggestedCartons")
                         .HasColumnType("integer");
 

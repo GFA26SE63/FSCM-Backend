@@ -16,6 +16,14 @@ Trong **Cấu hình hệ thống → Lô hàng & sản xuất**, Admin có thể
 
 Chỉ điều chỉnh số thùng của tháng chưa bắt đầu. Cần ghi lý do khi điều chỉnh. Nếu đã có kế hoạch riêng cho tháng, hãy sửa ở bản tháng. Một bản năm vẫn giữ số liệu của toàn năm trong lịch sử, nhưng nhà máy chỉ lấy phần chưa bị kế hoạch tháng thay thế. Nguyên tắc này áp dụng cả khi kế hoạch tháng đặt sản lượng bằng 0.
 
+## Tra cứu từng đơn gốc
+
+Trong chi tiết kế hoạch, bấm số khác 0 ở cột **Số đơn** của một SKU và kho để xem mã SO, ngày giờ đặt theo giờ Việt Nam, mã và tên nhà bán lẻ, khu vực và số thùng đóng góp cho dòng đó. Một SO giao qua nhiều đợt chỉ hiện một lần tại mỗi cặp SKU và kho. Số thùng trong danh sách là phần của SKU đã được phân bổ tại kho đó, có thể nhỏ hơn tổng đơn. Từ mã SO có thể mở chi tiết nếu có quyền xem đơn hàng.
+
+Tên và mã nhà bán lẻ ưu tiên thông tin lưu trên SO. Khu vực lấy từ hồ sơ nhà bán lẻ khi lập kế hoạch vì SO không lưu riêng khu vực tại thời điểm đặt. Các lần lập mới lưu danh sách theo từng dòng. Điều chỉnh kế hoạch giữ nguyên danh sách, chạy lại sẽ lấy dữ liệu mới. Với bản cũ chỉ có tổng, hệ thống tra lại dữ liệu hiện tại theo tháng đối chiếu ban đầu và báo nếu số đơn hoặc số thùng lệch. Việc tra cứu không thay đổi kế hoạch.
+
+API `GET /api/v1/production-plans/{id}/orders?productId=…&warehouseId=…&month=YYYY-MM-01` nhận **tháng sản xuất** hoặc bỏ tháng để xem cả kỳ của cặp đó. API chỉ trả dữ liệu cho dòng thuộc đúng phiên bản, yêu cầu quyền `api:ProductionPlans.Orders` và vai trò Admin hoặc Operator. Dữ liệu chi tiết không xuất hiện trong lịch nhà máy.
+
 ## Cách tính
 
 1. Chọn tháng hoặc năm sản xuất trong tương lai. Kỳ đối chiếu mặc định là tháng hoặc năm trọn vẹn gần nhất đã kết thúc theo giờ Việt Nam. Có thể chọn một kỳ cũ hơn. Ví dụ, khi chạy vào ngày 14/12/2026, mặc định tháng 01/2027 dùng đơn của tháng 11/2026 và năm 2027 dùng các tháng tương ứng của năm 2025.
@@ -30,7 +38,7 @@ Ví dụ, một đơn mua 10 thùng SKU A, trong đó kho Bắc cấp hai lô 2 
 
 ## Triển khai
 
-1. Áp dụng migration `20261214063801_AddProductionPlans` trên cơ sở dữ liệu **FSCM** theo [quy trình phát hành](DatabaseRelease.md). Migration tạo bảng kế hoạch và chi tiết, quyền cho vai trò hệ thống Admin và Operator, cùng cấu hình mặc định `{"enabled":true,"period":"month"}`. Vai trò tùy chỉnh cần được cấp quyền màn hình phù hợp.
+1. Áp dụng các migration `20261214063801_AddProductionPlans` và `20261214084557_CaptureProductionPlanOrders` trên cơ sở dữ liệu **FSCM** theo [quy trình phát hành](DatabaseRelease.md). Migration thứ hai thêm cột JSONB cho chi tiết SO và cấp quyền tra cứu cho Admin và Operator đã có quyền đọc kế hoạch. Migration đầu tiên tạo bảng kế hoạch và chi tiết, quyền cho vai trò hệ thống Admin và Operator, cùng cấu hình mặc định `{"enabled":true,"period":"month"}`. Vai trò tùy chỉnh cần được cấp quyền màn hình phù hợp.
 2. Triển khai API FSCM trước giao diện FSCM và dịch vụ nhà máy. Áp dụng migration `20261214063732_LinkFscmMasterPlans` trong cơ sở dữ liệu riêng của Traceability trước khi chạy dịch vụ nhà máy mới. Kiểm tra khóa tích hợp hiện có ở hai dịch vụ tương ứng `Traceability:ApiKey` và `Integration:ApiKey`. Tác vụ tự động bắt đầu khi API chạy. Có thể chuyển sang `year` hoặc tắt trong cấu hình tác vụ nền.
 3. Kiểm tra lịch nhập tay đang thực hiện trước khi chuyển sang kỳ đầu tiên của FSCM. Hệ thống giữ liên kết lô và phiếu nhận của các lịch ngày trùng SKU, ngày sản xuất. Kế hoạch cũ theo tuần, tháng hoặc năm có phần giao với tháng đã công bố sẽ ngừng cấp nguồn cho toàn kỳ cũ để tránh hứa cấp hàng hai lần. Cần đối chiếu các cam kết giao hàng còn mở. Các lịch cũ không tự nhập vào lịch sử FSCM.
 4. Ở **Nhà máy → Sản xuất → Lịch sản xuất**, kiểm tra tổng và kho đích. Nhà máy dùng khóa dịch vụ để đọc `GET /api/v1/factory-traceability/production-schedules/active`. Phản hồi chứa các tháng đang áp dụng và sản lượng đã công bố theo ngày, SKU, kho. Mã nguồn phân phối giữ nguyên theo ngày, SKU và kho khi đổi phiên bản. Nguồn cung dự kiến cho lịch giao hàng được đối soát với số thùng đã nhận. Có thể kiểm tra riêng tối đa 366 ngày qua `GET /api/v1/factory-traceability/production-schedules?from=YYYY-MM-DD&to=YYYY-MM-DD`. Khi mất kết nối, màn hình lịch báo lỗi để tránh dùng nhầm lịch cũ.

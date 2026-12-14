@@ -87,6 +87,7 @@ public static class ApiPermissionCatalog
         new("FactoryTraceability", "Trace", "Admin", "Operator", "WarehouseKeeper"),
         new("ProductionPlans", "List", "Admin", "Operator"),
         new("ProductionPlans", "Get", "Admin", "Operator"),
+        new("ProductionPlans", "Orders", "Admin", "Operator"),
         new("ProductionPlans", "Generate", "Admin", "Operator"),
         new("ProductionPlans", "Adjust", "Admin", "Operator"),
         new("ProductionPlans", "Approve", "Admin"),
