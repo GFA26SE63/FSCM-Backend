@@ -28,6 +28,8 @@ public sealed class ProductionDemandReaderPostgresTests
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:DefaultConnection"] = target.ConnectionString,
+            // Retain the original single-reference regression through the registered V1 fallback.
+            ["ProductionPlanning:Enabled"] = "false",
             ["TestFixtures:DefaultPassword"] = "Local-E2e-Only!2049",
             ["Jwt:Secret"] = new string('r', 64), ["Jwt:Issuer"] = "FSCM.API", ["Jwt:Audience"] = "FSCM.Clients"
         }).Build();
@@ -175,6 +177,20 @@ public sealed class ProductionDemandReaderPostgresTests
             Assert.False(frozen.Reconstructed);
             Assert.Equal(byOrder.Values.OrderBy(x => x.OrderId), frozen.Orders.OrderBy(x => x.OrderId));
 
+            // Reuse the exact same SO data through V2 at a fixed cutoff. The original
+            // reference remains auditable even after the pair has gone quiet for a year.
+            var v2 = new ProductionPlanService(db, reader, new DecemberClock());
+            var forecast = await v2.GenerateAsync(new("month", new DateOnly(2027, 1, 1), jan),
+                new ProductionPlanner(admin.Id, admin.FullName, admin.Role), default);
+            Assert.Equal(2, forecast.Run.AlgorithmVersion);
+            Assert.Equal(ProductionPlan.Pending, forecast.Run.Status);
+            Assert.Equal(21m, forecast.Lines.Sum(x => x.OrderedCartons));
+            Assert.Equal(0, forecast.Run.PlannedCartons);
+            var history = await v2.AnalysisAsync(forecast.Run.Id, product.Id, default);
+            Assert.Equal(21m, history.History.Where(x => x.Month == jan).Sum(x => x.OrderedCartons));
+            Assert.Equal(7m, history.History.Single(x => x.Month == feb).OrderedCartons);
+            Assert.All(history.Lines, x => Assert.Equal("low", x.Forecast.Confidence));
+
             // A plan made before order snapshots were available only has totals. Its history
             // month differs from the selected production month and must be used for lookup.
             var cleared = await db.Set<ProductionPlanLine>()
@@ -205,6 +221,11 @@ public sealed class ProductionDemandReaderPostgresTests
         {
             await db.Database.EnsureDeletedAsync();
         }
+    }
+
+    private sealed class DecemberClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(2026, 12, 15, 0, 0, 0, TimeSpan.Zero);
     }
 
     private static void AddWave(AppDbContext db, SalesOrderLine line, Batch batch, decimal cartons)

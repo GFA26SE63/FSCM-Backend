@@ -1,3 +1,4 @@
+using FSCM.Application.Features.ProductionPlanning;
 using System.Net.Http.Json;
 using System.Net;
 using System.Text.Json;
@@ -13,6 +14,8 @@ public sealed record FactorySourceTrace(FactoryProductionBatch Batch, string Sku
 public sealed record FactoryPalletDispatchInfo(Guid PalletId, Guid? DispatchNoteId, string? DispatchCode);
 public interface IFactoryGateway
 {
+    Task<FactoryStandards?> PlanningStandardsAsync(CancellationToken ct) =>
+        Task.FromResult<FactoryStandards?>(null);
     Task<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply[]> ProductionSupplyAsync(DateOnly from, CancellationToken ct) =>
         Task.FromResult(Array.Empty<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply>());
     Task<FactoryInboundPallet[]> DispatchedAsync(Guid[] warehouseIds, CancellationToken ct);
@@ -26,6 +29,9 @@ public interface IFactoryGateway
 
 public sealed class FactoryHttpGateway(HttpClient http) : IFactoryGateway
 {
+    public async Task<FactoryStandards?> PlanningStandardsAsync(CancellationToken ct) =>
+        await Send<FactoryStandards>(HttpMethod.Get, "api/integration/planning-standards", null, ct);
+
     public Task<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply[]> ProductionSupplyAsync(DateOnly from, CancellationToken ct) =>
         Send<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply[]>(HttpMethod.Get,
             $"api/integration/production-supply?from={from:yyyy-MM-dd}", null, ct);

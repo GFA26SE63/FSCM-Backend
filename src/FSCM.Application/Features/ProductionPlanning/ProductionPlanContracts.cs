@@ -24,7 +24,8 @@ public sealed record ProductionPlanner(Guid Id, string Name, string Role);
 public sealed record ProductionPlanSummary(Guid Id, string Period, DateOnly StartDate, DateOnly EndDate,
     DateOnly HistoryStart, DateOnly HistoryEnd, string Status, int Revision, DateTimeOffset CreatedAt,
     string CreatedBy, string? ReviewedBy, DateTimeOffset? ReviewedAt, string? Reason, string? RejectionReason,
-    int SkuCount, int WarehouseCount, long PlannedCartons, DateOnly[] ActiveMonths);
+    int SkuCount, int WarehouseCount, long PlannedCartons, DateOnly[] ActiveMonths,
+    int AlgorithmVersion = 1, DateOnly? ForecastAsOf = null, string[]? Warnings = null, bool Blocked = false);
 
 public sealed record ProductionPlanItem(DateOnly Month, DateOnly HistoryMonth, Guid ProductId, string Sku,
     string ProductName, Guid WarehouseId, string WarehouseCode, string WarehouseName, int OrderCount,
@@ -38,3 +39,17 @@ public sealed record FactoryScheduleItem(DateOnly Date, Guid ProductId, string S
     Guid ScheduleId, Guid DistributionId, DateOnly PlannedDispatchDate, DateOnly ReadyAtWarehouseDate);
 
 public sealed record FactoryScheduleFeed(DateOnly[] Months, FactoryScheduleItem[] Lines);
+
+public sealed record FactoryLine(string Code, Guid[] ProductIds);
+public sealed record FactoryStandards(Guid[] PackedProducts, FactoryLine[] Lines);
+
+public sealed record ProductionLineLoad(string Code, int Cartons, int[] DailyCartons, int? CapacityPerDay);
+public sealed record ScheduleResult(int WorkingDays, int TransitDays, ProductionLineLoad[] Lines, string[] Warnings,
+    int UnassignedCartons = 0, bool Blocked = false);
+public sealed record ProductionPlanComparison(string Period, int Revision, int PreviousSuggestedCartons,
+    int PreviousPlannedCartons, string[] Reasons);
+public sealed record ProductionLineAnalysis(DateOnly Month, Guid WarehouseId, string WarehouseCode, string WarehouseName,
+    int SuggestedCartons, int PlannedCartons, ForecastResult Forecast, ProductionSupplyBreakdown Supply, ScheduleResult Schedule,
+    bool CoveredByMonthlyPlan, DateOnly StockAsOf, ProductionPlanComparison? Comparison = null);
+public sealed record ProductionSkuAnalysis(Guid ProductId, string Sku, string ProductName,
+    DateOnly HistoryStart, DateOnly HistoryEnd, ProductionDemand[] History, ProductionLineAnalysis[] Lines);

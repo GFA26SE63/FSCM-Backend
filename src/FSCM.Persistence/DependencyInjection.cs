@@ -145,6 +145,7 @@ public static class DependencyInjection
         services.AddScoped<FSCM.Persistence.WarehouseWork.FactoryQrInventoryService>();
         services.AddScoped<FSCM.Persistence.WarehouseWork.ProductionRecallService>();
         services.AddScoped<IProductionDemandReader, ProductionDemandReader>();
+        services.Configure<ProductionPlanningOptions>(configuration.GetSection("ProductionPlanning"));
         services.AddScoped<ProductionPlanService>();
         services.AddScoped<IQrLabelStore, QrLabelStore>();
         services.AddScoped<IPromotionStore, PromotionStore>();

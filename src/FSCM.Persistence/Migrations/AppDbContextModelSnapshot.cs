@@ -3608,6 +3608,14 @@ namespace FSCM.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<int>("AlgorithmVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1);
+
+                    b.Property<bool>("Blocked")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3619,6 +3627,9 @@ namespace FSCM.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<DateOnly>("EndDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("ForecastAsOf")
                         .HasColumnType("date");
 
                     b.Property<DateOnly>("HistoryEnd")
@@ -3633,6 +3644,9 @@ namespace FSCM.Persistence.Migrations
 
                     b.Property<long>("PlannedCartons")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("PolicyJson")
+                        .HasColumnType("jsonb");
 
                     b.Property<string>("Reason")
                         .HasMaxLength(500)
@@ -3668,6 +3682,12 @@ namespace FSCM.Persistence.Migrations
                     b.Property<int>("WarehouseCount")
                         .HasColumnType("integer");
 
+                    b.PrimitiveCollection<string[]>("Warnings")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text[]")
+                        .HasDefaultValueSql("ARRAY[]::text[]");
+
                     b.HasKey("Id");
 
                     b.HasIndex("StartDate", "Period", "Revision")
@@ -3698,6 +3718,9 @@ namespace FSCM.Persistence.Migrations
 
                     b.Property<Guid>("WarehouseId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("AnalysisJson")
+                        .HasColumnType("jsonb");
 
                     b.PrimitiveCollection<int[]>("DailyCartons")
                         .IsRequired()
@@ -3732,6 +3755,11 @@ namespace FSCM.Persistence.Migrations
 
                     b.Property<int>("SuggestedCartons")
                         .HasColumnType("integer");
+
+                    b.Property<int>("TransitDays")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1);
 
                     b.Property<string>("WarehouseCode")
                         .IsRequired()
