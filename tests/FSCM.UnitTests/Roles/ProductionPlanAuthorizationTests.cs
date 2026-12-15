@@ -4,7 +4,7 @@ namespace FSCM.UnitTests.Roles;
 
 public sealed class ProductionPlanAuthorizationTests
 {
-    private static readonly string[] Planning = ["List", "Get", "Orders", "Generate", "Adjust"];
+    private static readonly string[] Planning = ["List", "Get", "Orders", "Analysis", "Generate", "Adjust"];
     private static readonly string[] Review = ["Approve", "Reject"];
 
     [Fact]

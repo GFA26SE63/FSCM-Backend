@@ -13,6 +13,12 @@ public sealed class ProductionPlan
     public DateOnly EndDate { get; set; }
     public DateOnly HistoryStart { get; set; }
     public DateOnly HistoryEnd { get; set; }
+    // The version is explicit so older publications retain their original semantics.
+    public int AlgorithmVersion { get; set; } = 1;
+    public DateOnly? ForecastAsOf { get; set; }
+    public string? PolicyJson { get; set; }
+    public string[] Warnings { get; set; } = [];
+    public bool Blocked { get; set; }
     public int Revision { get; set; }
     public string Status { get; set; } = Pending;
     public DateTimeOffset CreatedAt { get; set; }
@@ -42,6 +48,8 @@ public sealed class ProductionPlanLine
     public string WarehouseName { get; set; } = "";
     // Legacy runs only captured totals. Null distinguishes them from a captured empty month.
     public string? SourceOrdersJson { get; set; }
+    public string? AnalysisJson { get; set; }
+    public int TransitDays { get; set; } = 1;
     public int OrderCount { get; set; }
     public decimal OrderedCartons { get; set; }
     public int SuggestedCartons { get; set; }

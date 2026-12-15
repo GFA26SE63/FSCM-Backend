@@ -9,6 +9,7 @@ using FSCM.IntegrationTests.Api;
 using FSCM.Persistence.DbContexts;
 using FSCM.Persistence.ProductionPlanning;
 using FSCM.Persistence.WarehouseConfiguration;
+using FSCM.Persistence.WarehouseWork;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
@@ -44,6 +45,7 @@ public sealed class ProductionPlanWorkflowTests
             Assert.Contains(SystemScreenKeys.ProductionPlans, grants);
             Assert.Contains("api:ProductionPlans.Adjust", grants);
             Assert.Contains("api:ProductionPlans.Orders", grants);
+            Assert.Contains("api:ProductionPlans.Analysis", grants);
             var adminRoleId = await db.RoleDefinitionRecords
                 .Where(x => x.IsSystem && x.Code == SystemRoles.Admin).Select(x => x.Id).SingleAsync();
             Assert.True(await db.RolePermissionRecords.AnyAsync(x => x.RoleId == adminRoleId &&
@@ -52,6 +54,8 @@ public sealed class ProductionPlanWorkflowTests
             Assert.DoesNotContain("api:ProductionPlans.Reject", grants);
             var clock = new TestClock();
             var source = new SampleHistory();
+            // Exercise legacy plans during a staged V2 rollout, including later revisions.
+            var legacy = Microsoft.Extensions.Options.Options.Create(new ProductionPlanningOptions { Enabled = false });
             var secret = Guid.NewGuid().ToString("N");
             using var identity = new IdentityAuthorizationTests.IdentityApiFactory();
             var op = identity.AddTestUser("planner@test.local", SystemRoles.Operator);
@@ -65,7 +69,7 @@ public sealed class ProductionPlanWorkflowTests
                 {
                     services.AddScoped(_ => new AppDbContext(options));
                     services.AddScoped<IWarehouseConfigurationStore, WarehouseConfigurationStore>();
-                    services.AddScoped(sp => new ProductionPlanService(sp.GetRequiredService<AppDbContext>(), source, clock));
+                    services.AddScoped(sp => new ProductionPlanService(sp.GetRequiredService<AppDbContext>(), source, clock, settings: legacy));
                 });
             });
             using var admin = api.CreateClient();
@@ -84,7 +88,7 @@ public sealed class ProductionPlanWorkflowTests
             async Task<Guid?> Scheduled(string period = "month")
             {
                 await using var context = new AppDbContext(options);
-                return await new ProductionPlanService(context, source, clock).GenerateNextAsync(period, default);
+                return await new ProductionPlanService(context, source, clock, settings: legacy).GenerateNextAsync(period, default);
             }
             async Task<int> VisibleCartons() =>
                 (await factory.GetFromJsonAsync<FactoryScheduleItem[]>(Schedule))!.Sum(x => x.CartonCount);
@@ -112,6 +116,8 @@ public sealed class ProductionPlanWorkflowTests
             });
             var line = Assert.Single(initial.Lines);
             Assert.Equal(3, line.OrderCount);
+            Assert.Equal(HttpStatusCode.NotFound,
+                (await planner.GetAsync($"{Path}/{first}/analysis?productId={line.ProductId}")).StatusCode);
             string Orders(Guid planId, DateOnly? productionMonth = null, Guid? warehouseId = null) =>
                 $"{Path}/{planId}/orders?productId={line.ProductId}&warehouseId={warehouseId ?? line.WarehouseId}" +
                 (productionMonth.HasValue ? $"&month={productionMonth:yyyy-MM-dd}" : "");
@@ -229,6 +235,152 @@ public sealed class ProductionPlanWorkflowTests
         finally { await db.Database.EnsureDeletedAsync(); }
     }
 
+    [PostgresWorkflowFact]
+    public async Task V2_freezes_evidence_checks_constraints_and_nets_revisions_across_months()
+    {
+        var target = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("FSCM_TEST_POSTGRES"));
+        Assert.True(target.Host is "localhost" or "127.0.0.1");
+        Assert.StartsWith("fscm_e2e_", target.Database);
+        target.Database = $"fscm_e2e_plan_{Guid.NewGuid():N}";
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(target.ConnectionString,
+            pg => pg.EnableRetryOnFailure()).Options;
+        await using var db = new AppDbContext(options);
+        Assert.False(await db.Database.CanConnectAsync());
+        try
+        {
+            await db.Database.MigrateAsync();
+            var operatorRole = await db.RoleDefinitionRecords.SingleAsync(x => x.IsSystem && x.Code == SystemRoles.Operator);
+            var grants = await db.RolePermissionRecords.Where(x => x.RoleId == operatorRole.Id)
+                .Select(x => x.PermissionKey).ToArrayAsync();
+            Assert.Contains(SystemScreenKeys.ProductionPlans, grants);
+            Assert.Contains("api:ProductionPlans.Adjust", grants);
+            Assert.Contains("api:ProductionPlans.Orders", grants);
+            Assert.Contains("api:ProductionPlans.Analysis", grants);
+            var adminRoleId = await db.RoleDefinitionRecords
+                .Where(x => x.IsSystem && x.Code == SystemRoles.Admin).Select(x => x.Id).SingleAsync();
+            Assert.True(await db.RolePermissionRecords.AnyAsync(x => x.RoleId == adminRoleId &&
+                x.PermissionKey == "api:ProductionPlans.Orders"));
+            Assert.DoesNotContain("api:ProductionPlans.Approve", grants);
+            Assert.DoesNotContain("api:ProductionPlans.Reject", grants);
+            var clock = new TestClock();
+            var source = new SampleHistory();
+            using var http = new HttpClient(new StandardsHandler(source)) { BaseAddress = new Uri("http://factory.test/") };
+            var gateway = new FactoryHttpGateway(http);
+            var planning = Microsoft.Extensions.Options.Options.Create(new ProductionPlanningOptions
+            {
+                SafetyDays = 3, TransitDays = 2, DailyLineCapacity = new() { ["A"] = 5 }
+            });
+            var secret = Guid.NewGuid().ToString("N");
+            using var identity = new IdentityAuthorizationTests.IdentityApiFactory();
+            var op = identity.AddTestUser("planner@test.local", SystemRoles.Operator);
+            identity.SetPermissions(SystemRoles.Operator, [.. grants,
+                "config", "api:BusinessConfigurations.Update", "api:BusinessConfigurations.UpdateBatch"]);
+            using var api = identity.WithWebHostBuilder(builder =>
+            {
+                builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
+                    new Dictionary<string, string?> { ["Traceability:ApiKey"] = secret }));
+                builder.ConfigureTestServices(services =>
+                {
+                    services.AddScoped(_ => new AppDbContext(options));
+                    services.AddScoped<IWarehouseConfigurationStore, WarehouseConfigurationStore>();
+                    services.AddScoped(sp => new ProductionPlanService(sp.GetRequiredService<AppDbContext>(), source, clock, gateway, planning));
+                });
+            });
+            using var admin = api.CreateClient();
+            using var planner = api.CreateClient();
+            using var factory = api.CreateClient();
+            admin.DefaultRequestHeaders.Authorization = new("Bearer", identity.CreateToken(identity.Admin));
+            planner.DefaultRequestHeaders.Authorization = new("Bearer", identity.CreateToken(op));
+            async Task<ProductionPlanDetail> Run(HttpClient client, string route, object body)
+            {
+                var response = await client.PostAsJsonAsync(route, body);
+                response.EnsureSuccessStatusCode();
+                return (await response.Content.ReadFromJsonAsync<ProductionPlanDetail>())!;
+            }
+            factory.DefaultRequestHeaders.Add("X-Traceability-Key", secret);
+            var jan = new DateOnly(2028, 1, 1);
+            var feb = jan.AddMonths(1);
+            string Analysis(Guid id) => $"{Path}/{id}/analysis?productId={source.ProductId}";
+            var month = await Run(planner, Path, new GenerateProductionPlan("month", jan));
+            Assert.Equal(2, month.Run.AlgorithmVersion);
+            Assert.Equal(new DateOnly(2027, 11, 30), month.Run.ForecastAsOf);
+            Assert.Equal(ProductionPlan.Pending, month.Run.Status);
+            Assert.Empty((await factory.GetFromJsonAsync<FactoryScheduleItem[]>(Schedule))!);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await factory.GetAsync(Analysis(month.Run.Id))).StatusCode);
+            var analysis = (await planner.GetFromJsonAsync<ProductionSkuAnalysis>(Analysis(month.Run.Id)))!;
+            Assert.Equal(24, analysis.History.Length);
+            Assert.Equal(72, analysis.History.Sum(x => x.Orders!.Length));
+            var item = Assert.Single(analysis.Lines);
+            Assert.False(item.CoveredByMonthlyPlan);
+            Assert.Equal(new DateOnly(2027, 12, 12), item.StockAsOf);
+            Assert.Equal(31m, item.Forecast.Forecast);
+            Assert.Equal(3, item.Supply.SafetyCartons);
+            Assert.Equal(34, item.SuggestedCartons);
+            Assert.Equal(34, Assert.Single(item.Schedule.Lines).DailyCartons.Sum());
+            Assert.False(month.Run.Blocked);
+
+            object Change(DateOnly date, int qty) =>
+                new AdjustProductionPlan([new(date, source.ProductId, item.WarehouseId, qty)], "Theo kế hoạch bán hàng");
+            source.Cartons = 45;
+            var excess = await Run(planner, $"{Path}/{month.Run.Id}/adjust", Change(jan, 150));
+            Assert.True(excess.Run.Blocked);
+            Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync($"{Path}/{excess.Run.Id}/approve", new { })).StatusCode);
+            var revised = await Run(planner, $"{Path}/{excess.Run.Id}/adjust", Change(jan, 40));
+            var frozen = (await admin.GetFromJsonAsync<ProductionSkuAnalysis>(Analysis(revised.Run.Id)))!;
+            Assert.Equal(analysis.History.SelectMany(x => x.Orders!), frozen.History.SelectMany(x => x.Orders!));
+            Assert.Equal(34, Assert.Single(frozen.Lines).SuggestedCartons);
+            Assert.Equal(9m, Assert.Single(frozen.Lines).Supply.ClosingStock);
+            Assert.False(revised.Run.Blocked);
+            await Run(admin, $"{Path}/{revised.Run.Id}/approve", new { });
+            var schedule = (await factory.GetFromJsonAsync<FactoryScheduleItem[]>(Schedule))!;
+            Assert.Equal(40, schedule.Sum(x => x.CartonCount));
+            Assert.All(schedule, x => Assert.Equal(x.Date.AddDays(2), x.ReadyAtWarehouseDate));
+            Assert.DoesNotContain("Retailer at order time", await factory.GetStringAsync(Schedule));
+
+            source.Cartons = 31;
+            var year = await Run(planner, Path, new GenerateProductionPlan("year", jan));
+            Assert.Equal(40, year.Lines.Single(x => x.Month == jan).PlannedCartons);
+            var annual = (await planner.GetFromJsonAsync<ProductionSkuAnalysis>(Analysis(year.Run.Id)))!;
+            Assert.Equal(24, annual.History.Length);
+            Assert.Equal(12, annual.Lines.Length);
+            Assert.True(annual.Lines.Single(x => x.Month == jan).CoveredByMonthlyPlan);
+            Assert.Equal(feb, annual.Lines.Single(x => x.Month == feb).StockAsOf);
+            Assert.Equal(9m, annual.Lines.Single(x => x.Month == feb).Supply.OpeningStock);
+            Assert.Equal(26, annual.Lines.Single(x => x.Month == feb).SuggestedCartons);
+            var edit = await Run(planner, $"{Path}/{year.Run.Id}/adjust", Change(feb, 36));
+            Assert.Equal(20, edit.Lines.Single(x => x.Month == feb.AddMonths(1)).PlannedCartons);
+            var secondEdit = await Run(planner, $"{Path}/{edit.Run.Id}/adjust", Change(feb, 37));
+            Assert.Equal(19, secondEdit.Lines.Single(x => x.Month == feb.AddMonths(1)).PlannedCartons);
+            var approved = await Run(admin, $"{Path}/{secondEdit.Run.Id}/approve", new { });
+            Assert.Equal(11, approved.Run.ActiveMonths.Length);
+            var feed = (await factory.GetFromJsonAsync<FactoryScheduleItem[]>(Schedule))!;
+            Assert.Equal(40, feed.Where(x => x.Date.Month == 1).Sum(x => x.CartonCount));
+            Assert.Equal(approved.Run.PlannedCartons, feed.Sum(x => x.CartonCount));
+
+            var waiting = await Run(planner, Path, new GenerateProductionPlan("year", jan));
+            var newer = await Run(planner, $"{Path}/{revised.Run.Id}/adjust", Change(jan, 39));
+            await Run(admin, $"{Path}/{newer.Run.Id}/approve", new { });
+            Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync($"{Path}/{waiting.Run.Id}/approve", new { })).StatusCode);
+        }
+        finally { await db.Database.EnsureDeletedAsync(); }
+    }
+
+    private sealed class StandardsHandler(SampleHistory source) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Contains(path, new[] { "/api/integration/planning-standards", "/api/integration/dispatches" });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = path.EndsWith("dispatches", StringComparison.Ordinal)
+                    ? JsonContent.Create(Array.Empty<FactoryInboundPallet>())
+                    : JsonContent.Create(new FactoryStandards([source.ProductId], [new("A", [source.ProductId])]))
+            });
+        }
+    }
+
     private sealed class TestClock : TimeProvider
     {
         public DateTimeOffset Now { get; set; } = new(2027, 12, 12, 0, 0, 0, TimeSpan.Zero);
@@ -239,6 +391,7 @@ public sealed class ProductionPlanWorkflowTests
     {
         private readonly Guid product = Guid.NewGuid(), warehouse = Guid.NewGuid();
         public int Cartons { get; set; } = 31;
+        public Guid ProductId => product;
 
         public Task<ProductionDemand[]> ReadAsync(DateOnly start, DateOnly endExclusive, CancellationToken ct,
             Guid? productId = null, Guid? warehouseId = null)
@@ -254,6 +407,8 @@ public sealed class ProductionPlanWorkflowTests
                     "Region A", i == 3 ? qty - 2 : 1)).ToArray();
                 return new(date, product, "ABC", "Bánh", warehouse, "A", "Kho A", orders.Length, qty, orders);
             }
+            if (start.AddMonths(24) == endExclusive && Cartons > 0)
+                return Task.FromResult(Enumerable.Range(0, 24).Select(i => Row(start.AddMonths(i), Cartons)).ToArray());
             return Task.FromResult<ProductionDemand[]>(Cartons == 0 ? [] : start.AddMonths(1) == endExclusive
                 ? [Row(start, Cartons)] : [Row(start, 10), Row(start.AddMonths(1), 29)]);
         }

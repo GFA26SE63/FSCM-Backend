@@ -27,6 +27,13 @@ public sealed class ProductionPlansController(ProductionPlanService service) : C
         return service.GetAsync(id, ct);
     }
 
+    [HttpGet("{id:guid}/analysis")]
+    public Task<ProductionSkuAnalysis> Analysis(Guid id, [FromQuery] Guid productId, CancellationToken ct)
+    {
+        Actor();
+        return service.AnalysisAsync(id, productId, ct);
+    }
+
     [HttpGet("{id:guid}/orders")]
     public Task<ProductionOrderDetail> Orders(Guid id, [FromQuery] Guid productId, [FromQuery] Guid warehouseId,
         [FromQuery] DateOnly? month, CancellationToken ct)

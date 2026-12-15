@@ -13,7 +13,7 @@ public sealed partial class ProductionPlanService
         EnsurePlanner(actor);
         var id = await GenerateCoreAsync(request, actor, ct);
         if (id is null) throw InventoryOperationException.Validation(
-            "Không có đơn đã xác nhận và phân bổ cho kho trong kỳ đối chiếu. Chọn kỳ khác để lập kế hoạch.");
+            "Không có đơn đã xác nhận và phân bổ cho kho trong lịch sử dùng để dự báo.");
         return await GetAsync(id.Value, ct);
     }
 
@@ -22,7 +22,8 @@ public sealed partial class ProductionPlanService
 
     private Task<Guid?> GenerateCoreAsync(GenerateProductionPlan request, ProductionPlanner? actor, CancellationToken ct)
     {
-        var plan = ProductionForecast.Period(request, Today);
+        var today = Today;
+        var plan = ProductionForecast.Period(request, today);
         return WriteAsync<Guid?>(async () =>
         {
             if (await Plans.AnyAsync(x => x.Id == plan.Id, ct)) return plan.Id;
@@ -31,9 +32,10 @@ public sealed partial class ProductionPlanService
                 (x.Status == ProductionPlan.Published || x.Status == ProductionPlan.Pending ||
                  x.Status == ProductionPlan.Rejected && x.Period == plan.Period), ct))
                 return null;
-            var history = await demand.ReadAsync(plan.HistoryStart, plan.HistoryEnd.AddDays(1), ct);
-            if (history.Length == 0) return null;
-            var lines = ProductionForecast.Build(plan, history);
+            var lines = settings?.Value.Enabled == false
+                ? ProductionForecast.Build(plan, await demand.ReadAsync(plan.HistoryStart, plan.HistoryEnd.AddDays(1), ct))
+                : await BuildV2Async(plan, today, ct);
+            if (lines.Length == 0) return null;
             await SaveRevisionAsync(plan, lines, actor, ct);
             return plan.Id;
         }, ct);
@@ -48,7 +50,7 @@ public sealed partial class ProductionPlanService
         await WriteAsync(async () =>
         {
             if (await Plans.AnyAsync(x => x.Id == revisionId, ct)) return revisionId;
-            var plan = await FindAsync(id, ct);
+            var plan = await FindAsync(id, ct, includePolicy: true);
             if (plan.Status is not (ProductionPlan.Published or ProductionPlan.Pending) ||
                 await SamePeriod(plan).AnyAsync(x => x.Revision > plan.Revision && x.Status == ProductionPlan.Pending, ct))
                 throw Stale();
@@ -62,9 +64,11 @@ public sealed partial class ProductionPlanService
             }
             ProductionForecast.Adjust(lines, request.Changes, Today, await OverridesAsync(plan, ct));
             var revision = new ProductionPlan {
+                AlgorithmVersion = plan.AlgorithmVersion, ForecastAsOf = plan.ForecastAsOf, PolicyJson = plan.PolicyJson,
                 Id = revisionId, Period = plan.Period, StartDate = plan.StartDate, EndDate = plan.EndDate,
                 HistoryStart = plan.HistoryStart, HistoryEnd = plan.HistoryEnd, Reason = reason
             };
+            if (revision.AlgorithmVersion == 2) lines = await RescheduleAsync(revision, lines, request.Changes, ct);
             await SaveRevisionAsync(revision, lines, actor, ct);
             return revisionId;
         }, ct);
@@ -83,6 +87,9 @@ public sealed partial class ProductionPlanService
             if (plan.Status != ProductionPlan.Pending) throw Stale();
             if (rejection is null)
             {
+                if (plan.Blocked)
+                    throw InventoryOperationException.Conflict("Còn ràng buộc sản xuất chưa đáp ứng. Điều chỉnh hoặc chạy lại trước khi duyệt.");
+                await CheckV2CoverageAsync(plan, ct);
                 var lines = await Lines.AsNoTracking().Where(x => x.PlanId == id).ToArrayAsync(ct);
                 await CheckReviewWindowAsync(plan, lines, ct);
                 await SupersedeAsync(plan, ProductionPlan.Published, ct);
@@ -105,6 +112,7 @@ public sealed partial class ProductionPlanService
     private async Task CheckReviewWindowAsync(ProductionPlan plan, ProductionPlanLine[] lines, CancellationToken ct)
     {
         var today = Today;
+        var overridden = await OverridesAsync(plan, ct);
         if (plan.StartDate <= today)
         {
             // In a running year a proposal may only replace future months. Compare
@@ -114,20 +122,21 @@ public sealed partial class ProductionPlanService
                 plan.EndDate <= today) throw Stale();
             var prior = await Lines.AsNoTracking().Where(x => x.PlanId == current.Id && x.Month <= today)
                 .ToDictionaryAsync(x => (x.Month, x.ProductId, x.WarehouseId), ct);
-            var started = lines.Where(x => x.Month <= today).ToArray();
-            if (started.Length != prior.Count || started.Any(x =>
+            // A monthly publication owns the effective schedule for its whole month.
+            var started = lines.Where(x => x.Month <= today && !overridden.Contains(x.Month)).ToArray();
+            if (started.Length != prior.Keys.Count(x => !overridden.Contains(x.Month)) || started.Any(x =>
                 !prior.TryGetValue((x.Month, x.ProductId, x.WarehouseId), out var published) ||
                 !x.DailyCartons.SequenceEqual(published.DailyCartons)))
                 throw Stale();
         }
-        var overridden = await OverridesAsync(plan, ct);
         if (lines.Any(x => x.PreviousCartons.HasValue && overridden.Contains(x.Month))) throw Stale();
     }
 
     private async Task SaveRevisionAsync(ProductionPlan plan, ProductionPlanLine[] lines, ProductionPlanner? actor, CancellationToken ct)
     {
         plan.Revision = 1 + (await SamePeriod(plan).MaxAsync(x => (int?)x.Revision, ct) ?? 0);
-        plan.Status = actor?.Role == SystemRoles.Operator ? ProductionPlan.Pending : ProductionPlan.Published;
+        plan.Status = actor?.Role == SystemRoles.Operator || plan.Blocked || plan.Warnings.Length > 0
+            ? ProductionPlan.Pending : ProductionPlan.Published;
         plan.CreatedAt = clock.GetUtcNow();
         plan.CreatedByUserId = actor?.Id;
         plan.CreatedBy = actor?.Name ?? "Hệ thống";
