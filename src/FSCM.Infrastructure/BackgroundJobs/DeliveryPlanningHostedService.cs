@@ -5,8 +5,10 @@ using Microsoft.Extensions.Logging;
 
 namespace FSCM.Infrastructure.BackgroundJobs;
 
+public sealed record DeliverySupplyPolling(bool Enabled);
+
 public sealed class DeliveryPlanningHostedService(IServiceScopeFactory scopes, TimeProvider clock,
-    ILogger<DeliveryPlanningHostedService> logger) : BackgroundService
+    DeliverySupplyPolling polling, ILogger<DeliveryPlanningHostedService> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -16,7 +18,9 @@ public sealed class DeliveryPlanningHostedService(IServiceScopeFactory scopes, T
             try
             {
                 await using var scope = scopes.CreateAsyncScope();
-                await scope.ServiceProvider.GetRequiredService<IDeliveryPlanningCoordinator>().ReconcileAsync(stoppingToken);
+                var coordinator = scope.ServiceProvider.GetRequiredService<IDeliveryPlanningCoordinator>();
+                if (polling.Enabled) await coordinator.ReconcileAsync(stoppingToken);
+                else await coordinator.SweepDeadlinesAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) { logger.LogError(error, "Could not reconcile delivery schedules."); }

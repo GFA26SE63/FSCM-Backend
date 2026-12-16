@@ -54,6 +54,7 @@ public sealed record DeliveryPlanningBatchOrder(Guid SalesOrderId, string OrderC
 public sealed record DeliveryPlanningBatch(DateTimeOffset? CutoffAt, IReadOnlyCollection<DeliveryPlanningBatchOrder> Orders);
 public interface IDeliveryPlanningCoordinator
 {
+    Task SweepDeadlinesAsync(CancellationToken ct);
     Task<int> ReconcileAsync(CancellationToken ct);
 }
 public sealed record DeliveryWaveEdit(Guid? Id, Guid? WarehouseId, DateOnly? DeliveryDate,
