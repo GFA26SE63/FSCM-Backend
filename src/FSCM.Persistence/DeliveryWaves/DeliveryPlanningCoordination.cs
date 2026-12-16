@@ -14,6 +14,8 @@ namespace FSCM.Persistence.DeliveryWaves;
 
 public sealed partial class DeliveryPlanningStore
 {
+    public Task SweepDeadlinesAsync(CancellationToken ct) => Atomic(SweepOperations, ct);
+
     public Task<int> ReconcileAsync(CancellationToken ct) => ReconcileCoreAsync(null, 0, null, ct);
 
     public Task<int> AllocateQueuedNowAsync(Guid actor, string role, CancellationToken ct)
@@ -35,7 +37,7 @@ public sealed partial class DeliveryPlanningStore
         var manualRun = actor.HasValue;
         var changed = 0;
         // Deadlines and hold expiry must commit even while the factory feed is unavailable.
-        await Atomic(SweepOperations, ct);
+        await SweepDeadlinesAsync(ct);
         try
         {
             await Atomic(async token =>
@@ -85,7 +87,13 @@ public sealed partial class DeliveryPlanningStore
                     if (manualRun) throw OrderOperationException.Conflict("Đang đối soát hàng nhập với nhà máy. Vui lòng thử phân bổ lại sau.");
                     return;
                 }
-                var forecast = await factory.ProductionSupplyAsync(Today, token);
+                // A confirmed SO can remain active after its entire demand has moved to DOs.
+                // Only positive demand needs a forecast. Manual runs still verify protected claims.
+                var remaining = new Dictionary<Guid, DeliveryDemand[]>();
+                foreach (var item in due)
+                    remaining[item.Order.Id] = (await RemainingDemand(item.Order.Id, token)).Where(x => x.Quantity > 0).ToArray();
+                var forecast = manualRun || remaining.Values.Any(lines => lines.Length > 0)
+                    ? await factory.ProductionSupplyAsync(Today, token) : [];
                 if (forecast.Any(x => x.Id == Guid.Empty || x.ProductId == Guid.Empty || x.DestinationWarehouseId == Guid.Empty || x.Quantity < 0) ||
                     forecast.Select(x => x.Id).Distinct().Count() != forecast.Length)
                     throw PickingOperationException.BadGateway("Nguồn sản xuất có mã trùng hoặc số lượng không hợp lệ.");
@@ -115,7 +123,7 @@ public sealed partial class DeliveryPlanningStore
                     var ids = waves.Select(x => x.Id).ToArray();
                     var lines = await db.DeliveryWaveLines.Where(x => ids.Contains(x.DeliveryWaveId)).ToArrayAsync(token);
                     pending[item.Order.Id] = (waves, lines);
-                    var demand = (await RemainingDemand(item.Order.Id, token)).Where(x => x.Quantity > 0).ToArray();
+                    var demand = remaining[item.Order.Id];
                     var manual = item.Plan.IsManuallyAdjusted && waves.All(x => !x.DeliveryDate.HasValue || x.DeliveryDate >= Today)
                         ? waves.Select(w => new DeliveryManualWave(w.Id, w.WarehouseId, w.DeliveryDate,
                             lines.Where(x => x.DeliveryWaveId == w.Id).GroupBy(x => x.ProductId).Select(g =>

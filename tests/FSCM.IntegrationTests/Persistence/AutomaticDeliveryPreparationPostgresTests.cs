@@ -24,7 +24,14 @@ namespace FSCM.IntegrationTests.Persistence;
 public sealed class AutomaticDeliveryPreparationPostgresTests
 {
     [PostgresWorkflowFact]
-    public async Task Automatic_and_bulk_preparation_protect_windows_sources_quotes_and_retry_without_duplicate_DOs()
+    public Task Automatic_and_bulk_preparation_protect_windows_sources_quotes_and_retry_without_duplicate_DOs() =>
+        Run(checkSupplyPolling: false);
+
+    [PostgresWorkflowFact]
+    public Task Reconciliation_stops_fetching_factory_supply_after_all_demand_has_execution_orders() =>
+        Run(checkSupplyPolling: true);
+
+    private static async Task Run(bool checkSupplyPolling)
     {
         var target = new Npgsql.NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("FSCM_TEST_POSTGRES")!);
         Assert.True(target.Host is "127.0.0.1" or "localhost");
@@ -98,6 +105,23 @@ public sealed class AutomaticDeliveryPreparationPostgresTests
         foreach (var root in roots) await Approve(root.Id);
         Assert.Empty((await Auto()).Results); // staff approval is not customer confirmation
         foreach (var root in roots) await Confirm(root.Id);
+        if (checkSupplyPolling)
+        {
+            Task<int> Reconcile() => Call<DeliveryPlanningStore, int>(s => s.ReconcileAsync(default));
+            var before = forecast.SupplyCalls;
+            await Reconcile();
+            Assert.Equal(before + 1, forecast.SupplyCalls);
+
+            Assert.Equal(roots.Count, (await Auto()).Prepared);
+            foreach (var root in roots)
+                Assert.NotNull(Assert.Single((await Plan(root.Id)).Waves).ExecutionOrderId);
+
+            var afterCapture = forecast.SupplyCalls;
+            await Reconcile();
+            await Reconcile();
+            Assert.Equal(afterCapture, forecast.SupplyCalls);
+            return;
+        }
         failure.Enabled = true;
         var first = await Auto();
         Assert.Equal(4, first.Prepared); Assert.Equal(1, first.Failed);
@@ -196,7 +220,13 @@ public sealed class AutomaticDeliveryPreparationPostgresTests
     }
     private sealed class ForecastFactory : IFactoryGateway {
         public ProductionDeliverySupply[] Supply { get; set; } = [];
-        public Task<ProductionDeliverySupply[]> ProductionSupplyAsync(DateOnly from, CancellationToken ct) => Task.FromResult(Supply);
+        private int supplyCalls;
+        public int SupplyCalls => Volatile.Read(ref supplyCalls);
+        public Task<ProductionDeliverySupply[]> ProductionSupplyAsync(DateOnly from, CancellationToken ct)
+        {
+            Interlocked.Increment(ref supplyCalls);
+            return Task.FromResult(Supply);
+        }
         public Task<FactoryInboundPallet[]> DispatchedAsync(Guid[] ids, CancellationToken ct) => throw new NotSupportedException();
         public Task<PalletManifest> ManifestAsync(string code, CancellationToken ct) => throw new NotSupportedException();
         public Task<FactoryReplacementDispatch[]> ReplacementDispatchesAsync(Guid id, CancellationToken ct) => throw new NotSupportedException();

@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using FSCM.Application;
 using FSCM.Application.Features.AllocationRuns;
+using FSCM.Application.Features.DeliveryWaves;
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.WarehouseConfiguration;
@@ -20,10 +21,11 @@ namespace FSCM.IntegrationTests.Infrastructure;
 
 public sealed class BackgroundJobCompositionTests
 {
-    private static ServiceCollection ProductionServices()
+    private static ServiceCollection ProductionServices(string? polling = null)
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
+            ["BackgroundJobs:DeliverySupplyPolling:Enabled"] = polling,
             ["Jwt:Secret"] = new string('s', 64),
             ["Jwt:Issuer"] = "FSCM.API", ["Jwt:Audience"] = "FSCM.Clients"
         }).Build();
@@ -55,6 +57,45 @@ public sealed class BackgroundJobCompositionTests
         Assert.Contains(workers, w => w is InventoryOutboxHostedService);
         Assert.Contains(workers, w => w is OrderDeadlineHostedService);
         Assert.Contains(workers, w => w is AllocationRecoveryHostedService);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    public async Task Delivery_polling_controls_both_timers_but_preserves_deadlines_and_manual_preparation(
+        string? setting, bool enabled)
+    {
+        var services = ProductionServices(setting);
+        var probe = new DeliveryProbe();
+        services.AddSingleton<IDeliveryPlanningCoordinator>(probe);
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        await using var scope = provider.CreateAsyncScope();
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IDeliveryPreparationService>());
+        var workers = provider.GetServices<IHostedService>().ToArray();
+        Assert.Equal(enabled, workers.OfType<DeliveryPreparationHostedService>().Any());
+        var planner = Assert.Single(workers.OfType<DeliveryPlanningHostedService>());
+        await planner.StartAsync(default);
+        try
+        {
+            Assert.Equal(enabled, await probe.Reconciled.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally { await planner.StopAsync(default); }
+    }
+
+    private sealed class DeliveryProbe : IDeliveryPlanningCoordinator
+    {
+        public TaskCompletionSource<bool> Reconciled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<int> ReconcileAsync(CancellationToken ct)
+        {
+            Reconciled.TrySetResult(true);
+            return Task.FromResult(0);
+        }
+        public Task SweepDeadlinesAsync(CancellationToken ct)
+        {
+            Reconciled.TrySetResult(false);
+            return Task.CompletedTask;
+        }
     }
 
     [Fact]

@@ -273,6 +273,18 @@ schedule. Two independent cutoffs would let the ETA promise one time while the j
 A decision taken after the deadline is still a decision someone makes, but the plan was estimated
 from the run moment, so a late approval needs its ETA re-checked.
 
+### Delivery supply polling
+
+The delivery planning and delivery preparation timers each reconcile demand every 30 seconds.
+Set `BackgroundJobs__DeliverySupplyPolling__Enabled=false` on an API instance and restart it to
+pause both periodic factory reads. This also pauses periodic delivery allocation, DO preparation
+and its retries. The planning timer still checks deadlines and releases expired holds.
+Staff can still reconcile and prepare orders manually, and event-driven preparation on confirmation
+remains available. Scheduled polling defaults to enabled when the setting is absent.
+
+During reconciliation, a fully allocated queue with no remaining demand skips the factory forecast.
+Manual allocation still checks protected commitments against the latest published supply.
+
 ### Running the run by hand
 
 `POST /allocation-runs` (Admin) closes and plans today's run on demand. The clock is the normal
