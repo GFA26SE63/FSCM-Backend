@@ -27,14 +27,22 @@ public interface IFactoryGateway
     Task<FactoryPalletDispatchInfo[]> PalletDispatchInfoAsync(Guid[] palletIds, CancellationToken ct);
 }
 
-public sealed class FactoryHttpGateway(HttpClient http) : IFactoryGateway
+public sealed class FactoryHttpGateway(HttpClient http, ProductionSupplyCache? cache = null,
+    IProductionSupplyVersion? version = null) : IFactoryGateway
 {
     public async Task<FactoryStandards?> PlanningStandardsAsync(CancellationToken ct) =>
         await Send<FactoryStandards>(HttpMethod.Get, "api/integration/planning-standards", null, ct);
 
-    public Task<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply[]> ProductionSupplyAsync(DateOnly from, CancellationToken ct) =>
-        Send<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply[]>(HttpMethod.Get,
-            $"api/integration/production-supply?from={from:yyyy-MM-dd}", null, ct);
+    public Task<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply[]> ProductionSupplyAsync(DateOnly from, CancellationToken ct)
+    {
+        Task<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply[]> Legacy() =>
+            Send<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply[]>(HttpMethod.Get,
+                $"api/integration/production-supply?from={from:yyyy-MM-dd}", null, ct);
+        if (cache == null || version == null) return Legacy();
+        return cache.ReadAsync(http, version, hashes => Send<ProductionSupplyChanges>(HttpMethod.Post,
+            "api/integration/production-supply/changes", new { from, hashes }, ct), Legacy, ct);
+    }
+
     private async Task<T> Send<T>(HttpMethod method, string path, object? body, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(method, path);

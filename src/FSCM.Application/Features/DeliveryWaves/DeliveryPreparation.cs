@@ -39,6 +39,7 @@ public sealed record DeliveryPreparationBatch(IReadOnlyCollection<DeliveryPrepar
 
 public interface IDeliveryPreparationService
 {
+    // Reconcile all due plans, then prepare eligible DOs if automatic preparation is enabled.
     Task<DeliveryPreparationBatch> RunAutomaticAsync(Guid? orderId, CancellationToken ct);
     Task<DeliveryPreparationBatch> PrepareReadyAsync(Guid? orderId, Guid actor, string role, CancellationToken ct);
     Task<DeliveryPlanResult> PrepareAsync(Guid orderId, Guid waveId, int version, Guid actor, string role, CancellationToken ct);

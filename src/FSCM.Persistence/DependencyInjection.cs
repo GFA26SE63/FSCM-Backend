@@ -83,6 +83,8 @@ public static class DependencyInjection
             });
         }
 
+        services.AddSingleton<FSCM.Persistence.WarehouseWork.ProductionSupplyCache>();
+        services.AddScoped<FSCM.Persistence.WarehouseWork.IProductionSupplyVersion, FSCM.Persistence.WarehouseWork.ProductionSupplyVersion>();
         services.AddHttpClient<FSCM.Persistence.WarehouseWork.IFactoryGateway, FSCM.Persistence.WarehouseWork.FactoryHttpGateway>((sp, http) => {
             var settings = sp.GetRequiredService<IConfiguration>();
             http.BaseAddress = new Uri(settings["Traceability:BaseUrl"] ?? "http://localhost:5250/");

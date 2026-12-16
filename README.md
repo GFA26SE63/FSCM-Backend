@@ -273,17 +273,24 @@ schedule. Two independent cutoffs would let the ETA promise one time while the j
 A decision taken after the deadline is still a decision someone makes, but the plan was estimated
 from the run moment, so a late approval needs its ETA re-checked.
 
-### Delivery supply polling
+### Delivery planning and production supply
 
-The delivery planning and delivery preparation timers each reconcile demand every 30 seconds.
-Set `BackgroundJobs__DeliverySupplyPolling__Enabled=false` on an API instance and restart it to
-pause both periodic factory reads. This also pauses periodic delivery allocation, DO preparation
-and its retries. The planning timer still checks deadlines and releases expired holds.
-Staff can still reconcile and prepare orders manually, and event-driven preparation on confirmation
-remains available. Scheduled polling defaults to enabled when the setting is absent.
+Each 30-second local sweep reconciles demand once, then prepares eligible DOs. Local order,
+stock, cutoff, retry and expiry rules still run when no network request is needed.
+The warehouse setting `delivery.preparation.enabled` controls automatic DO creation and retries.
+`BackgroundJobs__DeliverySupplyPolling__Enabled` defaults to true. Setting it to false and restarting
+pauses both scheduled planning and preparation while retaining expiry checks and manual actions.
 
-During reconciliation, a fully allocated queue with no remaining demand skips the factory forecast.
-Manual allocation still checks protected commitments against the latest published supply.
+FSCM only checks factory supply for outstanding demand or protected commitments. Published
+plan IDs and successful receipt and supplement acknowledgements identify the current supply
+snapshot. An unchanged version reuses the verified snapshot across requests. A change sends
+week fingerprints to `POST /api/integration/production-supply/changes` and merges only the returned
+groups, including cancellations. The factory in turn requests changed months from
+`POST /api/v1/factory-traceability/production-schedules/changes`. Both use the existing integration key.
+
+On Azure App Service the encrypted checkpoint under `HOME/data/fscm-sync` is revalidated on
+restart. A missing or unreadable checkpoint requires a first synchronization. A failed refresh
+never supplies a stale or empty replacement. The legacy GET routes remain available during rollout.
 
 ### Running the run by hand
 

@@ -52,6 +52,7 @@ public sealed class BackgroundJobCompositionTests
         Assert.NotNull(services.GetRequiredService<OrderDeadlineService>());
         Assert.NotNull(services.GetRequiredService<IRealTimeAllocationService>());
         Assert.NotNull(services.GetRequiredService<BackgroundJobSettings>());
+        Assert.NotNull(services.GetRequiredService<IDeliveryPreparationService>());
         var workers = provider.GetServices<IHostedService>().ToArray();
         Assert.Contains(workers, w => w is DateTrackerHostedService);
         Assert.Contains(workers, w => w is InventoryOutboxHostedService);
@@ -63,17 +64,16 @@ public sealed class BackgroundJobCompositionTests
     [InlineData(null, true)]
     [InlineData("true", true)]
     [InlineData("false", false)]
-    public async Task Delivery_polling_controls_both_timers_but_preserves_deadlines_and_manual_preparation(
+    public async Task Delivery_timer_combines_planning_and_preparation_or_sweeps_only_deadlines(
         string? setting, bool enabled)
     {
         var services = ProductionServices(setting);
         var probe = new DeliveryProbe();
         services.AddSingleton<IDeliveryPlanningCoordinator>(probe);
+        services.AddSingleton<IDeliveryPreparationService>(probe);
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        await using var scope = provider.CreateAsyncScope();
-        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IDeliveryPreparationService>());
         var workers = provider.GetServices<IHostedService>().ToArray();
-        Assert.Equal(enabled, workers.OfType<DeliveryPreparationHostedService>().Any());
+        Assert.Single(workers, w => w.GetType().Name.StartsWith("Delivery", StringComparison.Ordinal));
         var planner = Assert.Single(workers.OfType<DeliveryPlanningHostedService>());
         await planner.StartAsync(default);
         try
@@ -83,14 +83,20 @@ public sealed class BackgroundJobCompositionTests
         finally { await planner.StopAsync(default); }
     }
 
-    private sealed class DeliveryProbe : IDeliveryPlanningCoordinator
+    private sealed class DeliveryProbe : IDeliveryPlanningCoordinator, IDeliveryPreparationService
     {
         public TaskCompletionSource<bool> Reconciled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public Task<int> ReconcileAsync(CancellationToken ct)
+        public Task<int> ReconcileAsync(CancellationToken ct) => throw new InvalidOperationException("Duplicate planning pass.");
+        public Task<DeliveryPreparationBatch> RunAutomaticAsync(Guid? orderId, CancellationToken ct)
         {
+            Assert.Null(orderId);
             Reconciled.TrySetResult(true);
-            return Task.FromResult(0);
+            return Task.FromResult(new DeliveryPreparationBatch([]));
         }
+        public Task<DeliveryPreparationBatch> PrepareReadyAsync(Guid? orderId, Guid actor, string role, CancellationToken ct) =>
+            throw new NotSupportedException();
+        public Task<DeliveryPlanResult> PrepareAsync(Guid orderId, Guid waveId, int version, Guid actor, string role, CancellationToken ct) =>
+            throw new NotSupportedException();
         public Task SweepDeadlinesAsync(CancellationToken ct)
         {
             Reconciled.TrySetResult(false);

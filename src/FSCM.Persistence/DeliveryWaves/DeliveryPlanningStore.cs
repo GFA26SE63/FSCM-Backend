@@ -220,7 +220,9 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
     {
         DeliveryWaveRules.RequireStaff(role);
         await Accessible(orderId, actor, role, ct);
-        await ReconcileAsync(ct);
+        // Automatic batches already reconciled the queue once. Each wave is still
+        // checked against current holds, order version and physical stock under lock.
+        if (!automatic) await ReconcileAsync(ct);
         Guid executionId = default;
         await Atomic(async token =>
         {

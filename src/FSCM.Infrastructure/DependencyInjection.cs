@@ -60,8 +60,7 @@ public static class DependencyInjection
         var polling = new DeliverySupplyPolling(configuration.GetValue("BackgroundJobs:DeliverySupplyPolling:Enabled", true));
         services.AddSingleton(polling);
         services.AddHostedService<DeliveryPlanningHostedService>();
-        // The preparation timer also reconciles the entire queue before it looks for DOs.
-        if (polling.Enabled) services.AddHostedService<DeliveryPreparationHostedService>();
+
         services.AddSingleton<IPayOsGateway>(_ => new PayOsGateway(configuration));
 
         services.AddHttpClient("OpenAI", client =>

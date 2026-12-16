@@ -112,13 +112,16 @@ public sealed class AutomaticDeliveryPreparationPostgresTests
             await Reconcile();
             Assert.Equal(before + 1, forecast.SupplyCalls);
 
+            var beforeBatch = forecast.SupplyCalls;
             Assert.Equal(roots.Count, (await Auto()).Prepared);
+            // One reconciliation per batch, even when five DOs are created.
+            Assert.Equal(beforeBatch + 1, forecast.SupplyCalls);
             foreach (var root in roots)
                 Assert.NotNull(Assert.Single((await Plan(root.Id)).Waves).ExecutionOrderId);
 
             var afterCapture = forecast.SupplyCalls;
             await Reconcile();
-            await Reconcile();
+            Assert.Empty((await Auto()).Results);
             Assert.Equal(afterCapture, forecast.SupplyCalls);
             return;
         }
@@ -183,7 +186,9 @@ public sealed class AutomaticDeliveryPreparationPostgresTests
             s.PrepareReadyAsync(null, retailerUser, SystemRoles.Retailer, default)));
         await Call<WarehouseConfigurationService, ConfigurationResult>(s => s.UpdateConfigurationAsync(DeliveryPreparationSettings.Key,
             "{\"enabled\":false,\"leadHours\":168,\"retryMinutes\":15}", op, default));
+        var beforeDisabled = forecast.SupplyCalls;
         Assert.Empty((await Auto(future.Id)).Results);
+        Assert.Equal(beforeDisabled + 1, forecast.SupplyCalls); // Planning continues independently.
         Assert.Equal(1, (await Bulk()).Prepared); // disabled automation retains the manual fallback
 
         var parallel = await Create();

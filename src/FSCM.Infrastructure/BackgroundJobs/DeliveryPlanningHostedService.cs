@@ -18,9 +18,14 @@ public sealed class DeliveryPlanningHostedService(IServiceScopeFactory scopes, T
             try
             {
                 await using var scope = scopes.CreateAsyncScope();
-                var coordinator = scope.ServiceProvider.GetRequiredService<IDeliveryPlanningCoordinator>();
-                if (polling.Enabled) await coordinator.ReconcileAsync(stoppingToken);
-                else await coordinator.SweepDeadlinesAsync(stoppingToken);
+                // A single pass owns planning and preparation. Keep time-based events
+                // (cutoffs, expiry, upcoming dispatch windows and retries) on the local clock.
+                if (polling.Enabled)
+                    await scope.ServiceProvider.GetRequiredService<IDeliveryPreparationService>()
+                        .RunAutomaticAsync(null, stoppingToken);
+                else
+                    await scope.ServiceProvider.GetRequiredService<IDeliveryPlanningCoordinator>()
+                        .SweepDeadlinesAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) { logger.LogError(error, "Could not reconcile delivery schedules."); }
