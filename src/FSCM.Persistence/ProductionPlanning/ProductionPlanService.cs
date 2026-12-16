@@ -94,18 +94,20 @@ public sealed partial class ProductionPlanService(AppDbContext db, IProductionDe
     public Task<FactoryScheduleFeed> ActiveScheduleAsync(CancellationToken ct) =>
         ScheduleFeedAsync(DateOnly.MinValue, DateOnly.MaxValue, ct);
 
-    private async Task<FactoryScheduleFeed> ScheduleFeedAsync(DateOnly start, DateOnly end, CancellationToken ct)
+    private async Task<FactoryScheduleFeed> ScheduleFeedAsync(DateOnly start, DateOnly end, CancellationToken ct, Guid[]? snapshotIds = null)
     {
         var first = new DateOnly(start.Year, start.Month, 1);
         // Select the effective version in one statement. Even a zero-volume
         // monthly plan replaces the entire month of the annual baseline.
-        var published = Plans.AsNoTracking().Where(x => x.Status == ProductionPlan.Published);
+        var published = snapshotIds is null
+            ? Plans.AsNoTracking().Where(x => x.Status == ProductionPlan.Published)
+            : Plans.AsNoTracking().Where(x => snapshotIds.Contains(x.Id));
         var query = from plan in published
                     where plan.StartDate <= end && plan.EndDate >= start
                     join line in Lines.AsNoTracking() on plan.Id equals line.PlanId
                     where line.Month >= first && line.Month <= end
                     where plan.Period == "month" || !published.Any(x => x.Period == "month" && x.StartDate == line.Month)
-                    orderby line.Month, line.Sku, line.WarehouseCode
+                    orderby line.Month, line.Sku, line.WarehouseCode, line.ProductId, line.WarehouseId
                     select new { line.Month, line.ProductId, line.Sku, line.ProductName, line.WarehouseId,
                         line.WarehouseCode, line.WarehouseName, line.DailyCartons, line.TransitDays };
         var result = new List<FactoryScheduleItem>();

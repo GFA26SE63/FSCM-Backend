@@ -99,6 +99,15 @@ public sealed class ProductionPlanWorkflowTests
                 return (await response.Content.ReadFromJsonAsync<ProductionPlanDetail>())!;
             }
             const string feed = "/api/v1/factory-traceability/production-schedules/active";
+            const string changes = "/api/v1/factory-traceability/production-schedules/changes";
+            var cold = new ScheduleCursor(null, []);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await admin.PostAsJsonAsync(changes, cold)).StatusCode);
+            async Task<ScheduleDelta> Pull(ScheduleCursor cursor)
+            {
+                using var response = await factory.PostAsJsonAsync(changes, cursor);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                return (await response.Content.ReadFromJsonAsync<ScheduleDelta>())!;
+            }
             Assert.Equal(HttpStatusCode.Unauthorized, (await admin.GetAsync(feed)).StatusCode);
             var month = new DateOnly(2028, 1, 1);
             var generated = await Task.WhenAll(Scheduled(), Scheduled());
@@ -108,6 +117,10 @@ public sealed class ProductionPlanWorkflowTests
             Assert.Equal(31, await VisibleCartons());
             var baseline = (await factory.GetFromJsonAsync<FactoryScheduleFeed>(feed))!;
             Assert.Equal([month], baseline.Months);
+            var firstSync = await Pull(cold);
+            Assert.Equal(baseline.Lines, firstSync.Changed[month]);
+            var known = new ScheduleCursor(firstSync.Publication, firstSync.Months);
+            Assert.Equal(HttpStatusCode.NoContent, (await factory.PostAsJsonAsync(changes, known)).StatusCode);
             Assert.Equal(31, baseline.Lines.Select(x => x.ScheduleId).Distinct().Count());
             Assert.All(baseline.Lines, x => {
                 Assert.NotEqual(x.ScheduleId, x.DistributionId);
@@ -134,6 +147,7 @@ public sealed class ProductionPlanWorkflowTests
             source.Cartons = 22;
             object Change(int qty) => new AdjustProductionPlan([new(month, line.ProductId, line.WarehouseId, qty)], "  Nhu cầu tăng  ");
             var proposal = await Run(planner, $"{Path}/{first}/adjust", Change(62));
+            Assert.Equal(HttpStatusCode.NoContent, (await factory.PostAsJsonAsync(changes, known)).StatusCode);
             Assert.Equal(ProductionPlan.Pending, proposal.Run.Status);
             var proposedOrders = (await planner.GetFromJsonAsync<ProductionOrderDetail>(Orders(proposal.Run.Id, month)))!;
             Assert.False(proposedOrders.Reconstructed);
@@ -171,6 +185,14 @@ public sealed class ProductionPlanWorkflowTests
             Assert.Equal(ProductionPlan.Superseded,
                 (await admin.GetFromJsonAsync<ProductionPlanDetail>($"{Path}/{waiting.Run.Id}"))!.Run.Status);
             var annual = await Run(admin, Path, new GenerateProductionPlan("year", month));
+            var annualSync = await Pull(cold);
+            Assert.Equal(12, annualSync.Months.Count);
+            Assert.Equal(20, annualSync.Changed[month].Sum(x => x.CartonCount));
+            // A remote cache may still contain a month no longer present in the source.
+            var obsolete = month.AddMonths(-1);
+            var retire = await Pull(new(null, new(annualSync.Months) { [obsolete] = new string('A', 64) }));
+            Assert.Equal([obsolete], retire.Removed);
+            Assert.Empty(retire.Changed);
             Assert.Equal(12, annual.Lines.Length);
             Assert.Equal(11, annual.Run.ActiveMonths.Length);
             Assert.DoesNotContain(month, annual.Run.ActiveMonths);
@@ -188,6 +210,11 @@ public sealed class ProductionPlanWorkflowTests
             Assert.Empty(noOrders.Orders);
             var zero = await Run(admin, $"{Path}/{rerun.Run.Id}/adjust", Change(0));
             Assert.Equal(0, zero.Run.PlannedCartons);
+            var zeroDelta = await Pull(new(annualSync.Publication, annualSync.Months));
+            Assert.Equal(month, Assert.Single(zeroDelta.Changed).Key);
+            Assert.Empty(zeroDelta.Changed[month]);
+            Assert.Empty(zeroDelta.Removed);
+            Assert.Equal(12, zeroDelta.Months.Count);
             var emptyMonth = (await factory.GetFromJsonAsync<FactoryScheduleFeed>(feed))!;
             Assert.Equal(12, emptyMonth.Months.Length);
             Assert.Contains(month, emptyMonth.Months);

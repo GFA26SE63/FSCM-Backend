@@ -18,8 +18,7 @@ public sealed class DeliveryPreparationService(DeliveryPlanningStore plans, Orde
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception error)
         {
-            // Confirmation is already committed. A temporary outage must not report it as rejected.
-            logger.LogError(error, "Automatic preparation deferred; the next sweep will retry.");
+            logger.LogError(error, "Automatic delivery planning or preparation deferred until the next sweep.");
             return new([]);
         }
     }
@@ -32,9 +31,11 @@ public sealed class DeliveryPreparationService(DeliveryPlanningStore plans, Orde
 
     private async Task<DeliveryPreparationBatch> RunAsync(Guid? orderId, Guid? actor, bool automatic, CancellationToken ct)
     {
+        // The DO switch controls execution only. Due orders still need planning
+        // and expired holds still need releasing when automatic preparation is off.
+        await plans.ReconcileAsync(ct);
         var settings = await DeliveryPreparationSettings.ReadAsync(configurations, ct);
         if (automatic && !settings.Enabled) return new([]);
-        await plans.ReconcileAsync(ct);
         var today = DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromHours(7)).DateTime);
         var candidates = await (from wave in db.DeliveryWaves.AsNoTracking()
             join plan in db.DeliveryPlans.AsNoTracking() on wave.DeliveryPlanId equals plan.Id

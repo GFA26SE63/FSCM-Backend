@@ -64,6 +64,18 @@ public sealed class FactoryTraceabilityController(FactoryTraceabilityService ser
         return await planning.ActiveScheduleAsync(ct);
     }
 
+    [AllowAnonymous]
+    [HttpPost("production-schedules/changes")]
+    public async Task<ActionResult<ScheduleDelta>> ScheduleChanges([FromBody] ScheduleCursor cursor,
+        [FromServices] ProductionPlanService planning, CancellationToken ct)
+    {
+        if (!HasIntegrationKey()) return Unauthorized();
+        if (cursor.Months is null || cursor.Months.Any(x => x.Key.Day != 1 || x.Value is not { Length: 64 }))
+            return BadRequest();
+        var delta = await planning.ScheduleChangesAsync(cursor, ct);
+        return delta is null ? NoContent() : Ok(delta);
+    }
+
     private bool HasIntegrationKey()
     {
         var secret = configuration["Traceability:ApiKey"];

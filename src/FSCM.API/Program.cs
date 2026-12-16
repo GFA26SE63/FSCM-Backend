@@ -27,6 +27,8 @@ builder.Host.UseSerilog((context, services, loggerConfiguration) =>
 });
 
 builder.Services.AddApiServices(builder.Configuration);
+builder.Services.AddDataProtection();
+builder.Services.AddSingleton<FSCM.Persistence.WarehouseWork.IProductionSupplyCheckpoint, FSCM.API.Workers.ProductionSupplyCheckpoint>();
 builder.Services.AddApplicationServices();
 builder.Services.AddPersistenceServices(builder.Configuration);
 builder.Services.AddInfrastructureServices(builder.Configuration);
