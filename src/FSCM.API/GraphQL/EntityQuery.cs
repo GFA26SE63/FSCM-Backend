@@ -389,9 +389,10 @@ public sealed class EntityQuery(EntityQueryAccess access)
     [UsePaging(typeof(DomainEntityObjectType<InventoryBatchEntity>), ConnectionName = "EntityBatches", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<InventoryBatchEntity> Batches([Service] IEntityQueryService source) => source.Query<InventoryBatchEntity>(access);
     [UsePaging(ConnectionName = "EntityManagedBatches", DefaultPageSize = 20, MaxPageSize = 50, IncludeTotalCount = true), UseFiltering, UseSorting]
-    public IQueryable<ManagedBatchRead> ManagedBatches([Service] IEntityQueryService source, [Service] AppDbContext db, [Service] TimeProvider clock) =>
+    public IQueryable<ManagedBatchRead> ManagedBatches([Service] IEntityQueryService source, [Service] AppDbContext db,
+        [Service] TimeProvider clock, bool issuableOnly = false) =>
         BatchManagementQuery.From(source.Query<InventoryBatchEntity>(access, orderByPrimaryKey: false), db,
-            DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromHours(7)).DateTime)).OrderBy(batch => batch.Id);
+            DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromHours(7)).DateTime), issuableOnly).OrderBy(batch => batch.Id);
     [UsePaging(typeof(DomainEntityObjectType<BatchQrLabel>), ConnectionName = "EntityBatchQrLabels", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<BatchQrLabel> BatchQrLabels([Service] IEntityQueryService source) => source.Query<BatchQrLabel>(access);
     [UsePaging(typeof(DomainEntityObjectType<QrLabelEvent>), ConnectionName = "EntityQrLabelEvents", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]

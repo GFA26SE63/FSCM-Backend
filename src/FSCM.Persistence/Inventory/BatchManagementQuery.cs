@@ -24,8 +24,13 @@ public sealed class ManagedBatchRead
 
 public static class BatchManagementQuery
 {
-    public static IQueryable<ManagedBatchRead> From(IQueryable<Batch> scopedBatches, AppDbContext db, DateOnly today) =>
+    public static IQueryable<ManagedBatchRead> From(IQueryable<Batch> scopedBatches, AppDbContext db, DateOnly today,
+        bool issuableOnly = false) =>
         from batch in scopedBatches
+        where !issuableOnly || (batch.ExpirationDate >= today && db.InventoryBalanceRecords.Any(balance =>
+            balance.BatchId == batch.Id && balance.PhysicalQuantity - balance.ReservedQuantity >
+                db.InventoryLockRecords.Where(hold => hold.BatchId == batch.Id && hold.WarehouseId == batch.WarehouseId
+                    && hold.Status == InventoryLockStatuses.Active).Sum(hold => hold.LockedQuantity)))
         join product in db.ProductRecords on batch.ProductId equals product.Id
         let expiryStatus = batch.ExpirationDate < today ? BatchExpiryStatuses.Expired
             : batch.ExpirationDate <= today.AddDays((int)Math.Ceiling(product.NearDateThresholdHours / 24m))

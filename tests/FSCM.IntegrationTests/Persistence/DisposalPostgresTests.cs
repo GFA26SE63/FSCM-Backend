@@ -38,6 +38,11 @@ public sealed class DisposalPostgresTests
         Assert.Contains("CASE", sql);
         Assert.Contains("LIMIT", sql);
         Assert.Contains("OFFSET", sql);
+
+        var issuableSql = BatchManagementQuery.From(db.BatchRecords, db, new DateOnly(2026, 11, 15), issuableOnly: true)
+            .OrderBy(row => row.Id).Skip(20).Take(20).ToQueryString();
+        Assert.Contains("sum(", issuableSql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("LIMIT", issuableSql);
     }
 
     [DisposalPostgresFact]
