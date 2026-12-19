@@ -76,6 +76,32 @@ public sealed class FactoryTraceabilityController(FactoryTraceabilityService ser
         return delta is null ? NoContent() : Ok(delta);
     }
 
+    [AllowAnonymous]
+    [HttpGet("replenishments")]
+    public async Task<ActionResult<ReplenishmentView[]>> Replenishments([FromServices] ReplenishmentService replenishments, CancellationToken ct)
+    {
+        if (!HasIntegrationKey()) return Unauthorized();
+        return await replenishments.ListForFactoryAsync(ct);
+    }
+
+    [AllowAnonymous]
+    [HttpPost("replenishments/{id:guid}/start")]
+    public async Task<ActionResult<ReplenishmentView>> StartReplenishment(Guid id,
+        [FromServices] ReplenishmentService replenishments, CancellationToken ct)
+    {
+        if (!HasIntegrationKey()) return Unauthorized();
+        return await replenishments.StartProductionAsync(id, ct);
+    }
+
+    [AllowAnonymous]
+    [HttpPost("replenishments/{id:guid}/complete")]
+    public async Task<ActionResult<ReplenishmentView>> CompleteReplenishment(Guid id, CompleteReplenishmentRequest request,
+        [FromServices] ReplenishmentService replenishments, CancellationToken ct)
+    {
+        if (!HasIntegrationKey()) return Unauthorized();
+        return await replenishments.CompleteProductionAsync(id, request, ct);
+    }
+
     private bool HasIntegrationKey()
     {
         var secret = configuration["Traceability:ApiKey"];

@@ -467,6 +467,9 @@ public sealed partial class WarehouseConfigurationService(
             case InventoryReasonSettings.DisposalKey:
                 InventoryReasonSettings.ParseDisposalReasons(value);
                 break;
+            case ReplenishmentReasonSettings.Key:
+                ReplenishmentReasonSettings.Parse(value);
+                break;
             case RetailerOtpPolicy.Key:
                 RetailerOtpPolicy.Parse(value);
                 break;

@@ -146,6 +146,7 @@ public static class DependencyInjection
         services.AddScoped<FSCM.Persistence.WarehouseWork.FactoryTraceabilityService>();
         services.AddScoped<FSCM.Persistence.WarehouseWork.FactoryQrInventoryService>();
         services.AddScoped<FSCM.Persistence.WarehouseWork.ProductionRecallService>();
+        services.AddScoped<FSCM.Persistence.WarehouseWork.ReplenishmentService>();
         services.AddScoped<IProductionDemandReader, ProductionDemandReader>();
         services.Configure<ProductionPlanningOptions>(configuration.GetSection("ProductionPlanning"));
         services.AddScoped<ProductionPlanService>();

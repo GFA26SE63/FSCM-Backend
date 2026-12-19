@@ -133,6 +133,7 @@ public static class BusinessConfigurationKeys
             [FSCM.Application.Features.Retailers.RetailerTypeSettings.Key] = new("array", "Danh sách loại mô hình nhà bán lẻ"),
             [InventoryReasonSettings.LockKey] = new("array", "Danh sách lý do khóa hàng thủ công"),
             [InventoryReasonSettings.DisposalKey] = new("array", "Danh sách lý do lập phiếu hủy hàng"),
+            [ReplenishmentReasonSettings.Key] = new("array", "Danh sách lý do tạo yêu cầu sản xuất bù hàng thủ công"),
             [FSCM.Application.Features.AllocationRuns.PurchaseOrderCutoffs.ConfigurationKey] = new("array", "Các giờ chốt phân bổ đơn hàng theo giờ Việt Nam"),
             [AllocationWeights] = new("object", "Trọng số chấm điểm phân bổ theo hạn sử dụng, khoảng cách và độ phủ"),
             [ServiceRadiusMeters] = new("integer", "Bán kính phục vụ tối đa mặc định, tính bằng mét"),
