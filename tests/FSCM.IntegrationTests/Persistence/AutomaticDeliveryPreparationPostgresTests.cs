@@ -204,7 +204,7 @@ public sealed class AutomaticDeliveryPreparationPostgresTests
             }
             await db.SaveChangesAsync();
         });
-        forecast.Supply = [new(Guid.NewGuid(), product, warehouse, 20, today.AddDays(1))];
+        forecast.Supply = [new(Guid.NewGuid(), product, warehouse, 20, today.AddDays(1)) { ProductionDate = today }];
         var production = await Create();
         await Call<DeliveryPlanningStore, int>(s => s.AllocateQueuedNowAsync(op, SystemRoles.Admin, default));
         await Approve(production.Id); await Confirm(production.Id);

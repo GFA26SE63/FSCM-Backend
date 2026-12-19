@@ -17,9 +17,9 @@ public sealed class ShipmentDispatchReadStore(AppDbContext db) : IShipmentDispat
             lists = lists.Where(l => ReportingScopeQueries.ManagedWarehouses(db, actor).Any(w => w.Id == l.WarehouseId));
         var headers = await (from list in lists
             join po in db.PurchaseOrderRecords on list.PurchaseOrderId equals po.Id
-            where !orderId.HasValue || po.SalesOrderId == orderId.Value
+            where !orderId.HasValue || (list.ExecutionOrderId ?? po.SalesOrderId) == orderId.Value
             orderby list.CreatedAt descending, list.Id
-            select new { list.Id, OrderId = po.SalesOrderId, list.WarehouseId }).ToArrayAsync(ct);
+            select new { list.Id, OrderId = list.ExecutionOrderId ?? po.SalesOrderId, list.WarehouseId }).ToArrayAsync(ct);
         var ids = headers.Select(h => h.Id).ToArray();
         var items = await (from item in db.PickingItemRecords.AsNoTracking()
             join allocation in db.AllocationRecords on item.AllocationId equals allocation.Id
@@ -38,7 +38,7 @@ public sealed class ShipmentDispatchReadStore(AppDbContext db) : IShipmentDispat
             .Where(s => s.ReplacementCaseId == null && s.RetryOfShipmentId == null);
         var picking = from list in db.PickingListRecords.AsNoTracking()
                       join purchase in db.PurchaseOrderRecords on list.PurchaseOrderId equals purchase.Id
-                      select new { purchase.SalesOrderId, list.WarehouseId };
+                      select new { SalesOrderId = list.ExecutionOrderId ?? purchase.SalesOrderId, list.WarehouseId };
         var candidatePicking = role is SystemRoles.Admin or SystemRoles.Operator
             ? picking : picking.Where(p => managed.Contains(p.WarehouseId));
         if (role == SystemRoles.WarehouseKeeper)
@@ -166,8 +166,8 @@ public sealed class ShipmentDispatchReadStore(AppDbContext db) : IShipmentDispat
         var expected = await (from list in db.PickingListRecords.AsNoTracking()
             join po in db.PurchaseOrderRecords on list.PurchaseOrderId equals po.Id
             join warehouse in db.WarehouseRecords on list.WarehouseId equals warehouse.Id
-            where ids.Contains(po.SalesOrderId) && (role != SystemRoles.WarehouseKeeper || managed.Contains(list.WarehouseId))
-            select new { po.SalesOrderId, list.WarehouseId, WarehouseCode = warehouse.Code, list.PickingCode, list.Status })
+            where ids.Contains(list.ExecutionOrderId ?? po.SalesOrderId) && (role != SystemRoles.WarehouseKeeper || managed.Contains(list.WarehouseId))
+            select new { SalesOrderId = list.ExecutionOrderId ?? po.SalesOrderId, list.WarehouseId, WarehouseCode = warehouse.Code, list.PickingCode, list.Status })
             .Distinct().ToArrayAsync(ct);
         var payments = await db.PaymentRecords.AsNoTracking().Where(p => ids.Contains(p.SalesOrderId))
             .Select(p => new { p.SalesOrderId, p.Status }).ToDictionaryAsync(p => p.SalesOrderId, p => p.Status, ct);

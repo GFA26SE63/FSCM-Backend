@@ -25,6 +25,12 @@ public sealed partial class WarehouseWorkService
         var shipment = view.Shipment;
         await Access(shipment.WarehouseId, actor, role, ct);
         var receipt = view.Receipt?.Receipt;
+        if (view.Order.ParentSalesOrderId != null &&
+            (await db.Set<DeliveryInvoice>().AnyAsync(i => i.ExecutionOrderId == view.Order.Id, ct) ||
+                await (from p in db.PaymentRecords join audit in db.AuditLogRecords on p.Id equals audit.EntityId
+                    where p.SalesOrderId == view.Order.Id && audit.EntityName == nameof(Payment) && audit.Action == "DeliverySettled"
+                    select p.Id).AnyAsync(ct)))
+            throw ShipmentOperationException.Conflict("DO đã đối soát. Hãy lập yêu cầu điều chỉnh thay vì sửa biên nhận.");
         if (shipment.Version != request.ExpectedVersion || receipt is null ||
             shipment.Status is not (ShipmentStatuses.Received or ShipmentStatuses.Exception) ||
             shipment.ReplacementCaseId != null || shipment.RetryOfShipmentId != null ||

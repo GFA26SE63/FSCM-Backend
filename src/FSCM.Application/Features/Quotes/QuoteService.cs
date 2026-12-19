@@ -106,8 +106,13 @@ public sealed class QuoteService(
             var isCredit = paymentMethod == OrderPaymentMethods.Credit;
             await notifications.PublishRetailerAsync(view.Order.Id,
                 isCredit ? "PurchaseOrderIssued" : "PrepaidPaymentRequired",
-                isCredit ? "Đơn mua hàng đã được phát hành" : "Đơn đang chờ thanh toán",
-                isCredit
+                view.Order.ParentSalesOrderId.HasValue
+                    ? (isCredit ? "Đợt giao đã được duyệt công nợ" : "Đợt giao đang chờ thanh toán")
+                    : isCredit ? "Đơn mua hàng đã được phát hành" : "Đơn đang chờ thanh toán",
+                view.Order.ParentSalesOrderId.HasValue
+                    ? (isCredit ? $"Đợt {view.Order.OrderCode} đã chuyển sang chuẩn bị hàng."
+                        : $"Thanh toán đợt {view.Order.OrderCode} để kho chuẩn bị hàng.")
+                    : isCredit
                     ? $"Báo giá đơn {view.Order.OrderCode} đã được chấp nhận theo công nợ và chuyển thành PO."
                     : $"Hãy thanh toán đơn {view.Order.OrderCode} trong thời hạn quy định để hệ thống phát hành PO.",
                 view.Quote.Id, $"/retailer/orders/{view.Order.Id}", ct);

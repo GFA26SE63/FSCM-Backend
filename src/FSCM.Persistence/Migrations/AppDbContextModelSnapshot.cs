@@ -100,6 +100,12 @@ namespace FSCM.Persistence.Migrations
                     b.Property<Guid>("BatchId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("BillingPricePartsJson")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("BillingWaveLineId")
+                        .HasColumnType("uuid");
+
                     b.Property<decimal>("CoverageScore")
                         .HasPrecision(9, 6)
                         .HasColumnType("numeric(9,6)");
@@ -1161,6 +1167,54 @@ namespace FSCM.Persistence.Migrations
                     b.ToTable("DELIVERY", (string)null);
                 });
 
+            modelBuilder.Entity("FSCM.Domain.Entities.DeliveryBillingAgreement", b =>
+                {
+                    b.Property<Guid>("SalesOrderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("AcceptedRevision")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("OfferedRevision")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("PurchaseOrderId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("SalesOrderId");
+
+                    b.HasIndex("PurchaseOrderId")
+                        .IsUnique();
+
+                    b.ToTable("DELIVERY_BILLING_AGREEMENT", (string)null);
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.DeliveryBillingRevision", b =>
+                {
+                    b.Property<Guid>("SalesOrderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("AcceptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("AcceptedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("OfferedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PricesJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.HasKey("SalesOrderId", "Revision");
+
+                    b.ToTable("DELIVERY_BILLING_REVISION", (string)null);
+                });
+
             modelBuilder.Entity("FSCM.Domain.Entities.DeliveryDemandCancellation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1204,6 +1258,126 @@ namespace FSCM.Persistence.Migrations
                     b.ToTable("DELIVERY_DEMAND_CANCELLATION", null, t =>
                         {
                             t.HasCheckConstraint("CK_DELIVERY_CANCEL_Quantity", "\"Quantity\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.DeliveryInvoice", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("numeric");
+
+                    b.Property<Guid>("ExecutionOrderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("InvoiceCode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("IssuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("PaymentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PurchaseOrderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("SalesOrderId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExecutionOrderId")
+                        .IsUnique();
+
+                    b.HasIndex("InvoiceCode")
+                        .IsUnique();
+
+                    b.HasIndex("PaymentId")
+                        .IsUnique();
+
+                    b.HasIndex("PurchaseOrderId");
+
+                    b.HasIndex("SalesOrderId");
+
+                    b.ToTable("DELIVERY_INVOICE", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_DELIVERY_INVOICE_Amount", "\"Amount\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.DeliveryInvoiceLine", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("ActualUnitPrice")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("BatchCode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("BatchId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("CeilingUnitPrice")
+                        .HasColumnType("numeric");
+
+                    b.Property<Guid>("InvoiceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ProductId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Quantity")
+                        .HasColumnType("numeric");
+
+                    b.Property<Guid?>("ReceiptConfirmationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("RemainingPercent")
+                        .HasColumnType("numeric");
+
+                    b.Property<Guid>("SalesOrderLineId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ShipmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Sku")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<decimal>("UnitPrice")
+                        .HasColumnType("numeric");
+
+                    b.Property<Guid>("WaveLineId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BatchId");
+
+                    b.HasIndex("InvoiceId");
+
+                    b.HasIndex("ReceiptConfirmationId");
+
+                    b.HasIndex("SalesOrderLineId");
+
+                    b.HasIndex("ShipmentId");
+
+                    b.ToTable("DELIVERY_INVOICE_LINE", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_DELIVERY_INVOICE_LINE_Price", " \"Quantity\" > 0 AND \"Amount\" >= 0 AND \"UnitPrice\" >= 0 AND \"UnitPrice\" = LEAST(\"CeilingUnitPrice\", \"ActualUnitPrice\") ");
                         });
                 });
 
@@ -3122,6 +3296,10 @@ namespace FSCM.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("CollectionRequestHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<DateTimeOffset?>("ConfirmedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3306,6 +3484,9 @@ namespace FSCM.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("ExecutionOrderId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("PickingCode")
                         .IsRequired()
                         .HasMaxLength(40)
@@ -3341,8 +3522,13 @@ namespace FSCM.Persistence.Migrations
 
                     b.HasIndex("WarehouseId");
 
+                    b.HasIndex("ExecutionOrderId", "WarehouseId", "BackorderPart")
+                        .IsUnique()
+                        .HasFilter("\"ExecutionOrderId\" IS NOT NULL");
+
                     b.HasIndex("PurchaseOrderId", "WarehouseId", "BackorderPart")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("\"ExecutionOrderId\" IS NULL");
 
                     b.ToTable("PICKING_LIST", null, t =>
                         {
@@ -7724,6 +7910,29 @@ namespace FSCM.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("FSCM.Domain.Entities.DeliveryBillingAgreement", b =>
+                {
+                    b.HasOne("FSCM.Domain.Entities.PurchaseOrder", null)
+                        .WithMany()
+                        .HasForeignKey("PurchaseOrderId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("FSCM.Domain.Entities.SalesOrder", null)
+                        .WithMany()
+                        .HasForeignKey("SalesOrderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.DeliveryBillingRevision", b =>
+                {
+                    b.HasOne("FSCM.Domain.Entities.DeliveryBillingAgreement", null)
+                        .WithMany()
+                        .HasForeignKey("SalesOrderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("FSCM.Domain.Entities.DeliveryDemandCancellation", b =>
                 {
                     b.HasOne("FSCM.Domain.Entities.UserAccount", null)
@@ -7740,6 +7949,65 @@ namespace FSCM.Persistence.Migrations
                     b.HasOne("FSCM.Domain.Entities.Product", null)
                         .WithMany()
                         .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.DeliveryInvoice", b =>
+                {
+                    b.HasOne("FSCM.Domain.Entities.SalesOrder", null)
+                        .WithMany()
+                        .HasForeignKey("ExecutionOrderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.Payment", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.PurchaseOrder", null)
+                        .WithMany()
+                        .HasForeignKey("PurchaseOrderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.DeliveryBillingAgreement", null)
+                        .WithMany()
+                        .HasForeignKey("SalesOrderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.DeliveryInvoiceLine", b =>
+                {
+                    b.HasOne("FSCM.Domain.Entities.Batch", null)
+                        .WithMany()
+                        .HasForeignKey("BatchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.DeliveryInvoice", null)
+                        .WithMany("Lines")
+                        .HasForeignKey("InvoiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.ReceiptConfirmation", null)
+                        .WithMany()
+                        .HasForeignKey("ReceiptConfirmationId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("FSCM.Domain.Entities.SalesOrderLine", null)
+                        .WithMany()
+                        .HasForeignKey("SalesOrderLineId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.Shipment", null)
+                        .WithMany()
+                        .HasForeignKey("ShipmentId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
@@ -8295,6 +8563,11 @@ namespace FSCM.Persistence.Migrations
                     b.HasOne("FSCM.Domain.Entities.UserAccount", null)
                         .WithMany()
                         .HasForeignKey("ConfirmedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("FSCM.Domain.Entities.SalesOrder", null)
+                        .WithMany()
+                        .HasForeignKey("ExecutionOrderId")
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("FSCM.Domain.Entities.PurchaseOrder", null)
@@ -9432,6 +9705,11 @@ namespace FSCM.Persistence.Migrations
                         .HasForeignKey("WriteOffId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.DeliveryInvoice", b =>
+                {
+                    b.Navigation("Lines");
                 });
 
             modelBuilder.Entity("FSCM.Domain.Entities.RoleDefinition", b =>

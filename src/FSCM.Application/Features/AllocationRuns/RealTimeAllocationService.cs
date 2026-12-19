@@ -1,4 +1,5 @@
 using FSCM.Application.Features.Inventory;
+using FSCM.Application.Features.DeliveryWaves;
 using FSCM.Application.Features.Notifications;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Quotes;
@@ -33,6 +34,8 @@ public sealed record RealTimeAllocationContext(SalesOrder Order, IReadOnlyCollec
 
 public interface IRealTimeAllocationStore
 {
+    Task<DeliveryPriceProjection[]> BillingPricesAsync(Guid orderId, CancellationToken ct) =>
+        Task.FromResult(Array.Empty<DeliveryPriceProjection>());
     Task<bool> RequiresStaffReviewAsync(Guid orderId, CancellationToken ct) => Task.FromResult(false);
     Task<IReadOnlyDictionary<Guid, decimal>> PlannedQuantitiesAsync(DateTimeOffset cutoff, Guid[] batchIds, CancellationToken ct) =>
         Task.FromResult<IReadOnlyDictionary<Guid, decimal>>(new Dictionary<Guid, decimal>());
@@ -132,6 +135,8 @@ public sealed class RealTimeAllocationService(
             context.Order.Status != OrderStatuses.Allocating)) return;
 
         var now = timeProvider.GetUtcNow();
+        var locked = context.Order.ParentSalesOrderId.HasValue
+            ? await store.BillingPricesAsync(orderId, cancellationToken) : [];
         var weights = await policy.WeightsAsync(cancellationToken);
         var activeEngine = new AllocationEngine(weights);
         var trace = new List<AllocationLineAudit>();
@@ -165,11 +170,18 @@ public sealed class RealTimeAllocationService(
                 return;
             }
 
+            var quote = locked.FirstOrDefault(x => x.ProductId == line.ProductId);
+            var terms = quote is null ? null : DeliveryPriceRules.Read(quote.PolicyJson);
             var candidates = (await policy.CandidatesAsync(context.Order.RetailerId, productCandidates, now, cancellationToken))
                 .Where(c => c.EstimatedArrivalAt.HasValue && !activeEngine.IsOutsideServiceRadius(c))
                 .Select(c => c with { AvailableQuantity = remainingByBatch[c.BatchId] })
+                // Preserve distance and feasibility checks. An early route must not hide an
+                // MLOR violation at the day/slot actually promised to the retailer.
+                .Select(c => terms?.EstimatedArrivalAt is { } eta && c.EstimatedArrivalAt < eta
+                    ? c with { EstimatedArrivalAt = eta, EstimatedArrivalDate = quote!.DeliveryDate }
+                    : c)
                 .ToArray();
-            var totalShelfLifeHours = productCandidates[0].Product.ShelfLifeHours;
+            var totalShelfLifeHours = terms?.ShelfLifeHours ?? productCandidates[0].Product.ShelfLifeHours;
             var result = activeEngine.Allocate(new AllocationRequest(line.SkuSnapshot, line.OrderedQuantity,
                 totalShelfLifeHours,
                 line.MlorMinimumLifeRatio, context.Order.RequestedDeliveryDate, line.MlorMinimumLifeHours), candidates);
@@ -218,9 +230,10 @@ public sealed class RealTimeAllocationService(
                 row.Line.UnitPrice,
                 baseNetUnitPrice);
         }).ToArray();
-        var pricedOrder = (await pricingService.PriceAsync(now,
-            [new PricingOrder(context.Order.Id, context.Order.OrderCode, pricingParts)],
-            cancellationToken)).Orders.Single();
+        var input = new PricingOrder(context.Order.Id, context.Order.OrderCode, pricingParts);
+        var pricedOrder = locked.Length == 0
+            ? (await pricingService.PriceAsync(now, [input], cancellationToken)).Orders.Single()
+            : DeliveryAllocationPricing.Price(input, locked);
         var pricedByPart = pricedOrder.Parts.ToDictionary(
             item => (item.RunLineId, item.BatchId, item.WarehouseId));
 
@@ -249,6 +262,8 @@ public sealed class RealTimeAllocationService(
                     ? $"HSD-V{priced.DiscountTableVersion}"
                     : row.Line.DiscountSourceCode,
                 Status = isOrderRequest ? AllocationInventoryStatuses.Tentative : AllocationInventoryStatuses.Reserved, CreatedAt = now,
+                BillingWaveLineId = priced.BillingWaveLineId,
+                BillingPricePartsJson = priced.BillingPricePartsJson,
                 PostPromotionUnitPrice = priced.BaseNetUnitPrice,
                 ShelfLifeDiscountPerUnit = priced.ShelfLifeDiscountPerUnit,
                 RemainingShelfLifePercent = priced.RemainingPercent,

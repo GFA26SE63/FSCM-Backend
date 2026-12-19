@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FSCM.Application.Features.Inventory;
+using FSCM.Application.Features.DeliveryWaves;
 using FSCM.Application.Features.Picking;
 using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Authorization;
@@ -50,7 +51,7 @@ public sealed partial class WarehouseWorkService
                 throw PickingOperationException.Conflict("Chỉ tách phần giao cùng kho chưa sẵn sàng và chưa phân xe.");
             var orderId = group.Select(row => row.SalesOrderId!.Value).Distinct().Single();
             var part = 1 + (await db.PickingListRecords.Where(row =>
-                row.PurchaseOrderId == list.PurchaseOrderId && row.WarehouseId == list.WarehouseId)
+                row.PurchaseOrderId == list.PurchaseOrderId && row.ExecutionOrderId == list.ExecutionOrderId && row.WarehouseId == list.WarehouseId)
                 .MaxAsync(row => (int?)row.BackorderPart, ct) ?? 0);
             var child = await New(source.Kind, "Order", source.WarehouseId, operation + list.Id.ToString("N"),
                 request, actor, $"Giao bù từ phiếu {source.Code}", ct);
@@ -61,7 +62,7 @@ public sealed partial class WarehouseWorkService
             var hasPicked = group.Any(line => scanned[line.Id].Any());
             var backorderList = hasPicked ? new PickingList
             {
-                Id = Guid.NewGuid(), PurchaseOrderId = list.PurchaseOrderId, WarehouseId = list.WarehouseId,
+                Id = Guid.NewGuid(), PurchaseOrderId = list.PurchaseOrderId, ExecutionOrderId = list.ExecutionOrderId, WarehouseId = list.WarehouseId,
                 BackorderPart = part, Status = PickingListStatuses.Pending, Version = 1, CreatedAt = now, UpdatedAt = now
             } : list;
             backorderList.BackorderPart = part;
@@ -139,13 +140,17 @@ public sealed partial class WarehouseWorkService
         deferred.AllocationSequence = 1 + await db.AllocationRecords
             .Where(row => row.SalesOrderLineId == allocation.SalesOrderLineId).MaxAsync(row => row.AllocationSequence, ct);
         var ratio = quantity / allocation.AllocatedQuantity;
-        deferred.AllocatedQuantity = quantity;
         // Keep all approved amounts exactly conserved across both shipments.
         deferred.GrossAmount = Math.Round(allocation.GrossAmount * ratio, 2, MidpointRounding.AwayFromZero);
-        deferred.NetAmount = Math.Round(allocation.NetAmount * ratio, 2, MidpointRounding.AwayFromZero);
+        deferred.NetAmount = allocation.BillingPricePartsJson is null
+            ? Math.Round(allocation.NetAmount * ratio, 2, MidpointRounding.AwayFromZero)
+            : DeliveryAllocationPricing.KeepPortion(deferred, quantity, allocation.AllocatedQuantity - quantity);
+        if (allocation.BillingPricePartsJson is not null)
+            DeliveryAllocationPricing.KeepPortion(allocation, allocation.AllocatedQuantity - quantity);
         deferred.DiscountAmount = allocation.DiscountAmount == allocation.GrossAmount - allocation.NetAmount
             ? deferred.GrossAmount - deferred.NetAmount
             : Math.Round(allocation.DiscountAmount * ratio, 2, MidpointRounding.AwayFromZero);
+        deferred.AllocatedQuantity = quantity;
         allocation.AllocatedQuantity -= quantity;
         allocation.GrossAmount -= deferred.GrossAmount;
         allocation.NetAmount -= deferred.NetAmount;

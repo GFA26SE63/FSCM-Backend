@@ -369,7 +369,8 @@ public sealed class OrderService(
         OrderListQuery query,
         CancellationToken cancellationToken)
     {
-        if (!string.IsNullOrWhiteSpace(query.Status) && !OrderStatusSet.Contains(query.Status))
+        if (!string.IsNullOrWhiteSpace(query.Status) && !OrderStatusSet.Contains(query.Status) &&
+            !DeliveryWaves.DeliveryFulfillmentStatuses.IsKnown(query.Status))
         {
             throw OrderOperationException.Validation("Order status filter is invalid.");
         }
@@ -470,7 +471,7 @@ public sealed class OrderService(
             // Withdraw is idempotent and only valid before allocation commits a reservation.
             if (view.Order.Status == OrderStatuses.Withdrawn) return;
             if (view.Order.IsDemandOrder && await store.DemandHasExecutionAsync(orderId, transactionCancellationToken))
-                throw OrderOperationException.Conflict("SO đã có DO đang thực hiện. Chỉ điều chỉnh phần còn lại; không rút toàn SO.");
+                throw OrderOperationException.Conflict("SO đã có PO hoặc DO. Hãy điều chỉnh phần chưa giao và yêu cầu retailer xác nhận.");
             var salesShortage = actorRole == SystemRoles.Sales &&
                 view.Order.CreatedByUserId == actorUserId && view.Order.Status == OrderStatuses.OutOfStock;
             if (actorRole == SystemRoles.Sales &&
@@ -541,6 +542,20 @@ public sealed class OrderService(
         }
     }
 
+    private static OrderPriceSnapshot OriginalPrice(OrderLineView view, decimal quantity)
+    {
+        var line = view.Line;
+        var promotion = view.OrdinaryPromotion;
+        if (quantity <= 0 || quantity > line.OrderedQuantity)
+            throw OrderOperationException.Conflict("Số lượng DO vượt số lượng trên PO.");
+        var gross = decimal.Round(line.UnitPrice * quantity, 0, MidpointRounding.AwayFromZero);
+        var net = decimal.Round(line.NetAmount / line.OrderedQuantity * quantity, 0, MidpointRounding.AwayFromZero);
+        return new(line.UnitPrice, gross, line.DiscountPercent, gross - net, net, line.ProductPriceId,
+            line.ProductPriceEffectiveFrom, line.ProductPriceEffectiveTo, promotion?.PromotionId,
+            line.DiscountSourceType, line.DiscountSourceCode, promotion?.PromotionNameSnapshot,
+            promotion?.MinimumQuantitySnapshot, promotion?.EffectiveFromSnapshot, promotion?.EffectiveToSnapshot);
+    }
+
     private async Task<CapturePlan> BuildCaptureAsync(
         CreateAssistedOrderData data,
         OrderRetailerContext retailerContext,
@@ -593,8 +608,16 @@ public sealed class OrderService(
         var promotions = new List<OrderPromotion>();
         var lineNumber = 0;
         var requestedLines = data.Lines.Select(item => (item.ProductId, item.Quantity)).ToArray();
-        var prices = await pricingService.CalculateAsync(
-            requestedLines, data.RetailerId, now, cancellationToken);
+        // An accepted delivery quotation keeps the original trade promotion and MLOR even
+        // if the DO is smaller than the promotion threshold or the campaign has since expired.
+        var original = data.Execution is null ? null :
+            (await store.AcceptedBillingLinesAsync(data.Execution.ParentSalesOrderId, cancellationToken))
+                ?.ToDictionary(x => x.Line.ProductId);
+        var prices = original is null
+            ? await pricingService.CalculateAsync(requestedLines, data.RetailerId, now, cancellationToken)
+            : requestedLines.ToDictionary(x => x.ProductId, x => OriginalPrice(
+                original.TryGetValue(x.ProductId, out var view) ? view :
+                    throw OrderOperationException.Conflict("SKU chưa được chấp nhận trên PO."), x.Quantity));
 
         foreach (var requestedLine in data.Lines.OrderBy(item => item.ProductId))
         {
@@ -607,10 +630,14 @@ public sealed class OrderService(
 
             var product = await store.FindPublishedProductAsync(requestedLine.ProductId, cancellationToken)
                 ?? throw OrderOperationException.NotFound("Published product was not found.");
-            var mlor = await store.ResolveMlorAsync(
-                data.RetailerId, product.Id, now, cancellationToken)
-                ?? throw OrderOperationException.Conflict(
-                    $"No effective MLOR configuration exists for SKU '{product.Sku}'.");
+            var accepted = original?[product.Id].Line;
+            var mlor = accepted is not null
+                ? new OrderMlorSnapshot(accepted.MlorSourceScope, accepted.MlorSourceRuleId,
+                    accepted.MlorSourceVersion, accepted.MlorProductCategoryId, accepted.MlorMinimumLifeRatio,
+                    accepted.MlorMinimumLifeHours, accepted.MlorResolvedAt)
+                : await store.ResolveMlorAsync(data.RetailerId, product.Id, now, cancellationToken)
+                    ?? throw OrderOperationException.Conflict(
+                        $"No effective MLOR configuration exists for SKU '{product.Sku}'.");
             var price = prices[product.Id];
 
             var line = new SalesOrderLine
@@ -626,7 +653,7 @@ public sealed class OrderService(
                 ProductPriceId = price.ProductPriceId,
                 ProductPriceEffectiveFrom = price.ProductPriceEffectiveFrom,
                 ProductPriceEffectiveTo = price.ProductPriceEffectiveTo,
-                PricedAt = now,
+                PricedAt = accepted?.PricedAt ?? now,
                 GrossAmount = price.GrossAmount,
                 DiscountPercent = price.DiscountPercent,
                 DiscountAmount = price.DiscountAmount,
@@ -902,7 +929,9 @@ public sealed class OrderService(
         view.Lines.Count,
         view.Order.Source,
         view.Order.Version,
-        view.Order.CreatedAt);
+        view.Order.CreatedAt)
+    { IsDemandOrder = view.Order.IsDemandOrder, ParentSalesOrderId = view.Order.ParentSalesOrderId,
+        FulfillmentStatus = view.FulfillmentStatus, PaymentStatus = view.PaymentStatus };
 
     /// <summary>
     /// Review 2: MLOR, allocation scores, distances and review internals are staff-only. A Retailer
@@ -1153,6 +1182,8 @@ public sealed class OrderService(
         OrderStatuses.QuoteExpired,
         OrderStatuses.PaymentPending,
         OrderStatuses.ConvertedToPo,
+        OrderStatuses.Picking,
+        OrderStatuses.Issued,
         OrderStatuses.DeliveryRejected
     ];
 

@@ -61,6 +61,7 @@ public sealed partial class DeliveryPlanningStore
                         var captured = new DeliveryPlan { Id = Guid.NewGuid(), SalesOrderId = order.Id, Status = "Queued",
                             CutoffAt = PurchaseOrderCutoffs.For(order.ServerReceivedAt, slots), CreatedAt = clock.GetUtcNow(), UpdatedAt = clock.GetUtcNow() };
                         await InitializePolicy(captured, order, token); db.DeliveryPlans.Add(captured);
+                        db.Add(new DeliveryBillingAgreement { SalesOrderId = order.Id });
                         order.SubtotalAmount = order.DiscountAmount = order.FinalAmount = 0;
                         order.PaymentMethod = null; order.FinalPricePendingAllocation = true;
                     }

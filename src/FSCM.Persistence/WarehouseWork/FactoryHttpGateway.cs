@@ -40,7 +40,7 @@ public sealed class FactoryHttpGateway(HttpClient http, ProductionSupplyCache? c
                 $"api/integration/production-supply?from={from:yyyy-MM-dd}", null, ct);
         if (cache == null || version == null) return Legacy();
         return cache.ReadAsync(http, version, hashes => Send<ProductionSupplyChanges>(HttpMethod.Post,
-            "api/integration/production-supply/changes", new { from, hashes }, ct), Legacy, ct);
+            "api/integration/production-supply/changes", new { from, hashes, includeProductionDate = true }, ct), Legacy, ct);
     }
 
     private async Task<T> Send<T>(HttpMethod method, string path, object? body, CancellationToken ct)

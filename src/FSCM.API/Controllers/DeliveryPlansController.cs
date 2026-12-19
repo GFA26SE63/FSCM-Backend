@@ -14,6 +14,17 @@ public sealed class DeliveryPlansController(DeliveryPlanningStore plans, IDelive
     [HttpGet]
     public Task<DeliveryPlanResult> Get(Guid orderId, CancellationToken ct) => plans.GetAsync(orderId, Actor(), Role(), ct);
 
+    [HttpGet("billing")]
+    public async Task<ActionResult<DeliveryBillingView>> Billing(Guid orderId, CancellationToken ct)
+    {
+        var result = await plans.BillingAsync(orderId, Actor(), Role(), ct);
+        return result == null ? NoContent() : Ok(result);
+    }
+
+    [HttpGet("~/api/v1/orders/delivery-plan/billing/statuses")]
+    public Task<BillingSummary[]> BillingStatuses([FromQuery] Guid[] ids, CancellationToken ct) =>
+        plans.BillingStatusesAsync(ids, Actor(), Role(), ct);
+
     [HttpPost("propose")]
     public Task<DeliveryPlanResult> Propose(Guid orderId, DeliveryPlanVersion request, CancellationToken ct) =>
         plans.ProposeAsync(orderId, request.ExpectedVersion, Actor(), Role(), ct);

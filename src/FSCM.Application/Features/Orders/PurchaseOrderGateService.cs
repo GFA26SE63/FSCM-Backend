@@ -39,8 +39,11 @@ public sealed class PurchaseOrderGateService(IPurchaseOrderGateStore store, Time
         {
             var view = await store.LoadForUpdateAsync(orderId, token)
                 ?? throw new InvalidOperationException("Sales order was not found for PO conversion.");
-            var issued = view.PurchaseOrder?.Status == PurchaseOrderStatuses.Issued;
+            var shared = view.PurchaseOrder != null && view.PurchaseOrder.SalesOrderId != view.Order.Id;
+            var issued = shared || view.PurchaseOrder?.Status == PurchaseOrderStatuses.Issued;
             if (issued && view.Order.Status is not (OrderStatuses.Quoted or OrderStatuses.PaymentPending)) return;
+            if (shared && view.PurchaseOrder!.Status is "Cancelled" or "ShortClosed" or "Completed" or "Delivered")
+                throw new InvalidOperationException("PO đã đóng, không thể tạo thêm phiếu soạn hàng.");
             if (view.Quote.Status != SalesOrderQuoteStatuses.Accepted)
                 throw new InvalidOperationException("An accepted quotation is required before PO conversion.");
             if (view.Order.PaymentMethod is not (OrderPaymentMethods.Prepaid or OrderPaymentMethods.Credit))
@@ -82,13 +85,13 @@ public sealed class PurchaseOrderGateService(IPurchaseOrderGateStore store, Time
                 po.UpdatedAt = now;
                 po.Version++;
             }
-            else if (po.PaymentMethod != view.Order.PaymentMethod)
+            else if (po.SalesOrderId == view.Order.Id && po.PaymentMethod != view.Order.PaymentMethod)
             {
                 po.PaymentMethod = view.Order.PaymentMethod;
                 po.UpdatedAt = now;
                 po.Version++;
             }
-            if (!issued)
+            if (view.Quote.PurchaseOrderId != po.Id)
             {
                 view.Quote.PurchaseOrderId = po.Id;
                 view.Quote.Version++;
@@ -104,6 +107,7 @@ public sealed class PurchaseOrderGateService(IPurchaseOrderGateStore store, Time
                     Id = Guid.NewGuid(),
                     PickingCode = rawCode[..Math.Min(rawCode.Length, 40)],
                     PurchaseOrderId = po.Id,
+                    ExecutionOrderId = po.SalesOrderId == view.Order.Id ? null : view.Order.Id,
                     WarehouseId = warehouseGroup.Key,
                     Status = PickingListStatuses.Pending,
                     Version = 1,

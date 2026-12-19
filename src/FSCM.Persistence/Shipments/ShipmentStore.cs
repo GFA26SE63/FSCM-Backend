@@ -170,7 +170,7 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
                     on list.PurchaseOrderId equals po.Id
                 join warehouse in dbContext.WarehouseRecords.AsNoTracking()
                     on list.WarehouseId equals warehouse.Id
-                where po.SalesOrderId == orderId && dbContext.PickingItemRecords.Any(item =>
+                where (list.ExecutionOrderId ?? po.SalesOrderId) == orderId && dbContext.PickingItemRecords.Any(item =>
                     item.PickingListId == list.Id && item.Status != "Cancelled")
                 select new
                 {
@@ -196,7 +196,7 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
             where list.Status == PickingListStatuses.Completed
             join po in dbContext.PurchaseOrderRecords.AsNoTracking() on list.PurchaseOrderId equals po.Id
             join item in dbContext.PickingItemRecords.AsNoTracking() on list.Id equals item.PickingListId
-            select new { list.Id, list.WarehouseId, po.SalesOrderId, item.PickedQuantity };
+            select new { list.Id, list.WarehouseId, SalesOrderId = list.ExecutionOrderId ?? po.SalesOrderId, item.PickedQuantity };
         if (orderId.HasValue) query = query.Where(row => row.SalesOrderId == orderId.Value);
 
         var rows = await query.ToArrayAsync(cancellationToken);
@@ -358,6 +358,12 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
 
     public void AddShipment(Shipment shipment) => dbContext.ShipmentRecords.Add(shipment);
     public void AddReceipt(ReceiptConfirmation receipt) => dbContext.ReceiptConfirmationRecords.Add(receipt);
+    public Task SyncDeliveryStatusAsync(Guid root, DateTimeOffset now, CancellationToken ct) =>
+        DeliveryWaves.DeliveryBillingReader.SyncPurchaseAsync(dbContext, root, now, ct);
+
+    public Task SettleReceiptAsync(Guid orderId, Guid actor, DateTimeOffset now, CancellationToken ct) =>
+        DeliveryInvoiceWriter.SettleAsync(dbContext, orderId, actor, now, ct);
+
     public void AddReceiptLine(ReceiptConfirmationItem line) => dbContext.ReceiptConfirmationItemRecords.Add(line);
     public void AddReceiptQrLabel(ReceiptConfirmationQrLabel qrLabel) =>
         dbContext.ReceiptConfirmationQrLabelRecords.Add(qrLabel);

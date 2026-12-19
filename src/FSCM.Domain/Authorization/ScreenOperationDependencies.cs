@@ -36,7 +36,7 @@ public static class ScreenOperationDependencies
     public static string[]? Rest(string controller, string action, string? role) => controller switch
     {
         "RetailerDeliveryPolicies" => ["retailers", "orders"],
-        "DeliveryPlans" when action is "Get" or "Confirm" => ["orders", "mobile-rt-orders", "mobile-sales-orders"],
+        "DeliveryPlans" when action is "Get" or "Billing" or "BillingStatuses" or "Confirm" => ["orders", "mobile-rt-orders", "mobile-sales-orders"],
         "DeliveryPlans" => ["orders"],
         "Auth" or "Notifications" => null,
         "Roles" when action == "List" => ["roles", "users"],

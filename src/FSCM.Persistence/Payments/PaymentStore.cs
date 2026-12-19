@@ -73,6 +73,18 @@ public sealed class PaymentStore(AppDbContext dbContext) : IPaymentStore
                    transfer.Currency, transfer.TransferredAt, transfer.ExceptionReason!, transfer.ResolvedAt,
                    transfer.ResolutionNote, transfer.EvidenceReference)).ToArrayAsync(cancellationToken);
 
+    public async Task<PaymentView?> FindCollectionAsync(string key, string hash, CancellationToken ct)
+    {
+        var prior = await (from receipt in dbContext.PaymentReceiptRecords
+            join link in dbContext.PaymentReceiptAllocationRecords on receipt.Id equals link.PaymentReceiptId
+            where receipt.OperationKey == key && receipt.CollectionRequestHash != null
+            select new { receipt.CollectionRequestHash, link.PaymentId }).SingleOrDefaultAsync(ct);
+        if (prior == null) return null;
+        if (prior.CollectionRequestHash != hash)
+            throw PaymentOperationException.Conflict("Mã giao dịch đã được sử dụng cho một khoản thu khác.");
+        return await FindByPaymentIdAsync(prior.PaymentId, false, ct);
+    }
+
     public async Task<PaymentView?> FindByOperationKeyAsync(
         string operationKey, CancellationToken cancellationToken)
     {
@@ -146,7 +158,9 @@ public sealed class PaymentStore(AppDbContext dbContext) : IPaymentStore
                  .Where(refund => refund.PaymentId == payment.Id && refund.Status == RefundStatuses.Refunded)
                  .Sum(refund => (decimal?)refund.Amount) ?? 0,
              dbContext.ReceiptDiscrepancyRecords.Any(dispute =>
-                 dispute.SalesOrderId == order.Id && dispute.ResolvedAt == null)))
+                 dispute.SalesOrderId == order.Id && dispute.ResolvedAt == null))
+         { InvoiceCode = dbContext.Set<DeliveryInvoice>().Where(i => i.PaymentId == payment.Id)
+              .Select(i => i.InvoiceCode).SingleOrDefault() })
         .ToArrayAsync(ct);
 
     public Task<bool> CanViewAsync(
@@ -244,7 +258,12 @@ public sealed class PaymentStore(AppDbContext dbContext) : IPaymentStore
         var hasOpenDispute = await dbContext.ReceiptDiscrepancyRecords.AsNoTracking()
             .AnyAsync(item => item.SalesOrderId == payment.SalesOrderId && item.ResolvedAt == null,
                 cancellationToken);
-        return new(payment, order, retailer, pendingRefundAmount, refundedAmount, hasOpenDispute);
+        return new(payment, order, retailer, pendingRefundAmount, refundedAmount, hasOpenDispute)
+        {
+            InvoiceCode = order.ParentSalesOrderId == null ? null :
+                await dbContext.Set<DeliveryInvoice>().Where(i => i.PaymentId == payment.Id)
+                    .Select(i => i.InvoiceCode).SingleOrDefaultAsync(cancellationToken)
+        };
     }
 }
 

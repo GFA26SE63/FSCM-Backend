@@ -13,6 +13,16 @@ public interface IEntityQueryService
     /// Callers supplying an explicit sort may disable the default ordering.</summary>
     IQueryable<TEntity> Query<TEntity>(EntityQueryAccess access, bool orderByPrimaryKey = true) where TEntity : class;
 
+    IQueryable<SalesOrder> SearchOrders(EntityQueryAccess access, string? search, string? fulfillmentStatus,
+        bool orderByPrimaryKey = true)
+    {
+        var orders = Query<SalesOrder>(access, orderByPrimaryKey);
+        var term = search?.Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(fulfillmentStatus)) orders = orders.Where(x => x.Status == fulfillmentStatus);
+        return string.IsNullOrEmpty(term) ? orders : orders.Where(order => order.OrderCode.ToLower().Contains(term)
+            || order.RetailerCodeSnapshot.ToLower().Contains(term) || order.RetailerNameSnapshot.ToLower().Contains(term));
+    }
+
     IQueryable<Retailer> SearchRetailers(EntityQueryAccess access, string? search, bool orderByPrimaryKey = true) =>
         RetailerSearch.Apply(Query<Retailer>(access, orderByPrimaryKey), Query<UserAccount>(access), search);
 

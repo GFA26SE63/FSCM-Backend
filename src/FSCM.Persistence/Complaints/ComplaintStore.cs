@@ -36,6 +36,9 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             where o.Id == orderId && r.UserAccountId == actor select o.Id).AnyAsync(ct);
         if (!owned) throw ComplaintOperationException.NotFound("Không tìm thấy đơn của cửa hàng.");
         if (await IsPaidCreditAsync(orderId, ct)) return [];
+        var deliveryBilling = await IsDeliveryBillingAsync(orderId, ct);
+        var billed = deliveryBilling ? await BilledLots(orderId).ToDictionaryAsync(l => (l.ShipmentId, l.BatchId), ct) : null;
+        if (billed is { Count: 0 }) return [];
         var windowDays = await ClaimWindowDaysAsync(ct);
         var rows = await (from receipt in db.ReceiptConfirmationRecords
             join part in db.ShipmentRecords on receipt.ShipmentId equals part.Id
@@ -83,6 +86,12 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
         return targets.Select(row =>
         {
             var target = row.Target;
+            if (billed != null)
+            {
+                var lot = billed.GetValueOrDefault((target.ShipmentId, row.BatchId));
+                var accepted = Math.Min(target.ExpectedQuantity, lot?.Quantity ?? 0);
+                target = target with { ExpectedQuantity = accepted, ReceivedQuantity = accepted };
+            }
             var claims = prior[target.AllocationId];
             var local = claims.Where(claim => claim.ShipmentId == target.ShipmentId && claim.BatchId == row.BatchId && (!row.LabelId.HasValue || claim.LabelId == row.LabelId)).ToArray();
             var remaining = Math.Max(0, Math.Min(target.ExpectedQuantity - local.Sum(claim => claim.Quantity),
@@ -114,6 +123,37 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
 
     internal static Task LockComplaintStateAsync(AppDbContext db, CancellationToken ct) =>
         db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(61811420261110)", ct);
+
+    private Task<bool> IsDeliveryBillingAsync(Guid orderId, CancellationToken ct) =>
+        (from o in db.SalesOrderRecords join a in db.Set<DeliveryBillingAgreement>()
+            on o.ParentSalesOrderId equals a.SalesOrderId where o.Id == orderId select o.Id).AnyAsync(ct);
+
+    // Only accepted cartons are on the invoice. Excluded POD shortages and damage must
+    // not be credited again. Split ceilings are apportioned over the actual shipment lot.
+    private sealed record BilledLot(Guid ShipmentId, Guid BatchId, decimal Quantity, decimal Amount)
+    {
+        public decimal UnitPrice => Amount / Quantity;
+    }
+
+    private IQueryable<BilledLot> BilledLots(Guid orderId) =>
+        from i in db.Set<DeliveryInvoice>()
+        join line in db.Set<DeliveryInvoiceLine>() on i.Id equals line.InvoiceId
+        where i.ExecutionOrderId == orderId
+        group line by new { line.ShipmentId, line.BatchId } into batch
+        select new BilledLot(batch.Key.ShipmentId, batch.Key.BatchId, batch.Sum(l => l.Quantity), batch.Sum(l => l.Amount));
+
+    private async Task<decimal> InvoiceAdjustmentAsync(BilledLot lot, decimal quantity, Guid? excludeId, CancellationToken ct)
+    {
+        var prior = await ClaimBudgets(excludeId).Where(x => x.ShipmentId == lot.ShipmentId && x.BatchId == lot.BatchId)
+            .ToArrayAsync(ct);
+        if (prior.Sum(x => x.Quantity) + quantity > lot.Quantity)
+            throw ComplaintOperationException.Conflict("Số lượng yêu cầu vượt phần hàng đã tính tiền của lô.");
+        // Apply any rounding remainder to the last eligible carton without exceeding the invoice.
+        var available = lot.Amount - prior.Sum(x => x.AdjustmentAmount);
+        var amount = prior.All(x => x.AdjustmentAmount > 0) && prior.Sum(x => x.Quantity) + quantity == lot.Quantity
+            ? available : Money(quantity * lot.UnitPrice);
+        return Math.Max(0, Math.Min(available, amount));
+    }
 
     private Task<bool> IsPaidCreditAsync(Guid orderId, CancellationToken ct) =>
         db.PaymentRecords.AnyAsync(payment => payment.SalesOrderId == orderId &&
@@ -226,15 +266,25 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
         }
         if (requestedAllocationId.HasValue && requestedAllocationId.Value != allocation.Id)
             throw ComplaintOperationException.Validation("Allocation does not belong to the shipment batch.");
+        BilledLot? billed = null;
+        if (await IsDeliveryBillingAsync(order.Id, ct))
+        {
+            billed = (await BilledLots(order.Id).ToArrayAsync(ct)).SingleOrDefault(l =>
+                l.ShipmentId == shipment.Id && l.BatchId == receiptItem.BatchId)
+                ?? throw ComplaintOperationException.Conflict("Phần hàng này chưa có số lượng được tính tiền trên hóa đơn.");
+            expected = received = Math.Min(expected, billed.Quantity);
+            if (issueType == "Shortage" && data.ActualQuantity >= expected)
+                throw ComplaintOperationException.Conflict("Phần thiếu đã được loại khỏi hóa đơn khi xác nhận nhận hàng.");
+        }
         var affected = data.RequestType == "Complaint" ? expected - data.ActualQuantity : data.AffectedQuantity ?? 0;
         if (affected <= 0 || decimal.Truncate(affected) != affected)
             throw ComplaintOperationException.Validation("Số thùng yêu cầu phải là số nguyên lớn hơn 0.");
-        if (isMissingBatchReference && affected > receiptItem.ExpectedQuantity - receiptItem.ReceivedQuantity - receiptItem.DamagedQuantity)
+        if (billed == null && isMissingBatchReference && affected > receiptItem.ExpectedQuantity - receiptItem.ReceivedQuantity - receiptItem.DamagedQuantity)
             throw ComplaintOperationException.Validation("Số thùng thiếu vượt số đã ghi nhận trên phiếu nhận.");
         var actual = expected - affected;
         if (actual < 0 || data.ActualQuantity > expected)
             throw ComplaintOperationException.Validation("Actual quantity cannot exceed the received expectation.");
-        var unitPrice = allocation.AllocatedQuantity == 0 ? 0 : allocation.NetAmount / allocation.AllocatedQuantity;
+        var unitPrice = billed?.UnitPrice ?? (allocation.AllocatedQuantity == 0 ? 0 : allocation.NetAmount / allocation.AllocatedQuantity);
         var adjustment = data.SettlementMethod == "None" ? 0 : Money(affected * unitPrice);
         var previous = await ClaimBudgets().Where(row => row.AllocationId == allocation.Id).ToArrayAsync(ct);
         var local = previous.Where(row => row.ShipmentId == shipment.Id && row.BatchId == receiptItem.BatchId &&
@@ -268,8 +318,10 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             throw ComplaintOperationException.Conflict("Số thùng trả/thu hồi vượt phần hàng đã nhận còn đủ điều kiện.");
         if (local.Sum(row => row.Quantity) + affected > expected ||
             previous.Sum(row => row.Quantity) + affected > allocation.AllocatedQuantity ||
-            previous.Sum(row => row.AdjustmentAmount) + adjustment > Money(allocation.NetAmount))
+            (billed == null && previous.Sum(row => row.AdjustmentAmount) + adjustment > Money(allocation.NetAmount)))
             throw ComplaintOperationException.Conflict("Tổng hàng/tiền khiếu nại vượt hạn mức của phần phân bổ gốc.");
+        if (billed != null)
+            adjustment = await InvoiceAdjustmentAsync(billed, affected, null, ct);
         var discrepancy = new ReceiptDiscrepancy { Id = Guid.NewGuid(), Code = await BusinessDocumentNumbers.NextCodeAsync(db, "KN", now, ct),
             SalesOrderId = order.Id, ReceiptConfirmationId = receipt.Id,
             ReportedByRetailerUserId = actor, Status = "Submitted", Note = data.Note, ReportedAt = now,
@@ -401,10 +453,14 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             var original = await db.AllocationRecords.AsNoTracking().SingleOrDefaultAsync(a => a.Id == row.i.AllocationId, ct);
             var unitPrice = original is { AllocatedQuantity: > 0 }
                 ? original.NetAmount / original.AllocatedQuantity : row.i.FinalUnitPrice;
-            approvedAdjustment = settlement == "None" ? 0 : Money(approvedQuantity * unitPrice);
+            var billed = original?.BillingPricePartsJson == null ? null :
+                (await BilledLots(row.o.Id).ToArrayAsync(ct)).SingleOrDefault(l => l.ShipmentId == row.i.ShipmentId && l.BatchId == row.i.BatchId)
+                ?? throw ComplaintOperationException.Conflict("Không tìm thấy phần hàng đã lập hóa đơn.");
+            approvedAdjustment = settlement == "None" ? 0 : billed == null ? Money(approvedQuantity * unitPrice)
+                : await InvoiceAdjustmentAsync(billed, approvedQuantity, id, ct);
             if (local.Sum(item => item.Quantity) + approvedQuantity > row.i.ExpectedQuantity ||
                 (original is not null && (other.Sum(item => item.Quantity) + approvedQuantity > original.AllocatedQuantity ||
-                    (settlement != "None" && other.Sum(item => item.AdjustmentAmount) + approvedAdjustment > Money(original.NetAmount)))))
+                    (settlement != "None" && billed == null && other.Sum(item => item.AdjustmentAmount) + approvedAdjustment > Money(original.NetAmount)))))
                 throw ComplaintOperationException.Conflict("Phần hàng không còn đủ hạn mức bồi hoàn; hãy tải lại các yêu cầu liên quan.");
         }
         var oldStatus = row.d.Status;
@@ -504,7 +560,11 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
         var allocation = await db.AllocationRecords.AsNoTracking().SingleOrDefaultAsync(row => row.Id == item.AllocationId, ct);
         var unitPrice = allocation is { AllocatedQuantity: > 0 }
             ? allocation.NetAmount / allocation.AllocatedQuantity : item.FinalUnitPrice;
-        item.AdjustmentAmount = d.ApprovedSettlementMethod == "None" ? 0 : Money(data.ActualQuantity * unitPrice);
+        var billed = allocation?.BillingPricePartsJson == null ? null :
+            (await BilledLots(d.SalesOrderId).ToArrayAsync(ct)).SingleOrDefault(l => l.ShipmentId == item.ShipmentId && l.BatchId == item.BatchId)
+            ?? throw ComplaintOperationException.Conflict("Không tìm thấy phần hàng đã lập hóa đơn.");
+        item.AdjustmentAmount = d.ApprovedSettlementMethod == "None" ? 0 : billed == null ?
+            Money(data.ActualQuantity * unitPrice) : await InvoiceAdjustmentAsync(billed, data.ActualQuantity, id, ct);
         Audit(actor, "RequestHandlingCompleted", d, d.Status, data.Note, now);
         await db.SaveChangesAsync(ct);
         return await ResultAsync(id, ct);

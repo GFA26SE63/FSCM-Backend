@@ -232,6 +232,8 @@ public sealed partial class ShipmentService(
                 deliveredOrderId = order.Id;
             }
             await store.SaveChangesAsync(token);
+            if (deliveredOrderId.HasValue && view.Shipment.ReplacementCaseId == null)
+                await store.SettleReceiptAsync(deliveredOrderId.Value, actorUserId, now, token);
         }, cancellationToken);
         store.ClearTracking();
         if (deliveredOrderId is { } orderId)
@@ -733,6 +735,8 @@ public sealed partial class ShipmentService(
             }
 
             await store.SaveChangesAsync(token);
+            if (view.Order.ParentSalesOrderId is Guid root && view.Shipment.ReplacementCaseId == null)
+                await store.SyncDeliveryStatusAsync(root, now, token);
         }, cancellationToken);
         store.ClearTracking();
         var committed = await store.FindByIdAsync(id, false, cancellationToken)
@@ -967,6 +971,8 @@ public sealed partial class ShipmentService(
                 }
             }
             await store.SaveChangesAsync(transactionCancellationToken);
+            if (fullyReceivedOrderId.HasValue && view.Shipment.ReplacementCaseId == null)
+                await store.SettleReceiptAsync(view.Order.Id, retailerUserId, now, transactionCancellationToken);
         }, cancellationToken);
 
         store.ClearTracking();

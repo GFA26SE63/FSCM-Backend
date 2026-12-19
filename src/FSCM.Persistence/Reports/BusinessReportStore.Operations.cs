@@ -181,7 +181,7 @@ public sealed partial class BusinessReportStore
                 from pl in db.PickingListRecords.AsNoTracking()
                 where pl.CreatedAt >= start && pl.CreatedAt < end
                 join po in db.PurchaseOrderRecords.AsNoTracking() on pl.PurchaseOrderId equals po.Id
-                join o in db.SalesOrderRecords.AsNoTracking() on po.SalesOrderId equals o.Id
+                join o in db.SalesOrderRecords.AsNoTracking() on (pl.ExecutionOrderId ?? po.SalesOrderId) equals o.Id
                 join wh in db.WarehouseRecords.AsNoTracking() on pl.WarehouseId equals wh.Id
                 where !q.RegionId.HasValue || wh.RegionId == q.RegionId.Value
                 select new

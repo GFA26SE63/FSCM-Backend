@@ -15,6 +15,19 @@ public sealed class EntityQueryService(AppDbContext dbContext) : IEntityQuerySer
         return orderByPrimaryKey ? OrderByPrimaryKey(query) : query;
     }
 
+    public IQueryable<SalesOrder> SearchOrders(EntityQueryAccess access, string? search, string? fulfillmentStatus,
+        bool orderByPrimaryKey = true)
+    {
+        var query = Query<SalesOrder>(access, orderByPrimaryKey);
+        var term = search?.Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(term))
+            query = query.Where(o => o.OrderCode.ToLower().Contains(term) || o.RetailerCodeSnapshot.ToLower().Contains(term) ||
+                o.RetailerNameSnapshot.ToLower().Contains(term) ||
+                dbContext.PurchaseOrderRecords.Any(p => p.SalesOrderId == o.Id && p.PurchaseOrderCode.ToLower().Contains(term)) ||
+                dbContext.Set<DeliveryInvoice>().Any(i => i.SalesOrderId == o.Id && i.InvoiceCode.ToLower().Contains(term)));
+        return DeliveryWaves.DeliveryBillingReader.Filter(dbContext, query, fulfillmentStatus);
+    }
+
     public IQueryable<Retailer> SearchRetailers(EntityQueryAccess access, string? search, bool orderByPrimaryKey = true)
     {
         var retailers = Query<Retailer>(access, orderByPrimaryKey);
@@ -153,13 +166,13 @@ public sealed class EntityQueryService(AppDbContext dbContext) : IEntityQuerySer
                     : orderIds.Contains(x.SalesOrderId)));
         if (typeof(TEntity) == typeof(PickingList))
             return Cast<TEntity, PickingList>(dbContext.PickingListRecords.Where(x =>
-                dbContext.PurchaseOrderRecords.Any(po => po.Id == x.PurchaseOrderId && orderIds.Contains(po.SalesOrderId)) ||
+                dbContext.PurchaseOrderRecords.Any(po => po.Id == x.PurchaseOrderId && orderIds.Contains(x.ExecutionOrderId ?? po.SalesOrderId)) ||
                 warehouseIds.Contains(x.WarehouseId)));
         if (typeof(TEntity) == typeof(PickingItem))
         {
             var pickingIds = dbContext.PickingListRecords
                 .Where(x => dbContext.PurchaseOrderRecords.Any(po =>
-                        po.Id == x.PurchaseOrderId && orderIds.Contains(po.SalesOrderId)) ||
+                        po.Id == x.PurchaseOrderId && orderIds.Contains(x.ExecutionOrderId ?? po.SalesOrderId)) ||
                     warehouseIds.Contains(x.WarehouseId))
                 .Select(x => x.Id);
             return Cast<TEntity, PickingItem>(dbContext.PickingItemRecords.Where(x => pickingIds.Contains(x.PickingListId)));
@@ -357,7 +370,7 @@ public sealed class EntityQueryService(AppDbContext dbContext) : IEntityQuerySer
         SystemRoles.WarehouseKeeper => dbContext.SalesOrderRecords.Where(order =>
             dbContext.ShipmentRecords.Any(part => part.SalesOrderId == order.Id && access.Scope.WarehouseIds.Contains(part.WarehouseId)) ||
             dbContext.PickingListRecords.Any(list =>
-                dbContext.PurchaseOrderRecords.Any(po => po.Id == list.PurchaseOrderId && po.SalesOrderId == order.Id) &&
+                dbContext.PurchaseOrderRecords.Any(po => po.Id == list.PurchaseOrderId && (list.ExecutionOrderId ?? po.SalesOrderId) == order.Id) &&
                 access.Scope.WarehouseIds.Contains(list.WarehouseId)) ||
             dbContext.AllocationRecords.Any(allocation => access.Scope.WarehouseIds.Contains(allocation.WarehouseId) &&
                 dbContext.SalesOrderLineRecords.Any(line => line.Id == allocation.SalesOrderLineId && line.SalesOrderId == order.Id)) ||

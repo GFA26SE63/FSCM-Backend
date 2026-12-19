@@ -4,7 +4,11 @@ namespace FSCM.Application.Features.Payments;
 
 public sealed record PaymentView(
     Payment Payment, SalesOrder Order, Retailer Retailer,
-    decimal PendingRefundAmount = 0, decimal RefundedAmount = 0, bool HasOpenDispute = false);
+    decimal PendingRefundAmount = 0, decimal RefundedAmount = 0, bool HasOpenDispute = false)
+{
+    public string? InvoiceCode { get; init; }
+    public bool HasDeliveryInvoice => InvoiceCode != null;
+}
 
 public interface IPaymentPlanService
 {
@@ -25,6 +29,7 @@ public interface IPaymentPlanService
 public interface IPaymentStore
 {
     Task<PaymentView?> FindByOrderAsync(Guid orderId, bool forUpdate, CancellationToken cancellationToken);
+    Task<PaymentView?> FindCollectionAsync(string key, string hash, CancellationToken ct) => Task.FromResult<PaymentView?>(null);
     Task<PaymentView?> FindByOperationKeyAsync(string operationKey, CancellationToken cancellationToken);
     Task<bool> ReceiptReferenceInUseAsync(Guid retailerId, string reference, CancellationToken ct) => Task.FromResult(false);
     Task LockComplaintStateAsync(CancellationToken ct) => Task.CompletedTask;

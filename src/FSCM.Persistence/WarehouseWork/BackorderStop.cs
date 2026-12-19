@@ -95,10 +95,18 @@ public sealed partial class WarehouseWorkService
     {
         var now = clock.GetUtcNow();
         var order = await db.SalesOrderRecords.SingleAsync(row => row.Id == shipment.SalesOrderId, ct);
+        var deliveryBilling = order.ParentSalesOrderId != null &&
+            await db.Set<DeliveryBillingAgreement>().AnyAsync(a => a.SalesOrderId == order.ParentSalesOrderId, ct);
+        if (deliveryBilling && order.ParentSalesOrderId is Guid root)
+        {
+            var plan = await db.DeliveryPlans.SingleAsync(p => p.SalesOrderId == root, ct);
+            foreach (var group in rows.GroupBy(r => r.Line.ProductId))
+                db.Add(new DeliveryDemandCancellation { Id = Guid.NewGuid(), DeliveryPlanId = plan.Id,
+                    ProductId = group.Key, Quantity = group.Sum(r => r.Line.Quantity), ActorUserId = actor,
+                    Source = "BackorderStop", Reason = offer.Reason, CreatedAt = now });
+        }
         var list = await db.PickingListRecords.SingleAsync(row => row.Id == shipment.PickingListId, ct);
-        var amount = rows.Sum(row => row.Allocation.NetAmount);
-        var before = await payments.GetByOrderAsync(order.Id, actor, role, ct, reconcilePrepaid: false);
-        var split = RequestSettlement.Calculate(amount, before.AdjustedAmount, before.ConfirmedAmount, before.RefundedAmount);
+
         foreach (var row in rows)
         {
             var hold = await db.ReservationRecords.SingleAsync(item => item.AllocationId == row.Allocation.Id, ct);
@@ -123,7 +131,7 @@ public sealed partial class WarehouseWorkService
         shipment.Version++;
         shipment.UpdatedAt = now;
         var expectedWarehouses = await db.PickingListRecords.AsNoTracking()
-            .Where(row => db.PurchaseOrderRecords.Any(po => po.Id == row.PurchaseOrderId && po.SalesOrderId == order.Id) &&
+            .Where(row => db.PurchaseOrderRecords.Any(po => po.Id == row.PurchaseOrderId && (row.ExecutionOrderId ?? po.SalesOrderId) == order.Id) &&
                 db.PickingItemRecords.Any(item => item.PickingListId == row.Id && item.Status != PickingItemStatuses.Cancelled))
             .Select(row => row.WarehouseId).Distinct().ToArrayAsync(ct);
         var siblings = await db.ShipmentRecords.AsNoTracking().Where(row => row.SalesOrderId == order.Id &&
@@ -147,6 +155,14 @@ public sealed partial class WarehouseWorkService
             });
         }
         await db.SaveChangesAsync(ct);
+        if (deliveryBilling)
+        {
+            var result = await Shipments.DeliveryInvoiceWriter.ClosePartAsync(db, order, actor, now, ct);
+            return new BackorderStopDecision(offer.Id, true, result.DebtOffset, result.Refund, result.RefundId);
+        }
+        var amount = rows.Sum(row => row.Allocation.NetAmount);
+        var before = await payments.GetByOrderAsync(order.Id, actor, role, ct, reconcilePrepaid: false);
+        var split = RequestSettlement.Calculate(amount, before.AdjustedAmount, before.ConfirmedAmount, before.RefundedAmount);
         var reason = $"Ngừng giao bù {document.Code}: {offer.Reason}";
         if (amount > 0)
         {

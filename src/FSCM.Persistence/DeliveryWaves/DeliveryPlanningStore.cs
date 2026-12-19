@@ -39,6 +39,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
                 CutoffAt = PurchaseOrderCutoffs.For(order.ServerReceivedAt, await PurchaseOrderCutoffs.ReadAsync(configurations, token)) };
             await InitializePolicy(plan, order, token);
             db.DeliveryPlans.Add(plan);
+            db.Add(new DeliveryBillingAgreement { SalesOrderId = orderId });
             // Demand is not a second sale. Financial amounts belong exclusively to its DOs.
             order.SubtotalAmount = order.DiscountAmount = order.FinalAmount = 0;
             order.PaymentMethod = null; order.FinalPricePendingAllocation = true;
@@ -49,8 +50,9 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
     public async Task<DeliveryPlanResult> GetAsync(Guid orderId, Guid actor, string role, CancellationToken ct)
     {
         var order = await Accessible(orderId, actor, role, ct);
+        var billing = await BillingForAccessibleAsync(order, actor, role, ct);
         if (!order.IsDemandOrder)
-            return new(order.Id, false, order.ParentSalesOrderId, null, "Execution", 0, null, 0, 0, 0, []);
+            return new(order.Id, false, order.ParentSalesOrderId, null, "Execution", 0, null, 0, 0, 0, []) { Billing = billing };
         var plan = await db.DeliveryPlans.AsNoTracking().SingleOrDefaultAsync(x => x.SalesOrderId == orderId, ct);
         var total = await db.SalesOrderLineRecords.Where(x => x.SalesOrderId == orderId).SumAsync(x => x.OrderedQuantity, ct);
         if (plan is null) return new(orderId, true, null, null, "AwaitingPlanning", 0, null, total, 0, total, []);
@@ -82,6 +84,8 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
         }).ToArray();
         var received = await db.ShipmentRecords.Where(x => executionIds.Contains(x.SalesOrderId) && x.ReplacementCaseId == null && x.RetryOfShipmentId == null)
             .SumAsync(x => (decimal?)x.ReceivedQuantity, ct) ?? 0;
+        if (billing != null)
+            received = billing.Invoices.Sum(i => i.Lines.Sum(l => l.Quantity));
         received = Math.Min(total, received);
         var physical = await (from batch in db.BatchRecords.AsNoTracking()
             join balance in db.InventoryBalanceRecords on batch.Id equals balance.BatchId
@@ -108,7 +112,8 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
                     w.WarehouseId.HasValue ? warehouses.GetValueOrDefault(w.WarehouseId.Value) : null,
                     w.DeliveryDate, w.Status, reviewed ? w.ExecutionOrderId : null, reviewed ? execution?.OrderCode : null,
                     execution is null ? null : reviewed ? execution.Status : "AwaitingStaffReview",
-                    reviewed && !execution!.FinalPricePendingAllocation ? execution.FinalAmount : null,
+                    reviewed && !execution!.FinalPricePendingAllocation ?
+                        billing?.Invoices.SingleOrDefault(i => i.ExecutionOrderId == execution.Id)?.Amount ?? execution.FinalAmount : null,
                     execution is null ? null : payments.GetValueOrDefault(execution.Id)?.Status, w.Version,
                     lines.Where(x => x.DeliveryWaveId == w.Id).Select(x => x.Data).ToArray())
                 { Booking = new(w.BookingStatus, w.BookingReference, w.SlotStart, w.SlotEnd), CancellationReason = role == SystemRoles.Retailer ? null : w.CancellationReason,
@@ -119,7 +124,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
                     NextPreparationAttemptAt = role == SystemRoles.Retailer ? null : w.NextPreparationAttemptAt };
 
             }).ToArray())
-        { CutoffAt = plan.CutoffAt, PlannedAt = plan.PlannedAt, ImpactReason = plan.ImpactReason,
+        { Billing = billing, CutoffAt = plan.CutoffAt, PlannedAt = plan.PlannedAt, ImpactReason = plan.ImpactReason,
             RequiresReconfirmation = plan.RequiresReconfirmation,
             CustomerConfirmationValid = plan.ConfirmedAt.HasValue && !plan.RequiresReconfirmation,
             CustomerConfirmedAt = plan.ConfirmedAt,
@@ -132,7 +137,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             Warehouses = role is SystemRoles.Admin or SystemRoles.Operator
                 ? await db.WarehouseRecords.AsNoTracking().Where(w => w.IsActive).OrderBy(w => w.Code)
                     .Select(w => new DeliveryWarehouseOption(w.Id, w.Code, w.Name)).ToArrayAsync(ct) : [],
-            CanWithdraw = order.Status != OrderStatuses.Withdrawn && order.Status != OrderStatuses.Completed &&
+            CanWithdraw = billing?.PurchaseOrderCode == null && order.Status != OrderStatuses.Withdrawn && order.Status != OrderStatuses.Completed &&
                 executions.All(x => Cancelled.Contains(x.Status)) };
 
     }
@@ -173,6 +178,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             DeliveryWaveRules.RequireApproval(plan, version, role);
             await ValidatePlanAsync(plan, order, token);
             await ValidateApprovalOperations(plan, warningOverrideReason, token);
+            await BillingSnapshots.OfferAsync(db, plan, new DeliveryQuotePricing(db, factory), clock.GetUtcNow(), token);
             plan.Status = plan.ConfirmedAt.HasValue && !plan.RequiresReconfirmation ? "Confirmed" : "Approved";
             plan.ApprovedByUserId = actor; plan.ApprovedAt = clock.GetUtcNow();
             if (plan.Status == "Confirmed") plan.HoldExpiresAt = null;
@@ -183,7 +189,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
         }, ct);
         var result = await GetAsync(orderId, actor, role, ct);
         if (result.Status == "Approved") await notifications.PublishRetailerAsync(orderId, $"DeliveryPlanApprovedV{result.Version}",
-            "Lịch giao nhiều đợt chờ xác nhận", "Admin/Operator đã duyệt lịch giao dự kiến. Mở SO để xem và xác nhận lịch.",
+            "Lịch giao nhiều đợt chờ xác nhận", "Mở SO để xem lịch giao, giá trần từng nguồn và xác nhận điều kiện giao hàng.",
             result.PlanId, $"/retailer/orders/{orderId}", ct);
         return result;
     }
@@ -203,6 +209,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             var acknowledgement = await AcknowledgementToken(plan, token);
             if (acknowledgement is not null && acknowledgement != termsAcknowledgement)
                 throw OrderOperationException.Conflict("Vui lòng xem và xác nhận điều kiện giao mới trước khi tiếp tục.");
+            await BillingSnapshots.AcceptAsync(db, order, actor, clock.GetUtcNow(), token);
             plan.ConfirmedCustomerKey = await CustomerKey(plan, token);
             plan.AcceptedTermsJson = System.Text.Json.JsonSerializer.Serialize(TermsFor(plan));
             plan.RequiresReconfirmation = false; plan.HoldExpiresAt = null;
@@ -300,10 +307,24 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
     private async Task<DeliveryDemand[]> RemainingDemand(Guid rootId, CancellationToken ct, bool includeProposed = true)
     {
         var demand = await db.SalesOrderLineRecords.Where(x => x.SalesOrderId == rootId).ToArrayAsync(ct);
+        // Until a DO is closed it owns its full quantity, including any active retries.
+        // Once settled only the accepted, undamaged POD quantity consumes demand.
         var consumed = await (from line in db.SalesOrderLineRecords
             join child in db.SalesOrderRecords on line.SalesOrderId equals child.Id
             where child.ParentSalesOrderId == rootId && !Cancelled.Contains(child.Status)
-            group line by line.ProductId into g select new { ProductId = g.Key, Quantity = g.Sum(x => x.OrderedQuantity) }).ToArrayAsync(ct);
+            let settled = db.Set<DeliveryInvoice>().Any(i => i.ExecutionOrderId == child.Id) ||
+                child.Status == OrderStatuses.DeliveryRejected &&
+                db.Set<DeliveryBillingAgreement>().Any(a => a.SalesOrderId == rootId)
+            select new { line.ProductId, Quantity = settled ?
+                db.Set<DeliveryInvoiceLine>().Where(i => i.SalesOrderLineId == line.Id).Sum(i => (decimal?)i.Quantity) ?? 0m
+                : line.OrderedQuantity - ((from pick in db.PickingItemRecords
+                    join allocation in db.AllocationRecords on pick.AllocationId equals allocation.Id
+                    join shipment in db.ShipmentRecords on pick.PickingListId equals shipment.PickingListId
+                    where shipment.SalesOrderId == child.Id && shipment.BackorderPart > 0 &&
+                        shipment.Status == "ClosedUndelivered" && shipment.RetryOfShipmentId == null &&
+                        pick.Status == PickingItemStatuses.Cancelled && allocation.SalesOrderLineId == line.Id &&
+                        allocation.BillingPricePartsJson != null
+                    select (decimal?)pick.RequestedQuantity).Sum() ?? 0m) }).ToArrayAsync(ct);
         var deliveryPlan = await db.DeliveryPlans.AsNoTracking().SingleOrDefaultAsync(p => p.SalesOrderId == rootId, ct);
         var cancelled = deliveryPlan is null ? [] : await db.Set<DeliveryDemandCancellation>()
             .Where(c => c.DeliveryPlanId == deliveryPlan.Id).Select(c => new DeliveryCancellationInput(c.ProductId, c.Quantity)).ToArrayAsync(ct);
@@ -312,7 +333,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
         var productIds = demand.Select(x => x.ProductId).ToArray();
         var products = await db.ProductRecords.Where(x => productIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.ShelfLifeHours, ct);
         return demand.Select(x => new DeliveryDemand(x.ProductId,
-            Math.Max(0, x.OrderedQuantity - (consumed.SingleOrDefault(c => c.ProductId == x.ProductId)?.Quantity ?? 0)
+            Math.Max(0, x.OrderedQuantity - consumed.Where(c => c.ProductId == x.ProductId).Sum(c => c.Quantity)
                 - cancelled.Where(c => c.ProductId == x.ProductId).Sum(c => c.Quantity)
                 - proposed.Where(c => c.ProductId == x.ProductId).Sum(c => c.Quantity)),
             x.SkuSnapshot, products[x.ProductId], x.MlorMinimumLifeRatio, x.MlorMinimumLifeHours)).ToArray();

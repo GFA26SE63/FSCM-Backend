@@ -479,6 +479,7 @@ public sealed partial class BusinessReportStore(AppDbContext db, TimeProvider ti
             {
                 p.Id,
                 p.SalesOrderId,
+                InvoiceCode = db.Set<DeliveryInvoice>().Where(i => i.PaymentId == p.Id).Select(i => i.InvoiceCode).SingleOrDefault(),
                 o.OrderCode,
                 o.SalesGroupId,
                 o.RetailerId,
@@ -512,6 +513,7 @@ public sealed partial class BusinessReportStore(AppDbContext db, TimeProvider ti
         if (!string.IsNullOrWhiteSpace(term))
         {
             rows = rows.Where(x =>
+                x.InvoiceCode?.ToLowerInvariant().Contains(term) == true ||
                 x.OrderCode.ToLowerInvariant().Contains(term) ||
                 x.RetailerCode.ToLowerInvariant().Contains(term) ||
                 x.RetailerName.ToLowerInvariant().Contains(term) ||
@@ -571,7 +573,7 @@ public sealed partial class BusinessReportStore(AppDbContext db, TimeProvider ti
                     x.Id, x.SalesOrderId, x.OrderCode, x.RetailerId, x.RetailerCode, x.RetailerName,
                     x.RegionName, x.SalesGroupCode, x.SalesGroupName, x.SalesUserName,
                     x.CreatedAt, x.DeliveredDate, x.DueDate, daysOverdue, bucket,
-                    x.AdjustedAmount, x.ConfirmedAmount, outstanding, x.Status, x.PayOsLinkStatus, x.CreditLimit, x.Note);
+                    x.AdjustedAmount, x.ConfirmedAmount, outstanding, x.Status, x.PayOsLinkStatus, x.CreditLimit, x.Note) { InvoiceCode = x.InvoiceCode };
             })
             .Where(x => string.IsNullOrWhiteSpace(q.Bucket) || x.AgingBucket == q.Bucket)
             .OrderByDescending(x => x.DaysOverdue)

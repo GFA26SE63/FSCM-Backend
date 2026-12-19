@@ -38,6 +38,8 @@ public sealed class DomainEntityObjectType<TEntity> : ObjectType<TEntity>
         foreach (var property in typeof(TEntity).GetProperties().Where(property =>
                      property.Name.Contains("Hash", StringComparison.Ordinal) ||
                      property.Name.EndsWith("OperationKey", StringComparison.Ordinal) ||
+                     (typeof(TEntity) == typeof(Allocation) &&
+                         property.Name is nameof(Allocation.BillingPricePartsJson) or nameof(Allocation.BillingWaveLineId)) ||
                      (typeof(TEntity) == typeof(Shipment) && property.Name == nameof(Shipment.DeliveryOutcomeJson))))
         {
             descriptor.Field(property).Ignore();

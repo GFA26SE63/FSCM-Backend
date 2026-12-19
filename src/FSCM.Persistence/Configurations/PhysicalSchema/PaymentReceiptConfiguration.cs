@@ -28,6 +28,7 @@ public sealed class PaymentReceiptConfiguration : IEntityTypeConfiguration<Payme
         builder.Property(entity => entity.ReversedByUserId).HasColumnType("uuid");
         builder.Property(entity => entity.ReversedAt).HasColumnType("timestamp with time zone");
         builder.Property(entity => entity.ReversalReason).HasColumnType("text");
+        builder.Property(entity => entity.CollectionRequestHash).HasMaxLength(64);
         builder.Property(entity => entity.OperationKey).HasMaxLength(80).IsRequired();
         builder.Property(entity => entity.Version).IsConcurrencyToken().IsRequired();
         builder.Property(entity => entity.CreatedAt).HasColumnType("timestamp with time zone").IsRequired();

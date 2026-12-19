@@ -136,6 +136,9 @@ public sealed class RefundStore(AppDbContext db) : IRefundStore
 
     public void Add(ManualRefund refund) => db.ManualRefundRecords.Add(refund);
     public void AddAuditLog(AuditLog auditLog) => db.AuditLogRecords.Add(auditLog);
+    public Task ReconcileParentAsync(Guid parentId, Guid actorId, DateTimeOffset now, CancellationToken ct) =>
+        Orders.OrderCompletionStore.TryCompleteParentAsync(db, parentId, actorId, now, ct, billingOnly: true);
+
     public async Task SaveChangesAsync(CancellationToken ct)
     {
         try { await db.SaveChangesAsync(ct); }
