@@ -72,8 +72,8 @@ public sealed class ProductionCoordinationPostgresTests
             await db.SaveChangesAsync();
         });
         var day1 = Guid.NewGuid(); var day2 = Guid.NewGuid(); var day3 = Guid.NewGuid();
-        forecast.Supply = [new(day1, product, warehouse, 40, today.AddDays(1)) { Version = 1 },
-            new(day2, product, warehouse, 30, today.AddDays(2)) { Version = 1 }];
+        forecast.Supply = [new(day1, product, warehouse, 40, today.AddDays(1)) { Version = 1, ProductionDate = today },
+            new(day2, product, warehouse, 30, today.AddDays(2)) { Version = 1, ProductionDate = today.AddDays(1) }];
         async Task<OrderDetailResult> Create(int quantity)
         {
             clock.Now = clock.Now.AddSeconds(1);
@@ -119,7 +119,7 @@ public sealed class ProductionCoordinationPostgresTests
         forecast.Unavailable = false;
         var later = await Create(20);
         Assert.Equal("Queued", (await Plan(later.Id)).Status);
-        forecast.Supply = [..forecast.Supply, new(day3, product, warehouse, 20, today.AddDays(3)) { Version = 1 }];
+        forecast.Supply = [..forecast.Supply, new(day3, product, warehouse, 20, today.AddDays(3)) { Version = 1, ProductionDate = today.AddDays(2) }];
         // This scenario exercises production capacity across days, not response expiry.
         await Db(async db => { foreach (var p in await db.DeliveryPlans.ToArrayAsync()) {
             p.HoldHours = 72; if (p.HoldExpiresAt.HasValue) p.HoldExpiresAt = clock.Now.AddHours(72);
