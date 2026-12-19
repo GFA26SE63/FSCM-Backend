@@ -76,8 +76,8 @@ public sealed class DeliveryOperationsPostgresTests
         await Call<FSCM.Application.Features.WarehouseConfiguration.WarehouseConfigurationService,
             FSCM.Application.Features.WarehouseConfiguration.ConfigurationResult>(s => s.UpdateConfigurationAsync(
                 DeliveryPreparationSettings.Key, "{\"enabled\":true,\"leadHours\":168,\"retryMinutes\":15}", op, default));
-        forecast.Supply = [new(day1, product, warehouse, 40, today.AddDays(1)) { Version = 1 },
-            new(day2, product, warehouse, 30, today.AddDays(2)) { Version = 1 }];
+        forecast.Supply = [new(day1, product, warehouse, 40, today.AddDays(1)) { Version = 1, ProductionDate = today.AddDays(0) },
+            new(day2, product, warehouse, 30, today.AddDays(2)) { Version = 1, ProductionDate = today.AddDays(1) }];
         async Task<OrderDetailResult> Create(int quantity)
         {
             clock.Now = clock.Now.AddSeconds(1);

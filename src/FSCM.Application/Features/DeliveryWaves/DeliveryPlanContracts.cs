@@ -8,6 +8,8 @@ public sealed record ProductionDeliverySupply(Guid Id, Guid ProductId, Guid Dest
     public string Status { get; init; } = "Published";
     public decimal PlannedQuantity { get; init; }
     public decimal ReceivedQuantity { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateOnly? ProductionDate { get; init; }
 }
 public sealed record DeliveryWaveLineResult(Guid ProductId, string Sku, decimal Quantity, string? SourceKey, string SourceKind);
 public sealed record DeliveryWaveResult(Guid Id, int Sequence, Guid? WarehouseId, string? WarehouseCode,
@@ -27,6 +29,7 @@ public sealed record DeliveryPlanResult(Guid SalesOrderId, bool IsDemandOrder, G
     Guid? PlanId, string Status, int Version, string? Note, decimal OrderedQuantity, decimal ReceivedQuantity,
     decimal RemainingQuantity, IReadOnlyCollection<DeliveryWaveResult> Waves)
 {
+    public DeliveryBillingView? Billing { get; init; }
     public DateTimeOffset? CutoffAt { get; init; }
     public DateTimeOffset? PlannedAt { get; init; }
     public string? ImpactReason { get; init; }

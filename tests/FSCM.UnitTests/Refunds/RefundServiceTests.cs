@@ -294,6 +294,8 @@ public sealed class RefundServiceTests
         public Task<string> NextRefundCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) =>
             Task.FromResult($"HT-{issuedAt:yyyyMMdd}-{Refunds.Count + 1:D4}");
         public void AddAuditLog(AuditLog audit) => Audits.Add(audit);
+        public Task ReconcileParentAsync(Guid parentId, Guid actorId, DateTimeOffset now, CancellationToken ct) =>
+            Task.CompletedTask;
         public Task SaveChangesAsync(CancellationToken ct) => Task.CompletedTask;
 
         Task<PaymentView?> IPaymentStore.FindByOrderAsync(Guid orderId, bool forUpdate, CancellationToken ct) =>

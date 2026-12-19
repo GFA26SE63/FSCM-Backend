@@ -4,6 +4,7 @@ using System.Text.Json;
 using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.Complaints;
 using FSCM.Application.Features.Inventory;
+using FSCM.Application.Features.DeliveryWaves;
 using FSCM.Application.Features.InventoryLocks;
 using FSCM.Application.Features.Notifications;
 using FSCM.Application.Features.Orders;
@@ -142,6 +143,7 @@ public sealed partial class InventoryAllocationRecovery(AppDbContext db, IInvent
         else
         {
             var parts = await ApplyAsync(order, selected, planned, actor, ct);
+            var deliveryBilling = selected.All(x => x.Source.Allocation.BillingPricePartsJson is not null);
             var reduction = parts.Sum(row => row.PreviousAmount - row.ChargedAmount);
             var payment = await db.PaymentRecords.SingleOrDefaultAsync(row => row.SalesOrderId == order.Id, ct);
             if (payment is null)
@@ -151,12 +153,17 @@ public sealed partial class InventoryAllocationRecovery(AppDbContext db, IInvent
                 await RevisePendingQuoteAsync(order, reduction, ct);
             }
             order.Version++; order.UpdatedAt = now;
-            report = report with { Outcome = "Replaced", Parts = parts, AdjustsAcceptedPrice = payment is not null,
+            report = report with { Outcome = "Replaced", Parts = parts, AdjustsAcceptedPrice = !deliveryBilling && payment is not null,
                 PreviousAmount = parts.Sum(row => row.PreviousAmount),
                 ReplacementAmount = parts.Sum(row => row.ReplacementAmount), ChargedAmount = parts.Sum(row => row.ChargedAmount),
                 CompanyDifference = parts.Sum(row => row.CompanyDifference),
-                Message = "Lô đã chọn không thể giao nên hệ thống đã phân bổ lô thay thế; giá không tăng so với giá đã chấp nhận." };
-            report = await SettleAsync(report, reduction, actor, role, ct);
+                Message = deliveryBilling
+                    ? "Đã thay lô và giữ giá trần PO. Tiền hàng được đối chiếu theo số lượng và hạn dùng khi thực nhận."
+                    : "Lô đã chọn không thể giao nên hệ thống đã phân bổ lô thay thế; giá không tăng so với giá đã chấp nhận." };
+            // The payment is still a prepayment until the POD. Settling a provisional lot now
+            // could refund twice or incorrectly increase a payment if the next tier costs more.
+            if (deliveryBilling) await db.SaveChangesAsync(ct);
+            else report = await SettleAsync(report, reduction, actor, role, ct);
         }
         await RecordAsync(report, actor, ct);
         return true;
@@ -169,7 +176,11 @@ public sealed partial class InventoryAllocationRecovery(AppDbContext db, IInvent
         var now = clock.GetUtcNow();
         var weights = await policy.WeightsAsync(ct);
         var engine = new AllocationEngine(weights);
-        var candidates = context.Candidates.Where(row => row.ActiveLockedQuantity == 0 && row.IssuableQuantityAt(now) > 0).ToArray();
+        var quoted = selected.All(x => x.Source.Allocation.BillingPricePartsJson is not null);
+        // Only the original preparation is limited to the exact inventory source. A replacement
+        // may use other free stock of this warehouse, still excluding reservations and plan holds.
+        var candidates = context.Candidates.Select(row => quoted ? row with { QuantityLimit = null } : row)
+            .Where(row => row.ActiveLockedQuantity == 0 && row.IssuableQuantityAt(now) > 0).ToArray();
         var remaining = candidates.ToDictionary(row => row.Batch.Id, row => row.IssuableQuantityAt(now));
         var choices = new List<(Selected Source, RealTimeInventoryCandidate Candidate, AllocationDecision Decision)>();
         using var routes = policy.CacheRoutes();
@@ -177,7 +188,10 @@ public sealed partial class InventoryAllocationRecovery(AppDbContext db, IInvent
         {
             var positions = candidates.Where(row => row.Product.Id == source.Source.Line.ProductId && remaining[row.Batch.Id] > 0).ToArray();
             var options = (await policy.CandidatesAsync(order.RetailerId, positions, now, ct))
-                .Select(row => row with { AvailableQuantity = remaining[row.BatchId] }).ToArray();
+                .Select(row => row with { AvailableQuantity = remaining[row.BatchId] })
+                .Select(row => quoted && row.EstimatedArrivalAt < source.Source.Allocation.EstimatedArrivalAt
+                    ? row with { EstimatedArrivalAt = source.Source.Allocation.EstimatedArrivalAt,
+                        EstimatedArrivalDate = order.RequestedDeliveryDate } : row).ToArray();
             if (positions.Length == 0) return null;
             var line = source.Source.Line;
             var result = engine.Allocate(new AllocationRequest(line.SkuSnapshot, source.Quantity,
@@ -201,6 +215,17 @@ public sealed partial class InventoryAllocationRecovery(AppDbContext db, IInvent
                 row.Decision.Quantity, BatchExpiration.ExclusiveEnd(row.Candidate.Batch.ExpirationDate),
                 row.Candidate.Product.ShelfLifeHours, allocation.UnitPrice, baseUnit);
         }).ToArray();
+        if (quoted)
+        {
+            var offsets = selected.ToDictionary(x => x.Source.Allocation.Id, x => x.Source.Allocation.AllocatedQuantity - x.Quantity);
+            return choices.Select((row, index) =>
+            {
+                var allocation = row.Source.Source.Allocation;
+                var price = DeliveryAllocationPricing.Replacement(inputs[index], allocation, offsets[allocation.Id]);
+                offsets[allocation.Id] += row.Decision.Quantity;
+                return new Planned(row.Source, row.Candidate, row.Decision, price);
+            }).ToArray();
+        }
         var priced = (await pricing.PriceAsync(now, [new(order.Id, order.OrderCode, inputs)], ct)).Orders.Single().Parts;
         return choices.Select((row, index) => new Planned(row.Source, row.Candidate, row.Decision, priced[index])).ToArray();
     }

@@ -1,4 +1,9 @@
 using FSCM.Application.Features.DeliveryEta;
+using FSCM.Application.Features.Picking;
+using FSCM.Application.Features.Complaints;
+using FSCM.Application.Features.WarehouseConfiguration;
+using FSCM.Application.Features.QrLabels;
+using FSCM.Application.Features.Shipments;
 using FSCM.Application.Features.TransitTables;
 using FSCM.Application;
 using FSCM.Application.Features.DeliveryWaves;
@@ -28,7 +33,11 @@ public sealed class DeliveryWavePostgresTests
     [PostgresWorkflowFact]
     public Task Overdue_unallocated_DO_can_be_abandoned_by_staff_and_replanned_with_new_confirmation() => Run(true);
 
-    private async Task Run(bool recoverAfterDeadline)
+    [PostgresWorkflowFact]
+    public Task Confirmed_PO_drives_physical_picking_dispatch_POD_invoice_and_partial_collection() =>
+        Run(false, true);
+
+    private async Task Run(bool recoverAfterDeadline, bool physicalReceipt = false)
     {
         var target = new Npgsql.NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("FSCM_TEST_POSTGRES")!);
         Assert.True(target.Host is "127.0.0.1" or "localhost");
@@ -55,6 +64,7 @@ public sealed class DeliveryWavePostgresTests
             Assert.False(await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.CanConnectAsync());
             await scope.ServiceProvider.GetRequiredService<WorkflowDatabaseFixture>().SeedAsync();
         }
+        Guid keeper = default;
         Guid retailer = default, retailerUser = default, op = default, product = default, warehouse = default, unreachableWarehouse = default;
         var today = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).DateTime);
         await Db(async db =>
@@ -67,7 +77,11 @@ public sealed class DeliveryWavePostgresTests
             store.CreditLimit = 100_000_000; retailer = store.Id;
             product = (await db.ProductRecords.SingleAsync(x => x.Sku == "SKU001")).Id;
             var batches = await db.BatchRecords.Where(x => x.ProductId == product).OrderByDescending(x => x.ExpirationDate).ToArrayAsync();
+            keeper = users.Single(u => u.Email == "warehouse.keeper@fscm.local").Id;
             var selected = batches[0]; warehouse = selected.WarehouseId;
+            if (physicalReceipt)
+                foreach (var label in await db.BatchQrLabelRecords.Where(x => x.BatchId == selected.Id).ToArrayAsync())
+                    label.Status = QrLabelStatuses.Invalidated;
             selected.ProductionDate = today; selected.ExpirationDate = today.AddDays(7);
             foreach (var balance in await db.InventoryBalanceRecords.Where(x => batches.Select(b => b.Id).Contains(x.BatchId)).ToArrayAsync())
             { balance.PhysicalQuantity = balance.BatchId == selected.Id ? 48 : 0; balance.ReservedQuantity = 0; balance.AvailableQuantity = balance.PhysicalQuantity; }
@@ -80,7 +94,7 @@ public sealed class DeliveryWavePostgresTests
         await Assert.ThrowsAsync<TransitTableOperationException>(() => Call<DeliveryEtaService, EtaResult>(s =>
             s.EstimateAsync(new(unreachableWarehouse, retailer), default)));
         forecast.Supply = [new(Guid.NewGuid(), product, unreachableWarehouse, 100, today.AddDays(3)),
-            new(Guid.NewGuid(), product, warehouse, 48, today.AddDays(3))];
+            new(Guid.NewGuid(), product, warehouse, 48, today.AddDays(3)) { ProductionDate = today.AddDays(2) }];
         // This scenario exercises future DO settlement; window boundaries have their own tests.
         await Call<FSCM.Application.Features.WarehouseConfiguration.WarehouseConfigurationService,
             FSCM.Application.Features.WarehouseConfiguration.ConfigurationResult>(s => s.UpdateConfigurationAsync(
@@ -105,6 +119,16 @@ public sealed class DeliveryWavePostgresTests
                     Terms = plan.Terms with { LatestArrivalDate = today.AddDays(30) } }, op, SystemRoles.Operator, default));
         plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ApproveAsync(root.Id, plan.Version, op, SystemRoles.Operator, default));
         if (plan.Status == "Approved") plan = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.ConfirmAsync(root.Id, plan.Version, retailerUser, SystemRoles.Retailer, default, plan.TermsAcknowledgement));
+        Assert.NotNull(plan.Billing);
+        Assert.Equal("Accepted", plan.Billing.QuoteStatus);
+        Assert.Equal("Scheduled", plan.Billing.FulfillmentStatus);
+        Assert.NotNull(plan.Billing.PurchaseOrderCode);
+        Assert.False(plan.CanWithdraw);
+        var signedOrder = await Call<OrderService, OrderDetailResult>(s => s.GetAsync(root.Id, retailerUser, SystemRoles.Retailer, default));
+        await Assert.ThrowsAsync<OrderOperationException>(() => Call<OrderService, OrderDetailResult>(s =>
+            s.CancelAsync(root.Id, signedOrder.Version, retailerUser, SystemRoles.Retailer, "Signed", default)));
+        Assert.Equal(150, plan.Billing.Lines.Sum(x => x.Quantity));
+        Assert.Contains(plan.Billing.Lines, l => l.SourceKind == "Production" && l.ProductionDate == today.AddDays(2));
         var stockWave = plan.Waves.Single(w => w.Lines.Any(l => l.SourceKind == "Inventory"));
         forecast.Unavailable = true; // Existing owned stock can proceed independently during factory outage.
         await Assert.ThrowsAsync<InvalidOperationException>(() => Call<DeliveryPlanningStore, Guid>(store =>
@@ -139,14 +163,132 @@ public sealed class DeliveryWavePostgresTests
         Assert.Equal(delivery.Id, replay.Id);
         await Db(async db =>
         {
-            Assert.Equal(1, await db.PurchaseOrderRecords.CountAsync(x => x.SalesOrderId == delivery.Id));
+            Assert.False(await db.PurchaseOrderRecords.AnyAsync(x => x.SalesOrderId == delivery.Id));
+            var po = await db.PurchaseOrderRecords.SingleAsync(x => x.SalesOrderId == root.Id);
+            Assert.Equal(plan.Billing!.PurchaseOrderCode, po.PurchaseOrderCode);
+            Assert.True(await db.PickingListRecords.AnyAsync(x => x.ExecutionOrderId == delivery.Id && x.PurchaseOrderId == po.Id));
+            Assert.False(await db.Set<DeliveryInvoice>().AnyAsync(x => x.ExecutionOrderId == delivery.Id));
             Assert.Equal(1, await db.PaymentRecords.CountAsync(x => x.SalesOrderId == delivery.Id));
             Assert.False(await db.PaymentRecords.AnyAsync(x => x.SalesOrderId == root.Id));
             Assert.Equal(1, await db.SalesOrderRecords.CountAsync(x => x.ParentSalesOrderId == root.Id));
+            if (physicalReceipt) return;
             var order = await db.SalesOrderRecords.SingleAsync(x => x.Id == delivery.Id); order.Status = OrderStatuses.Delivered;
             var payment = await db.PaymentRecords.SingleAsync(x => x.SalesOrderId == delivery.Id);
             payment.DeliveredDate = today; payment.DueDate = today.AddDays(7); await db.SaveChangesAsync();
         });
+        if (physicalReceipt)
+        {
+            var picks = await Call<CurrentPickingService, IReadOnlyCollection<CurrentPickingResult>>(s =>
+                s.ListAsync(keeper, SystemRoles.WarehouseKeeper, null, null, default));
+            var pick = Assert.Single(picks, p => p.OrderId == delivery.Id);
+            var codes = new List<string>();
+            foreach (var item in pick.Items)
+            for (var index = 0; index < item.RemainingQuantity; index++)
+            {
+                var label = await Call<QrLabelService, QrLabelResult>(s => s.GenerateAsync(new(item.BatchId, 1, null),
+                    Guid.NewGuid().ToString(), keeper, SystemRoles.WarehouseKeeper, default));
+                codes.Add(label.QrCode);
+                pick = await Call<CurrentPickingService, CurrentPickingResult>(s => s.ScanAsync(pick.PickingCode,
+                    new(label.QrCode, 1, pick.Version, label.Version, [new(item.AllocationId, 1)]),
+                    Guid.NewGuid().ToString(), keeper, SystemRoles.WarehouseKeeper, default));
+            }
+            await Call<CurrentPickingService, CurrentPickingResult>(s => s.CompleteAsync(pick.PickingCode,
+                new(pick.Version, null, "Confirmed PO"), keeper, SystemRoles.WarehouseKeeper, default));
+            var part = Assert.Single(await Call<ShipmentService, IReadOnlyCollection<ShipmentResult>>(s =>
+                s.ListAsync(op, SystemRoles.Operator, delivery.Id, null, null, default)));
+            var issued = await Call<ShipmentService, ShipmentResult>(s =>
+                s.ConfirmIssueAsync(part.Id, new(part.Version), keeper, SystemRoles.WarehouseKeeper, default));
+            Guid driver = default, vehicle = default;
+            await Db(async db =>
+            {
+                driver = (await db.DriverRecords.FirstAsync(d => d.WarehouseId == warehouse && d.IsActive)).Id;
+                vehicle = (await db.VehicleRecords.FirstAsync(v => v.WarehouseId == warehouse && v.IsActive && v.Capacity >= part.TotalQuantity)).Id;
+            });
+            var assigned = await Call<ShipmentService, ShipmentResult>(s =>
+                s.AssignAsync(part.Id, new(driver, vehicle, issued.Version), SystemRoles.Operator, default));
+            var sent = await Call<ShipmentService, ShipmentResult>(s =>
+                s.DispatchAsync(part.Id, new(assigned.Version), op, SystemRoles.Operator, default));
+            var before = await Call<DeliveryPlanningStore, DeliveryBillingView?>(s =>
+                s.BillingAsync(delivery.Id, retailerUser, SystemRoles.Retailer, default));
+            Assert.Equal("Delivering", before!.FulfillmentStatus);
+            await Db(async db => Assert.Equal("Delivering", (await db.PurchaseOrderRecords.SingleAsync(x => x.SalesOrderId == root.Id)).Status));
+            Assert.Empty(before.Invoices);
+            var pendingReceipt = await Call<OrderService, PagedOrderResult>(s => s.ListAsync(retailerUser, SystemRoles.Retailer,
+                new("AwaitingReceipt", retailer, false, before.PurchaseOrderCode, 1, 1), default));
+            Assert.Equal(root.Id, Assert.Single(pendingReceipt.Items).Id);
+            await Db(async db =>
+            {
+                var policy = await db.SystemConfigurationRecords.SingleOrDefaultAsync(c =>
+                    c.ConfigKey == BusinessConfigurationKeys.OrderCompletionGraceDays && c.IsActive);
+                if (policy == null) db.SystemConfigurationRecords.Add(new SystemConfiguration { Id = Guid.NewGuid(),
+                    ConfigKey = BusinessConfigurationKeys.OrderCompletionGraceDays, ConfigValue = "1", ValueType = "integer",
+                    Description = "POD claims", Version = 1, IsActive = true, EffectiveFrom = DateTimeOffset.UtcNow,
+                    CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow });
+                else policy.ConfigValue = "1";
+                await db.SaveChangesAsync();
+            });
+            var received = sent.Lines.Select(l => new ConfirmShipmentReceiptLineData(l.OrderLineId, l.BatchId, l.Quantity, 0)).ToArray();
+            // A damaged carton is part of the scan, but not the invoice or any return allowance.
+            received[0] = received[0] with { DamagedQuantity = 1 };
+            var receiptKey = Guid.NewGuid().ToString();
+            for (var replayIndex = 0; replayIndex < 2; replayIndex++)
+                await Call<ShipmentService, ShipmentResult>(s => s.ConfirmReceiptAsync(part.Id,
+                    new(codes.ToArray(), received, sent.Version, "POD"), receiptKey, retailerUser, SystemRoles.Retailer, default));
+            var after = await Call<DeliveryPlanningStore, DeliveryBillingView?>(s =>
+                s.BillingAsync(root.Id, retailerUser, SystemRoles.Retailer, default));
+            Assert.Equal("PartiallyDelivered", after!.FulfillmentStatus);
+            await Db(async db => Assert.Equal("PartiallyDelivered", (await db.PurchaseOrderRecords.SingleAsync(x => x.SalesOrderId == root.Id)).Status));
+            var invoice = Assert.Single(after.Invoices);
+            await using (var check = provider.CreateAsyncScope())
+            {
+                var service = check.ServiceProvider.GetRequiredService<WarehouseWorkService>();
+                var shipments = check.ServiceProvider.GetRequiredService<IShipmentStore>();
+                var db = check.ServiceProvider.GetRequiredService<AppDbContext>();
+                var version = await db.ShipmentRecords.Where(x => x.Id == part.Id).Select(x => x.Version).SingleAsync();
+                var correction = await Assert.ThrowsAsync<ShipmentOperationException>(() =>
+                    service.CorrectShipmentReceiptAsync(part.Id, new(version, "After billing", "POD", codes.ToArray(), []),
+                        op, SystemRoles.Admin, shipments, default));
+                Assert.Contains("đã đối soát", correction.Message);
+            }
+            Assert.Equal(47, invoice.Lines.Sum(l => l.Quantity));
+            var targets = await Call<ComplaintService, IReadOnlyCollection<ComplaintTarget>>(s =>
+                s.ListTargetsAsync(retailerUser, delivery.Id, default));
+            var claimTarget = Assert.Single(targets);
+            Assert.Equal(47, claimTarget.ExpectedQuantity);
+            Assert.Equal(47, claimTarget.RemainingReturnableQuantity);
+            await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s =>
+                s.CreateAsync(retailerUser, new(sent.OrderCode, claimTarget.Sku, claimTarget.LabelCode, 47, "Already excluded", null,
+                    part.Id, AllocationId: claimTarget.AllocationId, IssueType: "Shortage"), default)));
+            Assert.Equal(invoice.Lines.Sum(l => l.Quantity * Math.Min(l.CeilingUnitPrice, l.ActualUnitPrice)), invoice.Amount);
+            Assert.True(invoice.Amount > 0);
+            var ledger = await Call<PaymentService, PaymentResult>(s => s.GetByOrderAsync(delivery.Id, op, SystemRoles.Operator, default));
+            Assert.Equal(invoice.InvoiceCode, ledger.InvoiceCode);
+            var half = invoice.Amount / 2;
+            var partial = await Call<PaymentService, PaymentResult>(s => s.CollectAsync(delivery.Id,
+                new(PaymentCollectionMethods.BankTransfer, ledger.Version, null, "partial-billing", half),
+                "partial-billing", op, SystemRoles.Operator, default));
+            Assert.Equal(half, partial.OutstandingAmount);
+            var summary = Assert.Single(await Call<DeliveryPlanningStore, BillingSummary[]>(s =>
+                s.BillingStatusesAsync([root.Id], retailerUser, SystemRoles.Retailer, default)));
+            Assert.Equal("PartiallyPaid", summary.PaymentStatus);
+            var page = await Call<OrderService, PagedOrderResult>(s => s.ListAsync(retailerUser, SystemRoles.Retailer,
+                new("PartiallyDelivered", retailer, false, invoice.InvoiceCode, 1, 1), default));
+            Assert.Equal(root.Id, Assert.Single(page.Items).Id);
+            Assert.Equal("PartiallyPaid", page.Items.Single().PaymentStatus);
+            Assert.Equal("PartiallyDelivered", page.Items.Single().FulfillmentStatus);
+            var demand = await Call<DeliveryPlanningStore, DeliveryPlanResult>(s =>
+                s.GetAsync(root.Id, retailerUser, SystemRoles.Retailer, default));
+            Assert.Equal(103, demand.RemainingQuantity);
+            var complaint = await Call<ComplaintService, ReceiptDiscrepancy>(s =>
+                s.CreateAsync(retailerUser, new(sent.OrderCode, claimTarget.Sku, claimTarget.LabelCode, 46, "Later damage", null,
+                    part.Id, AllocationId: claimTarget.AllocationId, IssueType: "Damaged", CartonCodes: [claimTarget.LabelCode]), default));
+            var detail = await Call<ComplaintService, ComplaintResult>(s =>
+                s.GetAsync(complaint.Id, retailerUser, SystemRoles.Retailer, default));
+            Assert.Equal(invoice.Amount / 47, detail.AdjustmentAmount);
+            Assert.Empty(await Call<DeliveryPlanningStore, BillingSummary[]>(s =>
+                s.BillingStatusesAsync([root.Id], Guid.NewGuid(), SystemRoles.Retailer, default)));
+            return;
+        }
         Payment paymentRow = null!;
         await Db(async db => paymentRow = await db.PaymentRecords.AsNoTracking().SingleAsync(x => x.SalesOrderId == delivery.Id));
         await Assert.ThrowsAsync<PaymentOperationException>(() => Call<PaymentService, PaymentResult>(s => s.CollectAsync(

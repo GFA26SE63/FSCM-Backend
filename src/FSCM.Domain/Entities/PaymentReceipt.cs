@@ -16,6 +16,7 @@ public sealed class PaymentReceipt
     public Guid? ReversedByUserId { get; set; }
     public DateTimeOffset? ReversedAt { get; set; }
     public string? ReversalReason { get; set; }
+    public string? CollectionRequestHash { get; set; }
     public string OperationKey { get; set; } = string.Empty;
     public int Version { get; set; }
     public DateTimeOffset CreatedAt { get; set; }

@@ -40,7 +40,7 @@ public static class ReportingScopeQueries
         return db.SalesOrderRecords.Where(order =>
             db.ShipmentRecords.Any(part => part.SalesOrderId == order.Id && warehouses.Contains(part.WarehouseId)) ||
             db.PickingListRecords.Any(list => warehouses.Contains(list.WarehouseId) &&
-                db.PurchaseOrderRecords.Any(po => po.Id == list.PurchaseOrderId && po.SalesOrderId == order.Id)) ||
+                db.PurchaseOrderRecords.Any(po => po.Id == list.PurchaseOrderId && (list.ExecutionOrderId ?? po.SalesOrderId) == order.Id)) ||
             db.AllocationRecords.Any(allocation => warehouses.Contains(allocation.WarehouseId) &&
                 db.SalesOrderLineRecords.Any(line => line.Id == allocation.SalesOrderLineId && line.SalesOrderId == order.Id)) ||
             db.AllocationRunAllocationRecords.Any(allocation => warehouses.Contains(allocation.WarehouseId) &&

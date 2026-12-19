@@ -199,6 +199,8 @@ public sealed class RefundService(IRefundStore store, IPaymentStore paymentStore
             view.Refund.UpdatedAt = now;
             Audit(view.Refund, actor, action, now);
             await store.SaveChangesAsync(tx);
+            if (view.Refund.Status == RefundStatuses.Refunded && view.Order.ParentSalesOrderId is Guid parentId)
+                await store.ReconcileParentAsync(parentId, actor, now, tx);
         }, ct);
         paymentStore.ClearTracking();
     }

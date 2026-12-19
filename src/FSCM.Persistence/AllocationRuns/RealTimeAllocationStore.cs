@@ -1,4 +1,5 @@
 using FSCM.Application.Features.AllocationRuns;
+using FSCM.Application.Features.DeliveryWaves;
 using FSCM.Persistence.DeliveryWaves;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
@@ -53,6 +54,9 @@ public sealed class RealTimeAllocationStore(AppDbContext db, TimeProvider? clock
         }, ct);
         ClearTracking();
     }
+    public Task<DeliveryPriceProjection[]> BillingPricesAsync(Guid orderId, CancellationToken ct) =>
+        BillingSnapshots.ForExecutionAsync(db, orderId, ct);
+
     public async Task<RealTimeAllocationContext?> LoadForUpdateAsync(Guid orderId, CancellationToken ct)
     {
         var order = await db.SalesOrderRecords.SingleOrDefaultAsync(x => x.Id == orderId, ct);

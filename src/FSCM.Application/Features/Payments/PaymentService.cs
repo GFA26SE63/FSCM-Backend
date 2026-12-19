@@ -54,7 +54,7 @@ public sealed class PaymentService(
         if (!await store.CanViewAsync(view, actorUserId, actorRole, cancellationToken))
             throw PaymentOperationException.Forbidden("You cannot view this payment.");
 
-        if (reconcilePrepaid && view.Payment.Method == OrderPaymentMethods.Prepaid &&
+        if (reconcilePrepaid && !view.HasDeliveryInvoice && view.Payment.Method == OrderPaymentMethods.Prepaid &&
             view.Payment.Status != PaymentStatuses.Paid &&
             view.Payment.PayOsOrderCode.HasValue &&
             !string.IsNullOrWhiteSpace(view.Payment.PayOsPaymentLinkId))
@@ -99,6 +99,17 @@ public sealed class PaymentService(
         var requestHash = Hash(orderId, data.ReceivedAmount, collectionMethod,
             JsonSerializer.Serialize(new { data.ExpectedVersion, Reference = reference, Note = NormalizeNote(data.Note) }));
 
+        // The payment row records the latest operation. Retain every installment's
+        // key on its receipt so a delayed retry after later collections cannot post twice.
+        var receiptKey = "collect:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(operationKey)));
+        var previousReceipt = await store.FindCollectionAsync(receiptKey, requestHash, cancellationToken);
+        if (previousReceipt != null)
+        {
+            if (previousReceipt.Order.Id != orderId ||
+                !await store.CanViewAsync(previousReceipt, actorUserId, actorRole, cancellationToken))
+                throw PaymentOperationException.Forbidden("You cannot collect this payment.");
+            return ToResult(previousReceipt, Today());
+        }
         var prior = await store.FindByOperationKeyAsync(operationKey, cancellationToken);
         if (prior is not null)
         {
@@ -143,11 +154,14 @@ public sealed class PaymentService(
                 ?? throw PaymentOperationException.NotFound("Payment was not found.");
             if (!await store.CanViewAsync(view, actorUserId, actorRole, transactionCancellationToken))
                 throw PaymentOperationException.Forbidden("You cannot collect this payment.");
-            if (view.Payment.Method != OrderPaymentMethods.Credit)
-                throw PaymentOperationException.Conflict("Only a credit receivable can be collected manually.");
+            var hasPrepaidBalance = view.HasDeliveryInvoice && view.Payment.Method == OrderPaymentMethods.Prepaid &&
+                view.Payment.ConfirmedAmount > 0 && view.Payment.AdjustedAmount > view.Payment.ConfirmedAmount &&
+                view.Payment.PayOsLinkStatus is null or "PAID";
+            if (view.Payment.Method != OrderPaymentMethods.Credit && !hasPrepaidBalance)
+                throw PaymentOperationException.Conflict("Chỉ thu công nợ hoặc phần còn thiếu của hóa đơn đã trả trước.");
             if (!view.Payment.DeliveredDate.HasValue || view.Order.Status != OrderStatuses.Delivered)
                 throw PaymentOperationException.Conflict("Deferred payment can only be collected after complete receipt.");
-            if (view.Payment.PayOsPaymentLinkId is not null && !IsClosedPayOsLink(view.Payment))
+            if (!hasPrepaidBalance && view.Payment.PayOsPaymentLinkId is not null && !IsClosedPayOsLink(view.Payment))
                 throw PaymentOperationException.Conflict(
                     "Payment has an active payOS checkout and cannot be collected manually.");
             if (view.HasOpenDispute)
@@ -172,8 +186,9 @@ public sealed class PaymentService(
             var outstanding = Math.Max(0, view.Payment.AdjustedAmount - view.Payment.ConfirmedAmount);
             if (outstanding <= 0)
                 throw PaymentOperationException.Conflict("Payment has no outstanding amount to collect.");
-            if (data.ReceivedAmount != outstanding)
-                throw PaymentOperationException.Conflict("Số tiền giao dịch phải khớp toàn bộ dư nợ còn lại của đơn.");
+            if (data.ReceivedAmount <= 0 || data.ReceivedAmount > outstanding ||
+                (!view.HasDeliveryInvoice && data.ReceivedAmount != outstanding))
+                throw PaymentOperationException.Conflict("Số tiền giao dịch không hợp lệ hoặc vượt dư nợ còn lại của đơn.");
             if (await store.ReceiptReferenceInUseAsync(view.Order.RetailerId, reference, transactionCancellationToken))
                 throw PaymentOperationException.Conflict("Mã giao dịch đã được ghi nhận cho cửa hàng này.");
 
@@ -183,14 +198,15 @@ public sealed class PaymentService(
                 Id = Guid.NewGuid(),
                 ReceiptCode = await store.NextReceiptCodeAsync(now, transactionCancellationToken),
                 RetailerId = view.Order.RetailerId,
-                ReceivedAmount = outstanding,
+                ReceivedAmount = data.ReceivedAmount,
                 UnappliedCreditAmount = 0,
                 Status = PaymentReceiptStatus.Confirmed,
                 Reference = reference,
                 Note = NormalizeNote(data.Note),
                 ConfirmedByUserId = actorUserId,
                 ConfirmedAt = now,
-                OperationKey = $"collect:{view.Payment.Id:N}:{view.Payment.Version}",
+                OperationKey = view.HasDeliveryInvoice ? receiptKey : $"collect:{view.Payment.Id:N}:{view.Payment.Version}",
+                CollectionRequestHash = view.HasDeliveryInvoice ? requestHash : null,
                 Version = 1,
                 CreatedAt = now,
                 UpdatedAt = now
@@ -198,7 +214,7 @@ public sealed class PaymentService(
             store.AddReceipt(receipt, new PaymentReceiptAllocation
             {
                 Id = Guid.NewGuid(), PaymentReceiptId = receipt.Id, PaymentId = view.Payment.Id,
-                Amount = outstanding, CreatedAt = now
+                Amount = data.ReceivedAmount, CreatedAt = now
             });
             var oldValues = new
             {
@@ -210,9 +226,11 @@ public sealed class PaymentService(
                 view.Payment.ConfirmedAt,
                 view.Payment.Version
             };
-            view.Payment.Status = PaymentStatuses.Paid;
-            view.Payment.ConfirmedAmount = view.Payment.AdjustedAmount;
-            view.Payment.PaidDate = DateOnly.FromDateTime(now.ToOffset(VietnamOffset).DateTime);
+            view.Payment.ConfirmedAmount += data.ReceivedAmount;
+            view.Payment.Status = view.Payment.ConfirmedAmount == view.Payment.AdjustedAmount
+                ? PaymentStatuses.Paid : PaymentStatuses.PartiallyPaid;
+            view.Payment.PaidDate = view.Payment.Status == PaymentStatuses.Paid
+                ? DateOnly.FromDateTime(now.ToOffset(VietnamOffset).DateTime) : null;
             view.Payment.CollectionMethod = collectionMethod;
             view.Payment.OperationKey = operationKey;
             view.Payment.RequestHash = requestHash;
@@ -876,7 +894,8 @@ public sealed class PaymentService(
             view.Payment.PayOsReference,
             view.Payment.ConfirmedByUserId,
             view.Payment.ConfirmedAt, view.Payment.Note, view.Payment.Version,
-            view.Payment.CreatedAt, view.Payment.UpdatedAt, view.Order.Status);
+            view.Payment.CreatedAt, view.Payment.UpdatedAt, view.Order.Status)
+        { InvoiceCode = view.InvoiceCode };
     }
 
     private static string? NormalizeStatus(string? value)

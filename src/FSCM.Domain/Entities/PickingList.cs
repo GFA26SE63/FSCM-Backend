@@ -6,6 +6,7 @@ public sealed class PickingList
 {
     public Guid Id { get; set; }
     public string PickingCode { get; set; } = string.Empty;
+    public Guid? ExecutionOrderId { get; set; }
     public Guid PurchaseOrderId { get; set; }
     public Guid WarehouseId { get; set; }
     public int BackorderPart { get; set; }

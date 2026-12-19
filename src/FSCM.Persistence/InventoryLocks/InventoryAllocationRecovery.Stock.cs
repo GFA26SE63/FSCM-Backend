@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FSCM.Application.Features.Inventory;
+using FSCM.Application.Features.DeliveryWaves;
 using FSCM.Application.Features.InventoryLocks;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Picking;
@@ -62,7 +63,9 @@ public sealed partial class InventoryAllocationRecovery
             }
             else
             {
-                Scale(allocation, kept, Math.Min(template.NetAmount, Money(oldUnit * kept)));
+                Scale(allocation, kept, template.BillingPricePartsJson is null
+                    ? Math.Min(template.NetAmount, Money(oldUnit * kept))
+                    : DeliveryAllocationPricing.KeepPortion(allocation, kept));
                 // A previously accepted manual lot offer may have moved only the physical hold.
                 allocation.BatchId = oldBatchId;
                 allocation.WarehouseId = oldBatch.WarehouseId;
@@ -84,6 +87,8 @@ public sealed partial class InventoryAllocationRecovery
                 replacement.EstimatedArrivalAt = part.Decision.EstimatedArrivalAt;
                 replacement.RemainingLifeHoursAtArrival = decimal.ToInt32(decimal.Truncate(part.Decision.RemainingShelfLifeHours));
                 replacement.WeightedScore = part.Decision.WeightedScore;
+                replacement.BillingPricePartsJson = part.Price.BillingPricePartsJson;
+                replacement.BillingWaveLineId = part.Price.BillingWaveLineId;
                 replacement.PostPromotionUnitPrice = part.Price.BaseNetUnitPrice;
                 replacement.ShelfLifeDiscountPerUnit = part.Price.ShelfLifeDiscountPerUnit;
                 replacement.RemainingShelfLifePercent = part.Price.RemainingPercent;
@@ -97,13 +102,16 @@ public sealed partial class InventoryAllocationRecovery
                     template.DiscountSourceType == "ShelfLife" ? null : template.DiscountSourceCode;
                 replacement.PricedAt = clock.GetUtcNow();
                 remainingQuantity += part.Decision.Quantity;
-                var runningAmount = remainingQuantity == template.AllocatedQuantity
-                    ? template.NetAmount : Math.Min(template.NetAmount, Money(oldUnit * remainingQuantity));
+                var runningAmount = remainingQuantity == template.AllocatedQuantity ? template.NetAmount
+                    : template.BillingPricePartsJson is null ? Math.Min(template.NetAmount, Money(oldUnit * remainingQuantity))
+                    : DeliveryAllocationPricing.PortionAmount(template, 0, remainingQuantity);
                 var previousAmount = runningAmount - previousRunningAmount;
                 previousRunningAmount = runningAmount;
-                Scale(replacement, part.Decision.Quantity, Math.Min(previousAmount, part.Price.Amount));
-                var companyDifference = Math.Max(0, part.Price.Amount - replacement.NetAmount);
-                replacement.PricingExplanation = $"Thay lô bị khóa. {part.Price.Explanation} Kho chịu {companyDifference:0} VND; giữ giá không tăng.";
+                Scale(replacement, part.Decision.Quantity, template.BillingPricePartsJson is null
+                    ? Math.Min(previousAmount, part.Price.Amount) : part.Price.Amount);
+                var uncapped = part.Price.UncappedAmount ?? part.Price.Amount;
+                var companyDifference = Math.Max(0, uncapped - replacement.NetAmount);
+                replacement.PricingExplanation = $"Thay lô bị khóa. {part.Price.Explanation} FSCM chịu {companyDifference:0} VND.";
                 if (replacement.PricingExplanation.Length > 500) replacement.PricingExplanation = replacement.PricingExplanation[..500];
                 db.AllocationRecords.Add(replacement);
                 db.ReservationRecords.Add(new Reservation { Id = Guid.NewGuid(), AllocationId = replacement.Id,
@@ -114,7 +122,7 @@ public sealed partial class InventoryAllocationRecovery
                 replacements.Add(replacement);
                 result.Add(new(allocation.Id, oldBatchId, oldBatch.BatchCode, replacement.Id, replacement.BatchId,
                     part.Candidate.Batch.BatchCode, source.Source.Line.SkuSnapshot, replacement.AllocatedQuantity,
-                    previousAmount, part.Price.Amount, replacement.NetAmount, companyDifference)
+                    previousAmount, uncapped, replacement.NetAmount, companyDifference)
                 {
                     OriginalExpirationDate = oldBatch.ExpirationDate,
                     ReplacementExpirationDate = part.Candidate.Batch.ExpirationDate,
@@ -172,10 +180,10 @@ public sealed partial class InventoryAllocationRecovery
                 await FindReplacementListAsync(list, allocation.WarehouseId, ct);
             if (targetList is null)
             {
-                var part = (await db.PickingListRecords.Where(row => row.PurchaseOrderId == list.PurchaseOrderId &&
+                var part = (await db.PickingListRecords.Where(row => row.PurchaseOrderId == list.PurchaseOrderId && row.ExecutionOrderId == list.ExecutionOrderId &&
                     row.WarehouseId == allocation.WarehouseId).MaxAsync(row => (int?)row.BackorderPart, ct) ?? -1) + 1;
                 targetList = new PickingList { Id = Guid.NewGuid(), PickingCode = $"PK-R{Guid.NewGuid():N}"[..20],
-                    PurchaseOrderId = list.PurchaseOrderId, WarehouseId = allocation.WarehouseId,
+                    PurchaseOrderId = list.PurchaseOrderId, ExecutionOrderId = list.ExecutionOrderId, WarehouseId = allocation.WarehouseId,
                     BackorderPart = part,
                     Status = PickingListStatuses.Pending, Version = 1, CreatedAt = clock.GetUtcNow(), UpdatedAt = clock.GetUtcNow() };
                 db.PickingListRecords.Add(targetList);
@@ -235,11 +243,11 @@ public sealed partial class InventoryAllocationRecovery
 
     private async Task<PickingList?> FindReplacementListAsync(PickingList source, Guid warehouseId, CancellationToken ct)
     {
-        var stored = await db.PickingListRecords.Where(row => row.PurchaseOrderId == source.PurchaseOrderId &&
+        var stored = await db.PickingListRecords.Where(row => row.PurchaseOrderId == source.PurchaseOrderId && row.ExecutionOrderId == source.ExecutionOrderId &&
             row.WarehouseId == warehouseId && (row.Status == PickingListStatuses.Pending || row.Status == PickingListStatuses.Exception))
             .OrderBy(row => row.BackorderPart).ToArrayAsync(ct);
         var candidates = db.PickingListRecords.Local.Concat(stored).DistinctBy(row => row.Id).Where(row =>
-            row.PurchaseOrderId == source.PurchaseOrderId && row.WarehouseId == warehouseId &&
+            row.PurchaseOrderId == source.PurchaseOrderId && row.ExecutionOrderId == source.ExecutionOrderId && row.WarehouseId == warehouseId &&
             (row.Status == PickingListStatuses.Pending || row.Status == PickingListStatuses.Exception));
         foreach (var candidate in candidates)
         {

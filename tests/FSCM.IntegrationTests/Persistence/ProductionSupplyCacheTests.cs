@@ -27,6 +27,18 @@ public sealed class ProductionSupplyCacheTests
     };
 
     [Fact]
+    public async Task Quoting_reads_the_factory_manufacturing_day_from_a_verified_delta()
+    {
+        var supply = Sample with { ProductionDate = new DateOnly(2027, 1, 3) };
+        var handler = new Handler((_, _) => Change("YP6O2lE+IhS2i/2+zpyDud8QAmcOYmZjslsrHrCHmhY=", supply));
+        using var client = Client(handler);
+        var gateway = new FactoryHttpGateway(client, new ProductionSupplyCache(), new Revision());
+        Assert.Equal(supply, Assert.Single(await gateway.ProductionSupplyAsync(Day, default)));
+        Assert.Equal(supply, Assert.Single(await gateway.ProductionSupplyAsync(Day, default)));
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
     public async Task Concurrent_workers_share_one_download_across_days_and_apply_receipts_and_removals()
     {
         var version = new Revision();
@@ -194,6 +206,7 @@ public sealed class ProductionSupplyCacheTests
             {
                 Assert.Equal("/api/integration/production-supply/changes", request.RequestUri!.AbsolutePath);
                 var body = await request.Content!.ReadFromJsonAsync<JsonElement>(ct);
+                Assert.True(body.GetProperty("includeProductionDate").GetBoolean());
                 Cursors.Add(body.GetProperty("hashes").GetBytesFromBase64().Length);
             }
             else Assert.Equal("/api/integration/production-supply?from=2027-01-04", request.RequestUri!.PathAndQuery);

@@ -188,4 +188,8 @@ public sealed record PaymentResult(
     int Version,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    string OrderStatus = "");
+    string OrderStatus = "")
+{
+    public string? InvoiceCode { get; init; }
+    public bool HasDeliveryInvoice => InvoiceCode != null;
+}

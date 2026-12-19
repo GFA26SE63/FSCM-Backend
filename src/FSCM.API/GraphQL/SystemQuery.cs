@@ -48,7 +48,7 @@ public sealed partial class SystemQuery
         var actorId = CurrentUser.Id(accessor);
         var rows = await service.ListAsync(actorId, CurrentUser.Role(accessor), null, ct);
         var totals = new ReceivablesPortalTotals(
-            rows.Where(r => r.Status == PaymentStatuses.Unpaid).Sum(r => r.OutstandingAmount),
+            rows.Where(r => r.Status is PaymentStatuses.Unpaid or PaymentStatuses.PartiallyPaid).Sum(r => r.OutstandingAmount),
             rows.Where(r => r.Status == PaymentStatuses.Overdue).Sum(r => r.OutstandingAmount),
             rows.Count(r => r.Status == PaymentStatuses.Overdue),
             rows.Count(r => r.Status == PaymentStatuses.Paid));
@@ -69,6 +69,7 @@ public sealed partial class SystemQuery
                     u.Email.Contains(term, StringComparison.OrdinalIgnoreCase))
                 .Select(u => u.Id).ToHashSet();
             matches = matches.Where(r => r.OrderCode.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                r.InvoiceCode?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
                 r.RetailerCode.Contains(term, StringComparison.OrdinalIgnoreCase) ||
                 r.RetailerName.Contains(term, StringComparison.OrdinalIgnoreCase) || matchingSalesIds.Contains(r.SalesUserId));
         }

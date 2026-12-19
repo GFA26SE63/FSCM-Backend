@@ -39,7 +39,15 @@ public sealed record PricedPart(
     decimal FinalNetUnitPrice,
     decimal Amount,
     int DiscountTableVersion,
-    string Explanation);
+    string Explanation)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Guid? BillingWaveLineId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? BillingPricePartsJson { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public decimal? UncappedAmount { get; init; }
+}
 
 public sealed record PricedOrder(
     Guid RunOrderId,

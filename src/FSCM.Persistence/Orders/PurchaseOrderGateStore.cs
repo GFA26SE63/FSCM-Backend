@@ -17,7 +17,11 @@ public sealed class PurchaseOrderGateStore(AppDbContext db) : IPurchaseOrderGate
             .FirstOrDefaultAsync(ct)
             ?? throw new InvalidOperationException("Sales order has no quotation.");
         var payment = await db.PaymentRecords.SingleOrDefaultAsync(item => item.SalesOrderId == orderId, ct);
-        var po = await db.PurchaseOrderRecords.SingleOrDefaultAsync(item => item.SalesOrderId == orderId, ct);
+        var sharedId = order.ParentSalesOrderId is Guid root
+            ? await db.Set<DeliveryBillingAgreement>().Where(x => x.SalesOrderId == root)
+                .Select(x => x.PurchaseOrderId).SingleOrDefaultAsync(ct) : null;
+        var po = sharedId.HasValue ? await db.PurchaseOrderRecords.SingleAsync(x => x.Id == sharedId, ct)
+            : await db.PurchaseOrderRecords.SingleOrDefaultAsync(item => item.SalesOrderId == orderId, ct);
         var lineIds = await db.SalesOrderLineRecords.Where(item => item.SalesOrderId == orderId)
             .Select(item => item.Id).ToArrayAsync(ct);
         var allocations = await db.AllocationRecords

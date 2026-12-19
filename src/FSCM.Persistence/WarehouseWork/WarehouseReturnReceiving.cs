@@ -379,24 +379,12 @@ public sealed partial class WarehouseWorkService
         var accepted = allocations.Labels.Where(row => row.Received).ToLookup(row => row.Allocation.AllocationId);
         if (accepted.Sum(group => group.Sum(row => row.Allocation.Quantity)) != history.Sum(row => row.ReceivedQuantity))
             throw PickingOperationException.Conflict("Thiếu liên kết hàng giao lại với giá gốc để đối soát.");
-        var amount = 0m;
-        foreach (var line in snapshot.Lines.OrderBy(row => row.LineNumber).ThenBy(row => row.BatchId))
-        {
-            var originallyReceived = line.ReceivedQuantity ?? 0;
-            var redelivered = rates[line.BatchId].Where(rate => rate.ProductId == line.ProductId)
-                .Sum(rate => accepted[rate.AllocationId].Sum(row => row.Allocation.Quantity));
-            var delivered = originallyReceived + redelivered;
-            if (delivered < line.Quantity)
-                amount += line.NetAmount - Math.Round(delivered * line.UnitPrice, 0, MidpointRounding.AwayFromZero);
-        }
-        var before = await payments.GetByOrderAsync(shipment.SalesOrderId, actor, role, ct);
-        var split = RequestSettlement.Calculate(amount, before.AdjustedAmount, before.ConfirmedAmount, before.RefundedAmount);
         var order = await db.SalesOrderRecords.SingleAsync(row => row.Id == shipment.SalesOrderId, ct);
         var orderId = order.Id;
         var siblings = await db.ShipmentRecords.AsNoTracking().Where(row => row.SalesOrderId == orderId && row.Id != shipment.Id && row.ReplacementCaseId == null && row.RetryOfShipmentId == null)
             .ToArrayAsync(ct);
         var expectedWarehouses = await db.PickingListRecords.AsNoTracking().Where(p => db.PurchaseOrderRecords
-            .Any(po => po.Id == p.PurchaseOrderId && po.SalesOrderId == orderId)).Select(p => p.WarehouseId).Distinct().ToArrayAsync(ct);
+            .Any(po => po.Id == p.PurchaseOrderId && (p.ExecutionOrderId ?? po.SalesOrderId) == orderId)).Select(p => p.WarehouseId).Distinct().ToArrayAsync(ct);
         shipment.Status = ShipmentStatuses.ClosedUndelivered;
         shipment.ExceptionReason = request.Reason.Trim();
         shipment.Version++;
@@ -420,6 +408,29 @@ public sealed partial class WarehouseWorkService
                 ToStatus = order.Status, ChangedAt = now, Reason = "Đã chốt kết quả tất cả phần giao."
             });
         }
+        if (order.ParentSalesOrderId != null && await db.Set<DeliveryBillingAgreement>()
+                .AnyAsync(a => a.SalesOrderId == order.ParentSalesOrderId, ct))
+        {
+            await db.SaveChangesAsync(ct);
+            var result = await Shipments.DeliveryInvoiceWriter.ClosePartAsync(db, order, actor, now, ct);
+            receipt.DebtOffsetAmount = result.DebtOffset;
+            receipt.RefundAmount = result.Refund;
+            receipt.RefundId = result.RefundId;
+            await db.SaveChangesAsync(ct);
+            return ReturnResult(receipt);
+        }
+        var amount = 0m;
+        foreach (var line in snapshot.Lines.OrderBy(row => row.LineNumber).ThenBy(row => row.BatchId))
+        {
+            var originallyReceived = line.ReceivedQuantity ?? 0;
+            var redelivered = rates[line.BatchId].Where(rate => rate.ProductId == line.ProductId)
+                .Sum(rate => accepted[rate.AllocationId].Sum(row => row.Allocation.Quantity));
+            var delivered = originallyReceived + redelivered;
+            if (delivered < line.Quantity)
+                amount += line.NetAmount - Math.Round(delivered * line.UnitPrice, 0, MidpointRounding.AwayFromZero);
+        }
+        var before = await payments.GetByOrderAsync(shipment.SalesOrderId, actor, role, ct);
+        var split = RequestSettlement.Calculate(amount, before.AdjustedAmount, before.ConfirmedAmount, before.RefundedAmount);
         receipt.DebtOffsetAmount = split.DebtOffset;
         receipt.RefundAmount = split.Refund;
         await db.SaveChangesAsync(ct);

@@ -1,4 +1,4 @@
-﻿// Generated from the approved FSCM physical ERD. Review schema changes through EF migrations.
+// Generated from the approved FSCM physical ERD. Review schema changes through EF migrations.
 
 namespace FSCM.Domain.Entities;
 
@@ -6,6 +6,9 @@ public sealed class Allocation
 {
     public Guid Id { get; set; }
     public Guid SalesOrderLineId { get; set; }
+    // One physical reservation can consume multiple locked quote ceilings.
+    public Guid? BillingWaveLineId { get; set; }
+    public string? BillingPricePartsJson { get; set; }
     public Guid BatchId { get; set; }
     public Guid WarehouseId { get; set; }
     public decimal AllocatedQuantity { get; set; }

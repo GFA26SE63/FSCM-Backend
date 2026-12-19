@@ -418,13 +418,9 @@ public sealed class EntityQuery(EntityQueryAccess access)
     [UsePaging(typeof(DomainEntityObjectType<PromotionRetailer>), ConnectionName = "EntityPromotionRetailers", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<PromotionRetailer> PromotionRetailers([Service] IEntityQueryService source) => source.Query<PromotionRetailer>(access);
     [UsePaging(typeof(DomainEntityObjectType<SalesOrder>), ConnectionName = "EntitySalesOrders", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
-    public IQueryable<SalesOrder> SalesOrders([Service] IEntityQueryService source, IResolverContext context, string? search = null)
-    {
-        var orders = source.Query<SalesOrder>(access, orderByPrimaryKey: !HasExplicitOrder(context));
-        var term = search?.Trim().ToLowerInvariant();
-        return string.IsNullOrEmpty(term) ? orders : orders.Where(order => order.OrderCode.ToLower().Contains(term)
-            || order.RetailerCodeSnapshot.ToLower().Contains(term) || order.RetailerNameSnapshot.ToLower().Contains(term));
-    }
+    public IQueryable<SalesOrder> SalesOrders([Service] IEntityQueryService source, IResolverContext context,
+        string? search = null, string? fulfillmentStatus = null) =>
+        source.SearchOrders(access, search, fulfillmentStatus, orderByPrimaryKey: !HasExplicitOrder(context));
 
     // An existing primary-key ordering would take precedence over the requested sort.
     private static bool HasExplicitOrder(IResolverContext context) =>

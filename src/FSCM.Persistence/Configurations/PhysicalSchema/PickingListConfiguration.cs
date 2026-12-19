@@ -24,7 +24,11 @@ public sealed class PickingListConfiguration : IEntityTypeConfiguration<PickingL
         builder.Property(entity => entity.CreatedAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.Property(entity => entity.UpdatedAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.HasIndex(entity => entity.PickingCode).IsUnique();
-        builder.HasIndex(entity => new { entity.PurchaseOrderId, entity.WarehouseId, entity.BackorderPart }).IsUnique();
+        builder.HasIndex(entity => new { entity.PurchaseOrderId, entity.WarehouseId, entity.BackorderPart })
+            .IsUnique().HasFilter("\"ExecutionOrderId\" IS NULL");
+        builder.HasIndex(entity => new { entity.ExecutionOrderId, entity.WarehouseId, entity.BackorderPart })
+            .IsUnique().HasFilter("\"ExecutionOrderId\" IS NOT NULL");
+        builder.HasOne<SalesOrder>().WithMany().HasForeignKey(x => x.ExecutionOrderId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<PurchaseOrder>()
             .WithMany()
             .HasForeignKey(entity => entity.PurchaseOrderId)

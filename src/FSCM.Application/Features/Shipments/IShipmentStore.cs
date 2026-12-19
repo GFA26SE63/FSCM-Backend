@@ -116,6 +116,8 @@ public interface IShipmentStore
     void AddShipment(Shipment shipment);
     void AddReceipt(ReceiptConfirmation receipt);
     void AddReceiptLine(ReceiptConfirmationItem line);
+    Task SyncDeliveryStatusAsync(Guid root, DateTimeOffset now, CancellationToken ct) => Task.CompletedTask;
+    Task SettleReceiptAsync(Guid orderId, Guid actor, DateTimeOffset now, CancellationToken ct) => Task.CompletedTask;
     void AddReceiptQrLabel(ReceiptConfirmationQrLabel qrLabel);
     void AddLabelEvent(QrLabelEvent labelEvent);
     void AddOrderHistory(OrderStatusHistory history);

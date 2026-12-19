@@ -191,6 +191,10 @@ public sealed record OrderSummaryResult(
     int Version,
     DateTimeOffset CreatedAt)
 {
+    public bool IsDemandOrder { get; init; }
+    public Guid? ParentSalesOrderId { get; init; }
+    public string? FulfillmentStatus { get; init; }
+    public string? PaymentStatus { get; init; }
     public decimal IndicativeAmount => FinalAmount;
     public decimal? OfficialAmount => FinalPricePendingAllocation ? null : FinalAmount;
 }

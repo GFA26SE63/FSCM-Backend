@@ -161,7 +161,11 @@ public sealed record ReceivableInvoiceItem(
     string PaymentStatus,
     string? PayOsLinkStatus,
     decimal CreditLimit,
-    string? Note);
+    string? Note)
+{
+    public string? InvoiceCode { get; init; }
+    public bool HasDeliveryInvoice => InvoiceCode != null;
+}
 
 public sealed record ReceivableCustomerItem(
     Guid RetailerId,

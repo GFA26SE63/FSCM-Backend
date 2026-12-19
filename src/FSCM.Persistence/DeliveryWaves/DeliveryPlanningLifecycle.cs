@@ -70,7 +70,11 @@ public sealed partial class DeliveryPlanningStore
     {
         if ((await RemainingDemand(order.Id, ct, includeProposed: false)).Any(d => d.Quantity > 0)) return;
         var children = await db.SalesOrderRecords.Where(o => o.ParentSalesOrderId == order.Id && !Cancelled.Contains(o.Status)).ToArrayAsync(ct);
-        if (children.Any(o => o.Status != OrderStatuses.Completed)) return;
+        if (await db.Set<DeliveryBillingAgreement>().AnyAsync(a => a.SalesOrderId == order.Id, ct))
+            children = children.Where(o => o.Status != OrderStatuses.DeliveryRejected).ToArray();
+        await DeliveryBillingReader.SyncPurchaseAsync(db, order.Id, clock.GetUtcNow(), ct);
+        if (children.Any(o => o.Status != OrderStatuses.Completed) ||
+            await DeliveryBillingReader.HasOutstandingRefundAsync(db, order.Id, ct)) return;
         var previous = order.Status;
         order.Status = OrderStatuses.Completed; order.Version++; order.UpdatedAt = clock.GetUtcNow();
         plan.Status = "Completed"; plan.HoldStatus = "Released"; plan.HoldExpiresAt = null;

@@ -59,6 +59,13 @@ public sealed class ShelfLifeDiscountService(IShelfLifeDiscountStore store, Time
         }
 
         var view = await store.FindEffectiveAtAsync(at ?? timeProvider.GetUtcNow(), cancellationToken);
+        return Match(view, productId, productCategoryId, remainingPercent, baseNetUnitPrice);
+    }
+
+    // An accepted PO can use the original bands at receipt without re-reading published prices.
+    internal static ShelfLifeDiscountMatch Match(ShelfLifeDiscountTableView? view, Guid productId,
+        Guid productCategoryId, decimal remainingPercent, decimal baseNetUnitPrice)
+    {
 
         // No table at all is the same answer as a table with no band for this remaining percentage:
         // no reduction. Refusing instead stopped the whole allocation of a deployment that simply

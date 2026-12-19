@@ -215,6 +215,8 @@ public static class ApiPermissionCatalog
         new("DeliveryPlanning", "PrepareReady", "Admin", "Operator"),
         new("DeliveryPlanning", "AllocateNow", "Admin"),
         new("DeliveryPlans", "Get", "Admin", "Operator", "Retailer", "Sales", "SalesManager"),
+        new("DeliveryPlans", "Billing", "Admin", "Operator", "Retailer", "Sales", "SalesManager"),
+        new("DeliveryPlans", "BillingStatuses", "Admin", "Operator", "Retailer", "Sales", "SalesManager"),
         new("DeliveryPlans", "Propose", "Admin", "Operator"),
         new("DeliveryPlans", "AllocateNow", "Admin"),
         new("DeliveryPlans", "Update", "Admin", "Operator"),

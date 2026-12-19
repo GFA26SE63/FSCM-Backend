@@ -92,7 +92,7 @@ public sealed class DeliveryStore(AppDbContext dbContext) : IDeliveryStore
             join po in dbContext.PurchaseOrderRecords.AsNoTracking() on list.PurchaseOrderId equals po.Id
             join labelEvent in dbContext.QrLabelEventRecords.AsNoTracking()
                 on list.PickingCode equals labelEvent.ReferenceCode
-            where po.SalesOrderId == orderId && labelEvent.EventType == QrLabelEventTypes.Picked
+            where (list.ExecutionOrderId ?? po.SalesOrderId) == orderId && labelEvent.EventType == QrLabelEventTypes.Picked
             select new { labelEvent.BatchQrLabelId, list.PickingCode })
             .Distinct().ToArrayAsync(cancellationToken);
         var ids = labelIds.Select(item => item.BatchQrLabelId).ToArray();
@@ -112,7 +112,7 @@ public sealed class DeliveryStore(AppDbContext dbContext) : IDeliveryStore
             join item in dbContext.PickingItemRecords.AsNoTracking() on list.Id equals item.PickingListId
             join allocation in dbContext.AllocationRecords.AsNoTracking() on item.AllocationId equals allocation.Id
             join balance in dbContext.InventoryBalanceRecords.AsNoTracking() on allocation.BatchId equals balance.BatchId
-            where po.SalesOrderId == orderId
+            where (list.ExecutionOrderId ?? po.SalesOrderId) == orderId
             orderby allocation.BatchId, allocation.AllocationSequence, allocation.Id
             select new DeliveryInventoryIssue(allocation.Id, allocation.BatchId, balance.Version))
             .ToArrayAsync(cancellationToken);

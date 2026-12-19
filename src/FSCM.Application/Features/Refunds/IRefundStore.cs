@@ -22,5 +22,6 @@ public interface IRefundStore
     Task<string> NextRefundCodeAsync(DateTimeOffset issuedAt, CancellationToken cancellationToken);
     void Add(ManualRefund refund);
     void AddAuditLog(AuditLog auditLog);
+    Task ReconcileParentAsync(Guid parentId, Guid actorId, DateTimeOffset now, CancellationToken ct);
     Task SaveChangesAsync(CancellationToken cancellationToken);
 }

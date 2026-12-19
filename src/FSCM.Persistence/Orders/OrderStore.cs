@@ -17,7 +17,23 @@ namespace FSCM.Persistence.Orders;
 
 public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
 {
+    public async Task<OrderLineView[]?> AcceptedBillingLinesAsync(Guid rootId, CancellationToken ct)
+    {
+        var agreement = await dbContext.Set<DeliveryBillingAgreement>().AsNoTracking()
+            .SingleOrDefaultAsync(x => x.SalesOrderId == rootId, ct);
+        if (agreement is null) return null;
+        if (!agreement.AcceptedRevision.HasValue)
+            throw OrderOperationException.Conflict("Chưa xác nhận báo giá cho đợt giao.");
+        var rows = await (from line in dbContext.SalesOrderLineRecords.AsNoTracking()
+            join promotion in dbContext.OrderPromotionRecords.AsNoTracking() on line.Id equals promotion.SalesOrderLineId into promo
+            from promotion in promo.DefaultIfEmpty()
+            where line.SalesOrderId == rootId
+            select new { line, promotion }).ToArrayAsync(ct);
+        return rows.Select(x => new OrderLineView(x.line, [], x.promotion)).ToArray();
+    }
+
     public async Task<bool> DemandHasExecutionAsync(Guid orderId, CancellationToken ct) =>
+        await dbContext.Set<DeliveryBillingAgreement>().AnyAsync(x => x.SalesOrderId == orderId && x.PurchaseOrderId != null, ct) ||
         await dbContext.SalesOrderRecords.AnyAsync(x => x.ParentSalesOrderId == orderId &&
             x.Status != OrderStatuses.Withdrawn && x.Status != OrderStatuses.QuoteRejected && x.Status != OrderStatuses.QuoteExpired, ct) ||
         await (from wave in dbContext.DeliveryWaves join plan in dbContext.DeliveryPlans on wave.DeliveryPlanId equals plan.Id
@@ -208,7 +224,11 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
     {
         var query = dbContext.SalesOrderRecords.AsNoTracking().AsQueryable();
         query = query.Where(x => x.ParentSalesOrderId == null);
-        if (!string.IsNullOrWhiteSpace(filter.Status)) query = query.Where(item => item.Status == filter.Status);
+        if (!string.IsNullOrWhiteSpace(filter.Status))
+            query = FSCM.Application.Features.DeliveryWaves.DeliveryFulfillmentStatuses.IsKnown(filter.Status)
+                ? DeliveryWaves.DeliveryBillingReader.Filter(dbContext, query, filter.Status)
+                : query.Where(item => item.Status == filter.Status &&
+                    !dbContext.Set<DeliveryBillingAgreement>().Any(x => x.SalesOrderId == item.Id));
         if (filter.RetailerId.HasValue) query = query.Where(item => item.RetailerId == filter.RetailerId);
         if (!string.IsNullOrWhiteSpace(filter.Search))
         {
@@ -219,6 +239,7 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
             query = query.Where(item => item.OrderCode.ToUpper().Contains(search) ||
                 (salesCode != null && item.OrderCode.StartsWith(salesCode)) ||
                 dbContext.PurchaseOrderRecords.Any(po => po.SalesOrderId == item.Id && po.PurchaseOrderCode.ToUpper().Contains(search)) ||
+                dbContext.Set<DeliveryInvoice>().Any(i => i.SalesOrderId == item.Id && i.InvoiceCode.ToUpper().Contains(search)) ||
                 item.RetailerCodeSnapshot.ToUpper().Contains(search) ||
                 item.RetailerNameSnapshot.ToUpper().Contains(search));
         }
@@ -265,6 +286,9 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
             .ThenByDescending(item => item.StartedAt)
             .ToArrayAsync(cancellationToken);
 
+        var billing = await DeliveryWaves.DeliveryBillingReader.ReadAsync(dbContext,
+            orders.Where(x => x.IsDemandOrder && actorRole != SystemRoles.WarehouseKeeper).Select(x => x.Id).ToArray(),
+            DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).DateTime), false, cancellationToken);
         var results = orders.Select(order =>
         {
             var run = runs.FirstOrDefault(item => item.SalesOrderId == order.Id);
@@ -279,7 +303,8 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
                 [],
                 shipments.Where(item => item.SalesOrderId == order.Id).Select(item => item.View).ToArray(),
                 new Dictionary<Guid, string>(), new Dictionary<Guid, string>(), new Dictionary<Guid, int>())
-            { AllocationContext = allocation };
+            { AllocationContext = allocation, FulfillmentStatus = billing.GetValueOrDefault(order.Id)?.FulfillmentStatus,
+                PaymentStatus = billing.GetValueOrDefault(order.Id)?.PaymentStatus };
         }).ToArray();
 
         return (results, totalCount);
@@ -539,7 +564,7 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
             var currentPickingLists = await (
                 from list in dbContext.PickingListRecords.AsNoTracking()
                 join po in dbContext.PurchaseOrderRecords.AsNoTracking() on list.PurchaseOrderId equals po.Id
-                where po.SalesOrderId == orderId
+                where (list.ExecutionOrderId ?? po.SalesOrderId) == orderId
                 select list).ToArrayAsync(cancellationToken);
             var currentPickingIds = currentPickingLists.Select(item => item.Id).ToArray();
             var picked = await dbContext.PickingItemRecords.AsNoTracking()

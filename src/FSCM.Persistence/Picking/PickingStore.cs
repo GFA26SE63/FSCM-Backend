@@ -57,7 +57,7 @@ public sealed class PickingStore(AppDbContext dbContext) : IPickingStore
 
         var purchaseOrder = await dbContext.PurchaseOrderRecords.AsNoTracking()
             .SingleAsync(item => item.Id == list.PurchaseOrderId, cancellationToken);
-        var orderQuery = dbContext.SalesOrderRecords.Where(item => item.Id == purchaseOrder.SalesOrderId);
+        var orderQuery = dbContext.SalesOrderRecords.Where(item => item.Id == (list.ExecutionOrderId ?? purchaseOrder.SalesOrderId));
         if (!forUpdate) orderQuery = orderQuery.AsNoTracking();
         var order = await orderQuery.SingleAsync(cancellationToken);
         var warehouse = await dbContext.WarehouseRecords.AsNoTracking()
@@ -111,7 +111,7 @@ public sealed class PickingStore(AppDbContext dbContext) : IPickingStore
     public async Task<IReadOnlyCollection<PickingList>> ListByOrderAsync(
         Guid orderId, CancellationToken cancellationToken) =>
         await dbContext.PickingListRecords.Where(item => dbContext.PurchaseOrderRecords.Any(po =>
-                po.Id == item.PurchaseOrderId && po.SalesOrderId == orderId))
+                po.Id == item.PurchaseOrderId && (item.ExecutionOrderId ?? po.SalesOrderId) == orderId))
             .OrderBy(item => item.PickingCode).ToArrayAsync(cancellationToken);
 
     public async Task<IReadOnlyCollection<PickingItem>> ListItemsByOrderAsync(
@@ -119,7 +119,7 @@ public sealed class PickingStore(AppDbContext dbContext) : IPickingStore
         await dbContext.PickingItemRecords
             .Where(item => dbContext.PickingListRecords.Any(list =>
                 list.Id == item.PickingListId && dbContext.PurchaseOrderRecords.Any(po =>
-                    po.Id == list.PurchaseOrderId && po.SalesOrderId == orderId)))
+                    po.Id == list.PurchaseOrderId && (list.ExecutionOrderId ?? po.SalesOrderId) == orderId)))
             .ToArrayAsync(cancellationToken);
 
     public Task<QrLabelEvent?> FindOperationAsync(string operationKey, CancellationToken cancellationToken) =>

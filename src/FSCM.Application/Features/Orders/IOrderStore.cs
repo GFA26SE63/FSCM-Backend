@@ -1,4 +1,4 @@
-﻿using FSCM.Domain.Entities;
+using FSCM.Domain.Entities;
 
 namespace FSCM.Application.Features.Orders;
 
@@ -43,6 +43,8 @@ public sealed record OrderView(
     IReadOnlyDictionary<Guid, string> WarehouseCodes,
     IReadOnlyDictionary<Guid, int> InventoryVersions)
 {
+    public string? FulfillmentStatus { get; init; }
+    public string? PaymentStatus { get; init; }
     public OrderAllocationReadContext? AllocationContext { get; init; }
 
     /// <summary>The order's payment ledger (F64), when one exists.</summary>
@@ -112,6 +114,8 @@ public sealed record OrderWarehouseProgressView(
 public interface IOrderStore
 {
     Task<bool> DemandHasExecutionAsync(Guid orderId, CancellationToken ct) => Task.FromResult(false);
+    Task<OrderLineView[]?> AcceptedBillingLinesAsync(Guid rootId, CancellationToken ct) =>
+        Task.FromResult<OrderLineView[]?>(null);
     Task<IReadOnlyCollection<LoyaltyProgram>> ListEligibleLoyaltyProgramsAsync(Guid retailerId, DateTimeOffset at, CancellationToken cancellationToken);
     Task<SalesOrder?> FindByClientOrderKeyAsync(Guid clientOrderKey, CancellationToken cancellationToken);
     Task<OrderRetailerContext?> FindLinkedRetailerContextAsync(Guid userId, Guid retailerId, CancellationToken cancellationToken) =>

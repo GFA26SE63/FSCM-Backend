@@ -73,8 +73,8 @@ public sealed class ManualDeliveryPlanningPostgresTests
             await db.SaveChangesAsync();
         });
         var day1 = Guid.NewGuid(); var day2 = Guid.NewGuid(); var day3 = Guid.NewGuid();
-        forecast.Supply = [new(day1, product, warehouse, 40, today.AddDays(1)) { Version = 1 },
-            new(day2, product, warehouse, 30, today.AddDays(2)) { Version = 1 }];
+        forecast.Supply = [new(day1, product, warehouse, 40, today.AddDays(1)) { Version = 1, ProductionDate = today.AddDays(0) },
+            new(day2, product, warehouse, 30, today.AddDays(2)) { Version = 1, ProductionDate = today.AddDays(1) }];
         async Task<OrderDetailResult> Create(int quantity)
         {
             clock.Now = clock.Now.AddSeconds(1);
@@ -85,7 +85,7 @@ public sealed class ManualDeliveryPlanningPostgresTests
         Task<int> Run() => Call<DeliveryPlanningStore, int>(s => s.ReconcileAsync(default));
         // A later SO already has a proposal (e.g. captured under an older cutoff configuration).
         // Early allocation must protect it while respecting FCFS among the still-queued prefix.
-        forecast.Supply = [new(day1, product, warehouse, 20, today.AddDays(1)) { Version = 1 }];
+        forecast.Supply = [new(day1, product, warehouse, 20, today.AddDays(1)) { Version = 1, ProductionDate = today.AddDays(0) }];
         var first = await Create(20); var selected = await Create(20);
         var later = await Create(20); var protectedOrder = await Create(40);
         var extra1 = await Create(20); var extra2 = await Create(20);
