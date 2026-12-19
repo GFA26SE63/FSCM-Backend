@@ -175,7 +175,7 @@ public static class ApiPermissionCatalog
         new("Orders", "Create", "Admin", "Retailer", "Sales"),
         new("Orders", "SubmitOffline", "Admin", "Sales", "Retailer"),
         new("Orders", "ReviseShortage", "Sales", "Retailer"),
-        new("Orders", "Cancel", "Admin", "Operator", "Sales"),
+        new("Orders", "Cancel", "Admin", "Operator", "Retailer", "Sales"),
         new("Payments", "List", "Admin", "Operator", "Retailer", "Sales", "SalesManager"),
         new("Payments", "GetByOrder", "Admin", "Operator", "Retailer", "Sales", "SalesManager"),
         new("Payments", "Collect", "Admin", "Operator"),

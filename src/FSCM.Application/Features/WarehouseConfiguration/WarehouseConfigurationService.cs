@@ -470,6 +470,11 @@ public sealed partial class WarehouseConfigurationService(
             case ReplenishmentReasonSettings.Key:
                 ReplenishmentReasonSettings.Parse(value);
                 break;
+            case ReceivingReasonSettings.QuarantineReasonKey:
+            case ReceivingReasonSettings.QuarantineLocationKey:
+            case ReceivingReasonSettings.DiscrepancyReasonKey:
+                ReceivingReasonSettings.Parse(value);
+                break;
             case RetailerOtpPolicy.Key:
                 RetailerOtpPolicy.Parse(value);
                 break;

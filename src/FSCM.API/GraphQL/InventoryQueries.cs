@@ -35,6 +35,22 @@ public sealed partial class SystemQuery
     public Task<IReadOnlyList<string>> DisposalReasonOptions(
         [Service] InventoryReasonSettings settings, CancellationToken ct) => settings.DisposalReasonsAsync(ct);
 
+    [Authorize(Policy = "operation:BusinessConfigurations.List")]
+    public Task<IReadOnlyList<ReasonSetting>> DisposalReasonSettings(
+        [Service] InventoryReasonSettings settings, CancellationToken ct) => settings.DisposalReasonSettingsAsync(ct);
+
+    [Authorize(Policy = "operation:BusinessConfigurations.List")]
+    public Task<IReadOnlyList<ReasonSetting>> ReplenishmentReasonSettings(
+        [Service] ReplenishmentReasonSettings settings, CancellationToken ct) => settings.SettingsAsync(ct);
+
+    [Authorize(Policy = "operation:BusinessConfigurations.List")]
+    public Task<ReceivingReasonLists> ReceivingReasonSettingsRead(
+        [Service] ReceivingReasonSettings settings, CancellationToken ct) => settings.SettingsAsync(ct);
+
+    [Authorize(Policy = "operation:WarehouseDocuments.ReceivePallet")]
+    public Task<ReceivingReasonLists> ReceivingReasonOptions(
+        [Service] ReceivingReasonSettings settings, CancellationToken ct) => settings.OptionsAsync(ct);
+
     [Authorize(Policy = "operation:Inventory.List")]
     public Task<IReadOnlyCollection<BatchInventoryResult>> BatchInventoryReads(
         Guid? warehouseId, Guid? productId, bool includeExpired, [Service] InventoryService service,

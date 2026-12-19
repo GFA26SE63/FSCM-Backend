@@ -109,6 +109,7 @@ public static class DependencyInjection
         services.AddScoped<WarehouseConfigurationService>();
         services.AddScoped<InventoryReasonSettings>();
         services.AddScoped<ReplenishmentReasonSettings>();
+        services.AddScoped<ReceivingReasonSettings>();
         services.AddScoped<BackgroundJobSettings>();
 
         return services;
