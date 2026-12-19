@@ -19,6 +19,7 @@ public static class SystemScreenKeys
     public const string WarehouseInbound = "warehouse-inbound";
     public const string WarehouseFactoryRequests = "warehouse-factory-requests";
     public const string WarehouseOutbound = "warehouse-outbound";
+    public const string WarehouseReplenishment = "warehouse-replenishment";
     public const string WarehouseTransfers = "warehouse-transfers";
     public const string Batches = "batches";
     public const string WarehouseTrace = "warehouse-trace";
@@ -53,7 +54,7 @@ public static class SystemScreenKeys
     {
         Dashboard, Reports, WarehouseReport, Kpi,
         Orders, Allocation, Debts, Refunds, Complaints,
-        WarehouseInbound, WarehouseFactoryRequests, WarehouseOutbound, WarehouseTransfers, Batches, WarehouseTrace, ProductionPlans, Readiness, BatchPromo, Disposal, Stocktakes, Fleet,
+        WarehouseInbound, WarehouseFactoryRequests, WarehouseOutbound, WarehouseReplenishment, WarehouseTransfers, Batches, WarehouseTrace, ProductionPlans, Readiness, BatchPromo, Disposal, Stocktakes, Fleet,
         Retailers, Promos, Loyalty, Redeem, Gifts,
         Regions, Cats, CatMlor, Skus, Whs,
         Users, Roles, Config, AllocationComparison

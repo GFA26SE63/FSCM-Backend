@@ -101,6 +101,7 @@ public static class ScreenOperationDependencies
         "Inventory" or "InventoryLocks" => ["batches"],
         "ProductionPlans" when action is "List" or "Get" or "Orders" or "Analysis" or "Generate" or "Adjust" or "Approve" or "Reject" => [SystemScreenKeys.ProductionPlans],
         "FactoryTraceability" or "ProductionRecalls" => ["warehouse-trace"],
+        "ReplenishmentRequests" => [SystemScreenKeys.WarehouseReplenishment],
         "QrLabels" => role == SystemRoles.Sales ? ["mobile-sales-scan"]
             : role == SystemRoles.Retailer ? ["mobile-rt-scan"]
             : role == SystemRoles.WarehouseKeeper ? ["mobile-wk-label", "warehouse-trace", "batches"] : ["batches"],
