@@ -1,4 +1,7 @@
 using System.Text.Json;
+using System.Globalization;
+using FSCM.Application.Features.ProductionPlanning;
+using Microsoft.Extensions.Options;
 using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.Identity;
 using System.Text.RegularExpressions;
@@ -8,7 +11,8 @@ namespace FSCM.Application.Features.WarehouseConfiguration;
 
 public sealed partial class WarehouseConfigurationService(
     IWarehouseConfigurationStore store,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    IOptions<ProductionPlanningOptions>? planning = null)
 {
     public async Task<IReadOnlyCollection<WarehouseResult>> ListWarehousesAsync(
         bool includeInactive, CancellationToken cancellationToken)
@@ -325,6 +329,11 @@ public sealed partial class WarehouseConfigurationService(
                 JsonSerializer.SerializeToElement(PurchaseOrderCutoffs.Defaults),
                 BusinessConfigurationKeys.Supported[PurchaseOrderCutoffs.ConfigurationKey].Description,
                 "array", 0, true, null, DateTimeOffset.UnixEpoch));
+        const string holidaysKey = BusinessConfigurationKeys.ProductionHolidays;
+        if (results.All(item => item.Key != holidaysKey))
+            results.Add(new(Guid.Empty, holidaysKey,
+                JsonSerializer.SerializeToElement((planning?.Value.Holidays ?? []).Distinct().Order().ToArray()),
+                BusinessConfigurationKeys.Supported[holidaysKey].Description, "array", 0, true, null, DateTimeOffset.UnixEpoch));
         const string preparationKey = FSCM.Application.Features.DeliveryWaves.DeliveryPreparationSettings.Key;
         if (results.All(item => item.Key != preparationKey))
             results.Add(new(Guid.Empty, preparationKey,
@@ -455,6 +464,20 @@ public sealed partial class WarehouseConfigurationService(
 
         switch (key)
         {
+            case BusinessConfigurationKeys.ProductionHolidays:
+            case BusinessConfigurationKeys.DisabledProductionHolidays:
+                if (value.ValueKind != JsonValueKind.Array)
+                    throw WarehouseConfigurationOperationException.Validation("Danh sách ngày nghỉ sản xuất không hợp lệ.");
+                var holidays = new SortedSet<string>(StringComparer.Ordinal);
+                foreach (var entry in value.EnumerateArray())
+                {
+                    if (entry.ValueKind != JsonValueKind.String ||
+                        !ProductionHolidayCalendar.TryParse(entry.GetString(), out _))
+                        throw WarehouseConfigurationOperationException.Validation("Ngày nghỉ sản xuất không hợp lệ.");
+                    if (!holidays.Add(entry.GetString()!))
+                        throw WarehouseConfigurationOperationException.Validation("Ngày nghỉ sản xuất không được trùng nhau.");
+                }
+                return JsonSerializer.Serialize(holidays);
             case FSCM.Application.Features.DeliveryWaves.DeliveryPreparationSettings.Key:
                 FSCM.Application.Features.DeliveryWaves.DeliveryPreparationSettings.Parse(value);
                 break;
@@ -504,6 +527,12 @@ public sealed partial class WarehouseConfigurationService(
                     value.EnumerateArray().Select(item => item.GetInt32()).Distinct().Count() != value.GetArrayLength() ||
                     !value.EnumerateArray().Any(item => item.GetInt32() == 0))
                     throw WarehouseConfigurationOperationException.Validation("Credit terms must contain unique whole days from 0 to 3650, including 0 (prepaid).");
+                break;
+            case BusinessConfigurationKeys.DisabledCreditTermDays:
+                if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > 99 ||
+                    value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.Number || !item.TryGetInt32(out var days) || days is < 1 or > 3650) ||
+                    value.EnumerateArray().Select(item => item.GetInt32()).Distinct().Count() != value.GetArrayLength())
+                    throw WarehouseConfigurationOperationException.Validation("Disabled credit terms must contain unique whole days from 1 to 3650.");
                 break;
             case PurchaseOrderCutoffs.ConfigurationKey:
                 PurchaseOrderCutoffs.Parse(value);

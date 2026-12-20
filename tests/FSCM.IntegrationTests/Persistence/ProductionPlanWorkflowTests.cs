@@ -245,6 +245,11 @@ public sealed class ProductionPlanWorkflowTests
             source.Cartons = 55;
             clock.Now = clock.Now.AddYears(1);
             var due = new DateOnly(2029, 3, 1);
+            identity.Admin.RoleDefinitionId = adminRoleId;
+            db.Add(identity.Admin);
+            await db.SaveChangesAsync();
+            (await admin.PutAsJsonAsync("/api/v1/configurations/production.holidays", new { value = new[] { due } }))
+                .EnsureSuccessStatusCode();
             using var worker = new ProductionPlanWorker(api.Services.GetRequiredService<IServiceScopeFactory>(),
                 clock, NullLogger<ProductionPlanWorker>.Instance);
             await worker.StartAsync(default);
@@ -256,6 +261,10 @@ public sealed class ProductionPlanWorkflowTests
                 var published = await db.Set<ProductionPlan>().SingleAsync(x => x.StartDate == due);
                 Assert.Equal(ProductionPlan.Published, published.Status);
                 Assert.Equal(55, published.PlannedCartons);
+                var daily = await db.Set<ProductionPlanLine>().Where(line => line.PlanId == published.Id)
+                    .Select(line => line.DailyCartons).SingleAsync();
+                Assert.Equal(0, daily[0]);
+                Assert.Equal(55, daily.Sum());
             }
             finally { await worker.StopAsync(default); }
         }
@@ -328,6 +337,13 @@ public sealed class ProductionPlanWorkflowTests
             var jan = new DateOnly(2028, 1, 1);
             var feb = jan.AddMonths(1);
             string Analysis(Guid id) => $"{Path}/{id}/analysis?productId={source.ProductId}";
+            identity.Admin.RoleDefinitionId = adminRoleId;
+            db.Add(identity.Admin);
+            await db.SaveChangesAsync();
+            var holiday = new { key = BusinessConfigurationKeys.ProductionHolidays, value = new[] { jan } };
+            var calendar = new { entries = new[] { holiday } };
+            Assert.Equal(HttpStatusCode.Forbidden, (await planner.PutAsJsonAsync("/api/v1/configurations/batch", calendar)).StatusCode);
+            (await admin.PutAsJsonAsync("/api/v1/configurations/batch", calendar)).EnsureSuccessStatusCode();
             var month = await Run(planner, Path, new GenerateProductionPlan("month", jan));
             Assert.Equal(2, month.Run.AlgorithmVersion);
             Assert.Equal(new DateOnly(2027, 11, 30), month.Run.ForecastAsOf);
@@ -344,6 +360,9 @@ public sealed class ProductionPlanWorkflowTests
             Assert.Equal(3, item.Supply.SafetyCartons);
             Assert.Equal(34, item.SuggestedCartons);
             Assert.Equal(34, Assert.Single(item.Schedule.Lines).DailyCartons.Sum());
+            Assert.Equal(0, Assert.Single(item.Schedule.Lines).DailyCartons[0]);
+            (await admin.PutAsJsonAsync("/api/v1/configurations/production.holidays",
+                new { value = new[] { jan, jan.AddDays(1) } })).EnsureSuccessStatusCode();
             Assert.False(month.Run.Blocked);
 
             object Change(DateOnly date, int qty) =>
@@ -361,6 +380,8 @@ public sealed class ProductionPlanWorkflowTests
             await Run(admin, $"{Path}/{revised.Run.Id}/approve", new { });
             var schedule = (await factory.GetFromJsonAsync<FactoryScheduleItem[]>(Schedule))!;
             Assert.Equal(40, schedule.Sum(x => x.CartonCount));
+            Assert.DoesNotContain(schedule, entry => entry.Date == jan);
+            Assert.DoesNotContain(schedule, entry => entry.Date == jan.AddDays(1));
             Assert.All(schedule, x => Assert.Equal(x.Date.AddDays(2), x.ReadyAtWarehouseDate));
             Assert.DoesNotContain("Retailer at order time", await factory.GetStringAsync(Schedule));
 
