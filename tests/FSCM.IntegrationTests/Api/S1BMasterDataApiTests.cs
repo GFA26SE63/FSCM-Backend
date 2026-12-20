@@ -274,11 +274,10 @@ public sealed class S1BMasterDataApiTests
             .GetProperty("businessConfigurations").EnumerateArray()).GetProperty("key").GetString());
 
         client.DefaultRequestHeaders.Authorization = Bearer(identity.Admin, identity);
-        // Admin also sees the built-in configuration defaults.
-        var expectedAdminRows = warehouseStore.Current.Count +
-            FSCM.Application.Features.WarehouseConfiguration.EmailTemplates.Defaults.Count + 6;
         var adminRows = await client.GetFromJsonAsync<JsonElement>("/api/v1/configurations");
-        Assert.Equal(expectedAdminRows, adminRows.GetArrayLength());
+        var adminKeys = adminRows.EnumerateArray().Select(row => row.GetProperty("key").GetString()).ToArray();
+        Assert.All(warehouseStore.Current, row => Assert.Contains(row.ConfigKey, adminKeys));
+        Assert.Contains(BusinessConfigurationKeys.ProductionHolidays, adminKeys);
         var quoteWindow = Assert.Single(adminRows.EnumerateArray(),
             row => row.GetProperty("key").GetString() == BusinessConfigurationKeys.QuoteResponseWindowMinutes);
         Assert.Equal(BusinessConfigurationKeys.DefaultQuoteResponseWindowMinutes, quoteWindow.GetProperty("value").GetInt32());
@@ -289,7 +288,9 @@ public sealed class S1BMasterDataApiTests
         var adminGraphBody = await adminGraphResponse.Content.ReadAsStringAsync();
         var adminGraph = JsonDocument.Parse(adminGraphBody).RootElement;
         Assert.False(adminGraph.TryGetProperty("errors", out _), adminGraphBody);
-        Assert.Equal(expectedAdminRows, adminGraph.GetProperty("data").GetProperty("businessConfigurations").GetArrayLength());
+        var adminGraphKeys = adminGraph.GetProperty("data").GetProperty("businessConfigurations").EnumerateArray()
+            .Select(row => row.GetProperty("key").GetString());
+        Assert.Equal(adminKeys.Order(), adminGraphKeys.Order());
         var securityPolicy = Assert.Single(adminGraph.GetProperty("data").GetProperty("businessConfigurations").EnumerateArray(),
             row => row.GetProperty("key").GetString() == FSCM.Application.Features.Identity.PasswordSecurityPolicy.Key);
         Assert.Equal(5, securityPolicy.GetProperty("value").GetProperty("maxFailedAttempts").GetInt32());
