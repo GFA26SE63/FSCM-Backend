@@ -61,8 +61,9 @@ public sealed class BusinessConfigurationsController(WarehouseConfigurationServi
     private void EnsurePlanningAccess(string key)
     {
         // Changing this job can publish a new schedule without a manual review.
-        if (string.Equals(key?.Trim(), BackgroundJobSettings.ProductionPlanningKey, StringComparison.OrdinalIgnoreCase)
+        if (key?.Trim().ToLowerInvariant() is BackgroundJobSettings.ProductionPlanningKey or BusinessConfigurationKeys.ProductionHolidays
+            or BusinessConfigurationKeys.DisabledProductionHolidays
             && User.FindFirstValue(ClaimTypes.Role) != SystemRoles.Admin)
-            throw InventoryOperationException.Forbidden("Chỉ quản trị viên được cấu hình lập kế hoạch sản xuất tự động.");
+            throw InventoryOperationException.Forbidden("Chỉ quản trị viên được cấu hình kế hoạch sản xuất.");
     }
 }

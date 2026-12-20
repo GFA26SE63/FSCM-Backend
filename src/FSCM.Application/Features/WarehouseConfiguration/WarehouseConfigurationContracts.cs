@@ -95,7 +95,10 @@ public sealed record ConfigurationValueData(string Key, string RawJsonValue);
 
 public static class BusinessConfigurationKeys
 {
+    public const string ProductionHolidays = "production.holidays";
     public const string RetailerCreditTermDays = "retailer.credit_term_days";
+    public const string DisabledCreditTermDays = "retailer.disabled_credit_term_days";
+    public const string DisabledProductionHolidays = "production.disabled_holidays";
     public const string AllocationWeights = "allocation.weights";
     public const string ServiceRadiusMeters = "allocation.service_radius_meters";
     public const string RegionalMinimumStockCartons = "replenishment.regional_minimum_stock_cartons";
@@ -126,6 +129,9 @@ public static class BusinessConfigurationKeys
             [FSCM.Application.Features.Identity.PasswordResetPolicy.Key] = new("object", "Quy tắc gửi email đặt lại mật khẩu"),
             [BackgroundJobSettings.AllocationRecoveryKey] = new("object", "Tự động phục hồi phân bổ bị gián đoạn"),
             [BackgroundJobSettings.ProductionPlanningKey] = new("object", "Tự động lập kế hoạch sản xuất theo tháng hoặc năm"),
+            [ProductionHolidays] = new("array", "Ngày nghỉ sản xuất"),
+            [DisabledProductionHolidays] = new("array", "Ngày nghỉ sản xuất đã tắt"),
+            [DisabledCreditTermDays] = new("array", "Kỳ hạn công nợ đã tắt"),
             [BackgroundJobSettings.DateTrackerKey] = new("object", "Lịch kiểm tra hạn sử dụng lô hàng"),
             [BackgroundJobSettings.InventoryOutboxKey] = new("object", "Xử lý thông báo lô hết hạn"),
             [BackgroundJobSettings.OrderDeadlineKey] = new("object", "Kiểm tra hạn báo giá và thanh toán trả trước"),

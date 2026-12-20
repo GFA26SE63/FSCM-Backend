@@ -6,6 +6,24 @@ namespace FSCM.UnitTests.WarehouseConfiguration;
 public sealed class WarehouseConfigurationServiceTests
 {
     [Fact]
+    public async Task Production_holidays_are_sorted_versioned_and_can_be_cleared()
+    {
+        var f = new Fixture();
+        const string key = BusinessConfigurationKeys.ProductionHolidays;
+        var initial = Assert.Single(await f.Service.ListCurrentConfigurationsAsync(default), c => c.Key == key);
+        Assert.Equal("[]", initial.Value.GetRawText());
+        var admin = Guid.NewGuid();
+        var saved = await f.Service.UpdateConfigurationAsync(key, """["2028-02-29","2028-01-01"]""", admin, default);
+        Assert.Equal("""["2028-01-01","2028-02-29"]""", saved.Value.GetRawText());
+        foreach (var invalid in new[] { "null", "{}", "[null]", """["2027-02-29"]""", """["2028-01-01","2028-01-01"]""" })
+            await Assert.ThrowsAsync<WarehouseConfigurationOperationException>(() =>
+                f.Service.UpdateConfigurationAsync(key, invalid, admin, default));
+        var cleared = await f.Service.UpdateConfigurationAsync(key, "[]", admin, default);
+        Assert.Equal(2, cleared.Version);
+        Assert.Equal("[]", cleared.Value.GetRawText());
+    }
+
+    [Fact]
     public async Task Allocation_cutoffs_have_server_defaults_and_live_versioned_updates()
     {
         var f = new Fixture();

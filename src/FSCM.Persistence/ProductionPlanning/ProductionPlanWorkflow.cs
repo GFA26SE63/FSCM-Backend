@@ -1,5 +1,7 @@
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.ProductionPlanning;
+using FSCM.Application.Features.WarehouseConfiguration;
+using System.Text.Json;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
@@ -8,6 +10,20 @@ namespace FSCM.Persistence.ProductionPlanning;
 
 public sealed partial class ProductionPlanService
 {
+    private async Task<DateOnly[]> ReadHolidaysAsync(DateOnly start, DateOnly end, CancellationToken ct)
+    {
+        var configurations = await db.SystemConfigurationRecords.AsNoTracking()
+            .Where(x => x.IsActive && (x.ConfigKey == BusinessConfigurationKeys.ProductionHolidays ||
+                x.ConfigKey == BusinessConfigurationKeys.DisabledProductionHolidays))
+            .ToDictionaryAsync(x => x.ConfigKey, x => x.ConfigValue, ct);
+        var holidays = configurations.TryGetValue(BusinessConfigurationKeys.ProductionHolidays, out var json)
+            ? JsonSerializer.Deserialize<string[]>(json)!
+            : (settings?.Value.Holidays ?? []).Select(day => day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        var disabled = configurations.TryGetValue(BusinessConfigurationKeys.DisabledProductionHolidays, out var disabledJson)
+            ? JsonSerializer.Deserialize<string[]>(disabledJson)! : [];
+        return ProductionHolidayCalendar.Expand(holidays, disabled, start, end);
+    }
+
     public async Task<ProductionPlanDetail> GenerateAsync(GenerateProductionPlan request, ProductionPlanner actor, CancellationToken ct)
     {
         EnsurePlanner(actor);
@@ -32,9 +48,12 @@ public sealed partial class ProductionPlanService
                 (x.Status == ProductionPlan.Published || x.Status == ProductionPlan.Pending ||
                  x.Status == ProductionPlan.Rejected && x.Period == plan.Period), ct))
                 return null;
-            var lines = settings?.Value.Enabled == false
-                ? ProductionForecast.Build(plan, await demand.ReadAsync(plan.HistoryStart, plan.HistoryEnd.AddDays(1), ct))
-                : await BuildV2Async(plan, today, ct);
+            var options = (settings?.Value ?? new ProductionPlanningOptions()) with {
+                Holidays = await ReadHolidaysAsync(plan.StartDate, plan.EndDate, ct)
+            };
+            var lines = options.Enabled
+                ? await BuildV2Async(plan, today, options, ct)
+                : ProductionForecast.Build(plan, await demand.ReadAsync(plan.HistoryStart, plan.HistoryEnd.AddDays(1), ct), options.Holidays);
             if (lines.Length == 0) return null;
             await SaveRevisionAsync(plan, lines, actor, ct);
             return plan.Id;
@@ -62,13 +81,15 @@ public sealed partial class ProductionPlanService
                 line.PlanId = revisionId;
                 if (plan.Status == ProductionPlan.Published) line.PreviousCartons = null;
             }
-            ProductionForecast.Adjust(lines, request.Changes, Today, await OverridesAsync(plan, ct));
+            var holidays = await ReadHolidaysAsync(plan.StartDate, plan.EndDate, ct);
+            ProductionForecast.Adjust(lines, request.Changes, Today, await OverridesAsync(plan, ct),
+                plan.AlgorithmVersion == 2 ? null : holidays);
             var revision = new ProductionPlan {
                 AlgorithmVersion = plan.AlgorithmVersion, ForecastAsOf = plan.ForecastAsOf, PolicyJson = plan.PolicyJson,
                 Id = revisionId, Period = plan.Period, StartDate = plan.StartDate, EndDate = plan.EndDate,
                 HistoryStart = plan.HistoryStart, HistoryEnd = plan.HistoryEnd, Reason = reason
             };
-            if (revision.AlgorithmVersion == 2) lines = await RescheduleAsync(revision, lines, request.Changes, ct);
+            if (revision.AlgorithmVersion == 2) lines = await RescheduleAsync(revision, lines, request.Changes, holidays, ct);
             await SaveRevisionAsync(revision, lines, actor, ct);
             return revisionId;
         }, ct);

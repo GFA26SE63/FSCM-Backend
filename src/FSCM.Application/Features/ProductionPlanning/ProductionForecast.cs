@@ -35,7 +35,7 @@ public static class ProductionForecast
 
     // Seasonal naïve forecast in whole cartons. Never silently project one busy
     // month across a year or fill missing sales with an invented quantity.
-    public static ProductionPlanLine[] Build(ProductionPlan plan, ProductionDemand[] demand)
+    public static ProductionPlanLine[] Build(ProductionPlan plan, ProductionDemand[] demand, DateOnly[]? holidays = null)
     {
         var result = new List<ProductionPlanLine>();
         foreach (var group in demand.GroupBy(x => (x.ProductId, x.WarehouseId)))
@@ -59,7 +59,7 @@ public static class ProductionForecast
                         source.Orders is null ? null : JsonSerializer.Serialize(source.Orders),
                     OrderCount = source?.OrderCount ?? 0, OrderedCartons = ordered, SuggestedCartons = suggested
                 };
-                Distribute(line, suggested);
+                Distribute(line, suggested, holidays);
                 result.Add(line);
             }
         }
@@ -67,7 +67,7 @@ public static class ProductionForecast
     }
 
     public static void Adjust(ProductionPlanLine[] lines, ProductionChange[] changes, DateOnly today,
-        IReadOnlySet<DateOnly> overridden)
+        IReadOnlySet<DateOnly> overridden, DateOnly[]? holidays = null)
     {
         if (changes is not { Length: > 0 })
             throw InventoryOperationException.Validation("Chọn ít nhất một dòng cần điều chỉnh.");
@@ -81,25 +81,36 @@ public static class ProductionForecast
                 throw InventoryOperationException.Conflict("Tháng này đã bắt đầu hoặc đã có kế hoạch tháng riêng.");
             if (line.PlannedCartons == change.PlannedCartons) continue;
             line.PreviousCartons ??= line.PlannedCartons;
-            Distribute(line, change.PlannedCartons);
+            Distribute(line, change.PlannedCartons, holidays);
             changed = true;
         }
         if (!changed) throw InventoryOperationException.Validation("Số thùng chưa thay đổi.");
+        if (holidays is not { Length: > 0 }) return;
+        foreach (var line in lines.Where(x => x.Month > today && !overridden.Contains(x.Month)))
+        {
+            if (holidays.Any(day => day.Year == line.Month.Year && day.Month == line.Month.Month && line.DailyCartons[day.Day - 1] > 0))
+                Distribute(line, line.PlannedCartons, holidays);
+        }
     }
 
     private static int Limit(DateOnly date) => 9999 * DateTime.DaysInMonth(date.Year, date.Month);
 
-    private static void Distribute(ProductionPlanLine line, int quantity)
+    private static void Distribute(ProductionPlanLine line, int quantity, DateOnly[]? holidays)
     {
         if (quantity < 0 || quantity > Limit(line.Month))
             throw InventoryOperationException.Validation($"Số thùng phải nằm trong khoảng 0 đến {Limit(line.Month)}.");
-        var days = DateTime.DaysInMonth(line.Month.Year, line.Month.Month);
+        var length = DateTime.DaysInMonth(line.Month.Year, line.Month.Month);
+        var workingDays = Enumerable.Range(0, length).Where(d => holidays?.Contains(line.Month.AddDays(d)) != true).ToArray();
+        var days = workingDays.Length;
+        if (quantity > days * 9999)
+            throw InventoryOperationException.Validation($"Tháng {line.Month:MM/yyyy} không đủ ngày làm việc để sản xuất {line.Sku}.");
+        line.DailyCartons = new int[length];
+        line.PlannedCartons = quantity;
+        if (quantity == 0) return;
         // Stagger the extra cartons across SKU/warehouse pairs. The difference
         // between cumulative integer targets preserves every carton, even in February.
         var phase = (uint)(line.ProductId.GetHashCode() ^ line.WarehouseId.GetHashCode()) % (uint)days;
-        line.DailyCartons = new int[days];
-        line.PlannedCartons = quantity;
         for (int d = 0; d < days; d++)
-            line.DailyCartons[d] = ((d + 1) * quantity + (int)phase) / days - (d * quantity + (int)phase) / days;
+            line.DailyCartons[workingDays[d]] = ((d + 1) * quantity + (int)phase) / days - (d * quantity + (int)phase) / days;
     }
 }

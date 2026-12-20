@@ -13,6 +13,18 @@ public sealed class ProductionForecastTests
         Guid.NewGuid(), "MILK", "Milk", Guid.NewGuid(), "WH-A", "Warehouse A", 3, 31.001m);
 
     [Fact]
+    public void Legacy_forecast_skips_holidays_without_losing_cartons()
+    {
+        var plan = ProductionForecast.Period(new("month", January), Today);
+        var line = Assert.Single(ProductionForecast.Build(plan, [Demand], [January, January.AddDays(30)]));
+        Assert.Equal(0, line.DailyCartons[0]);
+        Assert.Equal(0, line.DailyCartons[30]);
+        Assert.Equal(32, line.DailyCartons.Sum());
+        var closed = Enumerable.Range(0, 31).Select(January.AddDays).ToArray();
+        Assert.Throws<InventoryOperationException>(() => ProductionForecast.Build(plan, [Demand], closed));
+    }
+
+    [Fact]
     public void Defaults_use_Vietnam_calendar_and_the_last_complete_month_or_year()
     {
         var midnight = new DateTimeOffset(2027, 12, 31, 17, 0, 0, TimeSpan.Zero);

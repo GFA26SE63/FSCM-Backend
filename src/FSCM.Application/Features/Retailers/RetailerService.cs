@@ -34,8 +34,10 @@ public sealed class RetailerService(
     public async Task<int[]> CreditTermDaysAsync(CancellationToken cancellationToken)
     {
         var configuration = await store.FindCurrentConfigurationAsync(BusinessConfigurationKeys.RetailerCreditTermDays, cancellationToken);
-        return configuration is null ? AllowedCreditTerms.Order().ToArray()
-            : JsonSerializer.Deserialize<int[]>(configuration.ConfigValue)!.Order().ToArray();
+        var disabled = await store.FindCurrentConfigurationAsync(BusinessConfigurationKeys.DisabledCreditTermDays, cancellationToken);
+        var days = configuration is null ? AllowedCreditTerms.ToArray() : JsonSerializer.Deserialize<int[]>(configuration.ConfigValue)!;
+        var excluded = disabled is null ? [] : JsonSerializer.Deserialize<int[]>(disabled.ConfigValue)!;
+        return days.Except(excluded).Order().ToArray();
     }
 
     public async Task<IReadOnlyCollection<RetailerDetails>> ListAsync(
@@ -409,14 +411,14 @@ public sealed class RetailerService(
         Guid retailerId, Guid actorUserId, int creditTermDays, decimal creditLimit,
         string? reason, CancellationToken cancellationToken)
     {
-        if (!(await CreditTermDaysAsync(cancellationToken)).Contains(creditTermDays))
-            throw RetailerOperationException.Validation("Select a configured credit term.");
         if (creditLimit < 0)
             throw RetailerOperationException.Validation("Credit limit cannot be negative.");
         var retailer = await store.FindForUpdateAsync(retailerId, cancellationToken)
             ?? throw RetailerOperationException.NotFound("Retailer was not found.");
         if (retailer.Status != RetailerStatuses.Active)
             throw RetailerOperationException.InvalidTransition("Credit terms can be updated only for an active Retailer.");
+        if (creditTermDays != retailer.CreditTermDays && !(await CreditTermDaysAsync(cancellationToken)).Contains(creditTermDays))
+            throw RetailerOperationException.Validation("Select a configured credit term.");
         reason = Clean(reason, 2000, "Credit-term update reason");
         if (string.IsNullOrWhiteSpace(reason))
             throw RetailerOperationException.Validation("A reason is required when changing credit terms.");

@@ -2,7 +2,7 @@ using FSCM.Application.Features.Inventory;
 
 namespace FSCM.Application.Features.ProductionPlanning;
 
-public sealed class ProductionPlanningOptions
+public sealed record ProductionPlanningOptions
 {
     public bool Enabled { get; set; } = true;
     public int SafetyDays { get; set; }

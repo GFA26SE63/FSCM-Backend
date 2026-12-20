@@ -41,9 +41,9 @@ public sealed partial class ProductionPlanService
     private static Evidence ReadEvidence(ProductionPlanLine line) =>
         JsonSerializer.Deserialize<Evidence>(line.AnalysisJson!) ?? throw new InvalidOperationException("Missing V2 evidence.");
 
-    private async Task<ProductionPlanLine[]> BuildV2Async(ProductionPlan plan, DateOnly today, CancellationToken ct)
+    private async Task<ProductionPlanLine[]> BuildV2Async(ProductionPlan plan, DateOnly today,
+        ProductionPlanningOptions options, CancellationToken ct)
     {
-        var options = settings?.Value ?? new ProductionPlanningOptions();
         options.Validate();
         var end = new DateOnly(today.Year, today.Month, 1);
         var start = end.AddMonths(-24);
@@ -215,13 +215,17 @@ public sealed partial class ProductionPlanService
     }
 
     private async Task<ProductionPlanLine[]> RescheduleAsync(ProductionPlan plan, ProductionPlanLine[] lines,
-        ProductionChange[] changes, CancellationToken ct)
+        ProductionChange[] changes, DateOnly[] holidays, CancellationToken ct)
     {
         var policy = JsonSerializer.Deserialize<Policy>(plan.PolicyJson!)!;
         var versions = await PublishedMonths(plan, policy.Inventory.Today, ct);
         // Never edit a proposal against superseded opening balances.
         CheckVersions(policy.MonthVersions, versions, plan.StartDate);
-        policy = policy with { MonthVersions = versions };
+        // Keep the calendar of months that have already started when revising an annual plan.
+        var nextMonth = new DateOnly(Today.Year, Today.Month, 1).AddMonths(1);
+        var calendar = policy.Options.Holidays.Where(day => day < nextMonth)
+            .Concat(holidays.Where(day => day >= nextMonth)).ToArray();
+        policy = policy with { MonthVersions = versions, Options = policy.Options with { Holidays = calendar } };
         plan.PolicyJson = JsonSerializer.Serialize(policy);
         var manual = changes.Select(x => (x.Month, x.ProductId, x.WarehouseId)).ToHashSet();
         var predictions = lines.ToDictionary(x => x, x =>
