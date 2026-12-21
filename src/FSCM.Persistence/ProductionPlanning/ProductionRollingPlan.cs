@@ -9,10 +9,16 @@ public sealed partial class ProductionPlanService
 {
     // Only earlier publications and monthly overrides of an annual run are inputs.
     // Never use the target month's existing plan to predict its own replacement.
-    private async Task<Dictionary<DateOnly, Guid>> PublishedMonths(ProductionPlan plan, DateOnly asOf, CancellationToken ct)
+    private Task<Dictionary<DateOnly, Guid>> PublishedMonths(ProductionPlan plan, DateOnly asOf, CancellationToken ct)
     {
         var first = ProductionForecast.Next("month", asOf);
         var end = plan.Period == "year" ? plan.EndDate.AddDays(1) : plan.StartDate;
+        return EffectiveMonthsAsync(first, end, plan.StartDate, ct);
+    }
+
+    private async Task<Dictionary<DateOnly, Guid>> EffectiveMonthsAsync(DateOnly first, DateOnly end,
+        DateOnly annualBefore, CancellationToken ct)
+    {
         if (first >= end) return [];
         var published = await Plans.AsNoTracking()
             .Where(p => p.Status == ProductionPlan.Published && p.StartDate < end && p.EndDate >= first)
@@ -22,7 +28,7 @@ public sealed partial class ProductionPlanService
             for (var i = 0; i < 12; i++)
             {
                 var month = p.StartDate.AddMonths(i);
-                if (month >= first && month < plan.StartDate) versions[month] = p.Id;
+                if (month >= first && month < annualBefore) versions[month] = p.Id;
             }
         foreach (var p in published.Where(x => x.Period == "month"))
             versions[p.StartDate] = p.Id;

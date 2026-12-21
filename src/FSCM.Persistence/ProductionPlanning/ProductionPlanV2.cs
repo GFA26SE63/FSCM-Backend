@@ -159,6 +159,10 @@ public sealed partial class ProductionPlanService
             {
                 var published = monthly.GetValueOrDefault((line.Month, line.ProductId, line.WarehouseId));
                 fixedQty = published?.PlannedCartons ?? 0;
+                // A newly covered month no longer uses the annual editor's quantity.
+                line.ModifiedAt = null;
+                line.ModifiedBy = null;
+                line.Recalculated = false;
                 line.TransitDays = published?.TransitDays ?? line.TransitDays;
                 line.DailyCartons = published?.DailyCartons ?? new int[DateTime.DaysInMonth(line.Month.Year, line.Month.Month)];
             }
@@ -215,7 +219,7 @@ public sealed partial class ProductionPlanService
     }
 
     private async Task<ProductionPlanLine[]> RescheduleAsync(ProductionPlan plan, ProductionPlanLine[] lines,
-        ProductionChange[] changes, DateOnly[] holidays, CancellationToken ct)
+        IReadOnlySet<(DateOnly Month, Guid ProductId, Guid WarehouseId)> manual, DateOnly[] holidays, CancellationToken ct)
     {
         var policy = JsonSerializer.Deserialize<Policy>(plan.PolicyJson!)!;
         var versions = await PublishedMonths(plan, policy.Inventory.Today, ct);
@@ -227,7 +231,6 @@ public sealed partial class ProductionPlanService
             .Concat(holidays.Where(day => day >= nextMonth)).ToArray();
         policy = policy with { MonthVersions = versions, Options = policy.Options with { Holidays = calendar } };
         plan.PolicyJson = JsonSerializer.Serialize(policy);
-        var manual = changes.Select(x => (x.Month, x.ProductId, x.WarehouseId)).ToHashSet();
         var predictions = lines.ToDictionary(x => x, x =>
         {
             var e = ReadEvidence(x);

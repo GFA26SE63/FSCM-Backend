@@ -55,6 +55,8 @@ public sealed partial class ProductionPlanService
                 ? await BuildV2Async(plan, today, options, ct)
                 : ProductionForecast.Build(plan, await demand.ReadAsync(plan.HistoryStart, plan.HistoryEnd.AddDays(1), ct), options.Holidays);
             if (lines.Length == 0) return null;
+            await CapturePublicationAsync(plan, lines, ct);
+            plan.CreatedAt = clock.GetUtcNow();
             await SaveRevisionAsync(plan, lines, actor, ct);
             return plan.Id;
         }, ct);
@@ -75,6 +77,7 @@ public sealed partial class ProductionPlanService
                 throw Stale();
             var lines = await Lines.AsNoTracking().Where(x => x.PlanId == id).ToArrayAsync(ct);
             if (plan.Status == ProductionPlan.Pending) await CheckReviewWindowAsync(plan, lines, ct);
+            var before = lines.ToDictionary(line => line, line => line.PlannedCartons);
             // Only detached data is edited. A failed validation cannot alter the published version.
             foreach (var line in lines)
             {
@@ -89,7 +92,20 @@ public sealed partial class ProductionPlanService
                 Id = revisionId, Period = plan.Period, StartDate = plan.StartDate, EndDate = plan.EndDate,
                 HistoryStart = plan.HistoryStart, HistoryEnd = plan.HistoryEnd, Reason = reason
             };
-            if (revision.AlgorithmVersion == 2) lines = await RescheduleAsync(revision, lines, request.Changes, holidays, ct);
+            var manual = request.Changes.Select(x => (x.Month, x.ProductId, x.WarehouseId)).ToHashSet();
+            if (revision.AlgorithmVersion == 2) lines = await RescheduleAsync(revision, lines, manual, holidays, ct);
+            if (plan.Status == ProductionPlan.Published) await CapturePublicationAsync(revision, lines, ct);
+            revision.CreatedAt = clock.GetUtcNow();
+            // PreviousCartons spans the entire pending chain. Compare with the immediate
+            // input instead, so editing a different row never overwrites the first editor.
+            foreach (var line in lines)
+            {
+                if (!line.PreviousCartons.HasValue || !before.TryGetValue(line, out var prior) ||
+                    line.PlannedCartons == prior) continue;
+                line.ModifiedAt = revision.CreatedAt;
+                line.ModifiedBy = actor.Name;
+                line.Recalculated = !manual.Contains((line.Month, line.ProductId, line.WarehouseId));
+            }
             await SaveRevisionAsync(revision, lines, actor, ct);
             return revisionId;
         }, ct);
@@ -122,6 +138,7 @@ public sealed partial class ProductionPlanService
                 plan.Status = ProductionPlan.Rejected;
             }
             plan.ReviewedAt = clock.GetUtcNow();
+            if (rejection is null) plan.PublishedAt = plan.ReviewedAt;
             plan.ReviewedByUserId = actor.Id;
             plan.ReviewedBy = actor.Name;
             await db.SaveChangesAsync(ct);
@@ -158,7 +175,7 @@ public sealed partial class ProductionPlanService
         plan.Revision = 1 + (await SamePeriod(plan).MaxAsync(x => (int?)x.Revision, ct) ?? 0);
         plan.Status = actor?.Role == SystemRoles.Operator || plan.Blocked || plan.Warnings.Length > 0
             ? ProductionPlan.Pending : ProductionPlan.Published;
-        plan.CreatedAt = clock.GetUtcNow();
+        if (plan.Status == ProductionPlan.Published) plan.PublishedAt = plan.CreatedAt;
         plan.CreatedByUserId = actor?.Id;
         plan.CreatedBy = actor?.Name ?? "Hệ thống";
         plan.SkuCount = lines.Select(x => x.ProductId).Distinct().Count();
