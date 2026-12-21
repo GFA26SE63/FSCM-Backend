@@ -51,6 +51,19 @@ public sealed partial class SystemQuery
     public Task<ReceivingReasonLists> ReceivingReasonOptions(
         [Service] ReceivingReasonSettings settings, CancellationToken ct) => settings.OptionsAsync(ct);
 
+    [Authorize(Policy = "operation:WarehouseDocuments.ListReturns")]
+    public Task<ReceivingReasonLists> ReturnReceivingReasonOptions(
+        [Service] ReceivingReasonSettings settings, [Service] IHttpContextAccessor http, CancellationToken ct)
+    {
+        if (CurrentUser.Role(http) is not ("Admin" or "Operator" or "WarehouseKeeper"))
+            throw new GraphQLException("Không có quyền xem danh mục nhập trả.");
+        return settings.OptionsAsync(ct);
+    }
+
+    [Authorize(Policy = "operation:WarehouseDocuments.DisposeReturn")]
+    public Task<IReadOnlyList<string>> ReturnDisposalReasonOptions(
+        [Service] InventoryReasonSettings settings, CancellationToken ct) => settings.DisposalReasonsAsync(ct);
+
     [Authorize(Policy = "operation:Inventory.List")]
     public Task<IReadOnlyCollection<BatchInventoryResult>> BatchInventoryReads(
         Guid? warehouseId, Guid? productId, bool includeExpired, [Service] InventoryService service,
