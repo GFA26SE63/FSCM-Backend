@@ -76,6 +76,8 @@ public sealed record LoyaltyAccrualView(
 {
     public int? PendingPointsForOrder { get; init; }
     public Guid? PendingProgramId { get; init; }
+    public bool UsesReceiptInvoice { get; init; }
+    public bool HasReceiptInvoice { get; init; }
 }
 
 public sealed record LoyaltyProgramSnapshot(Guid Id, decimal SpendAmountPerPoint);

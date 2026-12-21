@@ -25,7 +25,7 @@ public sealed record OrderCompletionResult(
 /// receipt, the payment ledger and the loyalty accrual, each checking its own slice, which is how
 /// two of them can quietly drift apart - the loyalty rule and the order status disagreeing about
 /// whether an order is finished is the kind of thing nobody notices until the points are wrong.
-/// Points now simply trust the status.
+/// Receipt-invoice loyalty has its own invoice/payment gate and is evaluated on every hold too.
 ///
 /// Which condition lands last depends on the order: a credit order is delivered weeks before it is
 /// paid, a prepaid one is paid before it ships, and a complaint can hold either. So this is
