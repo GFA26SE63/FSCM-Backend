@@ -16,6 +16,14 @@ Trong **Cấu hình hệ thống → Lô hàng & sản xuất**, Admin có thể
 
 Chỉ điều chỉnh số thùng của tháng chưa bắt đầu. Cần ghi lý do khi điều chỉnh. Nếu đã có kế hoạch riêng cho tháng, hãy sửa ở bản tháng. Một bản năm vẫn giữ số liệu của toàn năm trong lịch sử, nhưng nhà máy chỉ lấy phần chưa bị kế hoạch tháng thay thế. Nguyên tắc này áp dụng cả khi kế hoạch tháng đặt sản lượng bằng 0.
 
+## Đối chiếu thay đổi trước khi duyệt
+
+Trong **Lịch sử lập kế hoạch**, số **Phiên bản** tăng riêng cho từng kỳ. **Ngày chỉnh sửa** là lúc lưu phiên bản điều chỉnh. **Ngày công bố** là lúc quản trị viên duyệt hoặc lúc bản được công bố trực tiếp. Cột **Người duyệt** chỉ ghi tên người đã duyệt. Với bản bị từ chối, xem người từ chối ở cột **Trạng thái**.
+
+Trong chi tiết, chọn **Chỉ xem dòng đã điều chỉnh** để kiểm tra theo SKU, kho và tháng. **Đã công bố (thùng)** là số thùng trong lịch nhà máy khi bắt đầu lập bản đề xuất, kể cả khi số đó bằng 0. Mốc này được giữ lại sau khi duyệt. Nếu chưa có số đã công bố, bảng dùng số trước điều chỉnh để tính mức tăng hoặc giảm. Dấu **—** cho biết không có dữ liệu xác nhận, kể cả với phiên bản cũ thiếu lịch sử.
+
+**Người chỉnh sửa** và **Ngày chỉnh sửa** ghi nhận lần gần nhất làm thay đổi sản lượng của dòng. Nhãn **Tự tính lại** cho biết thay đổi phát sinh khi hệ thống tính lại nhu cầu sau một điều chỉnh. Bảng tổng năm hiển thị lần sửa gần nhất và số tháng thay đổi. Chọn **Xem tháng** để kiểm tra từng tháng, kể cả khi các thay đổi bù trừ nhau. Hộp thoại **Duyệt kế hoạch** liệt kê cả những dòng thay đổi đang bị ẩn bởi bộ lọc.
+
 ## Tra cứu từng đơn gốc
 
 Trong chi tiết kế hoạch, bấm số khác 0 ở cột **Số đơn** của một SKU và kho để xem mã SO, ngày giờ đặt theo giờ Việt Nam, mã và tên nhà bán lẻ, khu vực và số thùng đóng góp cho dòng đó. Một SO giao qua nhiều đợt chỉ hiện một lần tại mỗi cặp SKU và kho. Số thùng trong danh sách là phần của SKU đã được phân bổ tại kho đó, có thể nhỏ hơn tổng đơn. Từ mã SO có thể mở chi tiết nếu có quyền xem đơn hàng.

@@ -26,7 +26,7 @@ public sealed partial class ProductionPlanService(AppDbContext db, IProductionDe
         CreatedAt = x.CreatedAt, CreatedBy = x.CreatedBy, ReviewedAt = x.ReviewedAt, ReviewedBy = x.ReviewedBy,
         Reason = x.Reason, RejectionReason = x.RejectionReason, SkuCount = x.SkuCount, WarehouseCount = x.WarehouseCount,
         PlannedCartons = x.PlannedCartons, AlgorithmVersion = x.AlgorithmVersion, ForecastAsOf = x.ForecastAsOf,
-        Warnings = x.Warnings, Blocked = x.Blocked
+        Warnings = x.Warnings, Blocked = x.Blocked, PublishedAt = x.PublishedAt
     });
 
     public async Task<ProductionPlanSummary[]> ListAsync(CancellationToken ct)
@@ -46,7 +46,8 @@ public sealed partial class ProductionPlanService(AppDbContext db, IProductionDe
             .OrderBy(x => x.Month).ThenBy(x => x.Sku).ThenBy(x => x.WarehouseCode)
             .Select(x => new ProductionPlanItem(x.Month, x.HistoryMonth, x.ProductId, x.Sku, x.ProductName,
                 x.WarehouseId, x.WarehouseCode, x.WarehouseName, x.OrderCount, x.OrderedCartons,
-                x.SuggestedCartons, x.PlannedCartons, x.PreviousCartons, x.DailyCartons)).ToArrayAsync(ct);
+                x.SuggestedCartons, x.PlannedCartons, x.PreviousCartons, x.DailyCartons,
+                x.PublishedCartons, x.ModifiedAt, x.ModifiedBy, x.Recalculated)).ToArrayAsync(ct);
         return new(Summary(plan, monthly), items);
     }
 
@@ -159,6 +160,6 @@ public sealed partial class ProductionPlanService(AppDbContext db, IProductionDe
         return new(plan.Id, plan.Period, plan.StartDate, plan.EndDate, plan.HistoryStart, plan.HistoryEnd,
             plan.Status, plan.Revision, plan.CreatedAt, plan.CreatedBy, plan.ReviewedBy, plan.ReviewedAt,
             plan.Reason, plan.RejectionReason, plan.SkuCount, plan.WarehouseCount, plan.PlannedCartons, active,
-            plan.AlgorithmVersion, plan.ForecastAsOf, plan.Warnings, plan.Blocked);
+            plan.AlgorithmVersion, plan.ForecastAsOf, plan.Warnings, plan.Blocked, plan.PublishedAt);
     }
 }

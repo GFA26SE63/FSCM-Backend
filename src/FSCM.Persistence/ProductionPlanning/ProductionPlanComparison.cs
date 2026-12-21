@@ -7,6 +7,28 @@ namespace FSCM.Persistence.ProductionPlanning;
 
 public sealed partial class ProductionPlanService
 {
+    // A comparison to the immediately preceding run can include a pending draft.
+    // Freeze the effective factory quantities separately, before replacing any publication.
+    private async Task CapturePublicationAsync(ProductionPlan plan, ProductionPlanLine[] lines, CancellationToken ct)
+    {
+        var end = plan.EndDate.AddDays(1);
+        var versions = await EffectiveMonthsAsync(plan.StartDate, end, end, ct);
+        if (versions.Count == 0) return;
+
+        var ids = versions.Values.Distinct().ToArray();
+        var quantities = await Lines.AsNoTracking()
+            .Where(x => ids.Contains(x.PlanId) && x.Month >= plan.StartDate && x.Month < end)
+            .Select(x => new { x.PlanId, x.Month, x.ProductId, x.WarehouseId, x.PlannedCartons })
+            .ToDictionaryAsync(x => (x.PlanId, x.Month, x.ProductId, x.WarehouseId), x => x.PlannedCartons, ct);
+        foreach (var line in lines)
+        {
+            // A publication covers the entire month, including absent pairs with zero production.
+            line.PublishedCartons = versions.TryGetValue(line.Month, out var version)
+                ? quantities.GetValueOrDefault((version, line.Month, line.ProductId, line.WarehouseId))
+                : null;
+        }
+    }
+
     // Capture the previous revision at write time. Later approvals cannot change the
     // explanation attached to a historical run. Never read live orders for this comparison.
     private async Task CompareAsync(ProductionPlan plan, Dictionary<ProductionPlanLine, Evidence> evidence, CancellationToken ct)

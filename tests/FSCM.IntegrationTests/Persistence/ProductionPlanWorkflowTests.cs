@@ -13,6 +13,8 @@ using FSCM.Persistence.WarehouseWork;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -25,15 +27,140 @@ public sealed class ProductionPlanWorkflowTests
     private const string Path = "/api/v1/production-plans";
     private const string Schedule = "/api/v1/factory-traceability/production-schedules?from=2028-01-01&to=2028-12-31";
 
-    [PostgresWorkflowFact]
-    public async Task Automatic_runs_are_idempotent_and_only_reviewed_changes_reach_the_factory()
+    private static DbContextOptions<AppDbContext> TestDatabase()
     {
         var target = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("FSCM_TEST_POSTGRES"));
         Assert.True(target.Host is "localhost" or "127.0.0.1");
         Assert.StartsWith("fscm_e2e_", target.Database);
         target.Database = $"fscm_e2e_plan_{Guid.NewGuid():N}";
-        var options = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(target.ConnectionString,
+        return new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(target.ConnectionString,
             pg => pg.EnableRetryOnFailure()).Options;
+    }
+
+    [PostgresWorkflowFact]
+    public async Task Existing_proposals_recover_published_quantities_and_the_last_editor_per_warehouse()
+    {
+        await using var db = new AppDbContext(TestDatabase());
+        Assert.False(await db.Database.CanConnectAsync());
+        try
+        {
+            await db.GetService<IMigrator>().MigrateAsync("20261219090000_GrantReplenishmentBatchApis");
+            // Recreate a reviewed publication and two pending edits before the audit columns existed.
+            var sku = Guid.NewGuid();
+            var a = Guid.NewGuid();
+            var b = Guid.NewGuid();
+            await db.Database.ExecuteSqlAsync($"""
+                INSERT INTO "PRODUCTION_PLAN"
+                    ("Id","Period","StartDate","EndDate","HistoryStart","HistoryEnd","Revision","Status",
+                     "CreatedAt","CreatedByUserId","CreatedBy","ReviewedAt","ReviewedBy","Reason","SkuCount","WarehouseCount","PlannedCartons")
+                SELECT gen_random_uuid(), 'month', '2028-01-01', '2028-01-31', '2027-11-01', '2027-11-30', rev, status,
+                    TIMESTAMPTZ '2027-12-01 00:00Z' + rev * INTERVAL '1 day', gen_random_uuid(), name,
+                    CASE WHEN rev = 1 THEN TIMESTAMPTZ '2027-12-02 01:00Z' END, CASE WHEN rev = 1 THEN 'Admin' END,
+                    CASE WHEN rev > 1 THEN 'Tăng sản lượng' END, 1, 2, qty
+                FROM (VALUES (1, 'Published', 'Lan', 10), (2, 'Superseded', 'An', 14), (3, 'Pending', 'Bình', 16))
+                    AS run(rev, status, name, qty);
+                INSERT INTO "PRODUCTION_PLAN_LINE"
+                    ("PlanId","Month","ProductId","WarehouseId","HistoryMonth","Sku","ProductName","WarehouseCode","WarehouseName",
+                     "OrderCount","OrderedCartons","SuggestedCartons","PlannedCartons","PreviousCartons","DailyCartons")
+                SELECT "Id","StartDate",{sku},warehouse,"HistoryStart",'SKU','Bánh',code,code,0,0,qty,qty,prior,ARRAY[qty]
+                FROM "PRODUCTION_PLAN"
+                JOIN (VALUES (1,{a},'A',10,NULL), (1,{b},'B',0,NULL),
+                             (2,{a},'A',14,10),   (2,{b},'B',0,NULL),
+                             (3,{a},'A',14,10),   (3,{b},'B',2,0))
+                    AS item(rev, warehouse, code, qty, prior) ON "Revision" = rev;
+                """);
+            await db.Database.MigrateAsync();
+            var runs = await db.Set<ProductionPlan>().ToDictionaryAsync(x => x.Revision);
+            Assert.Equal(runs[1].ReviewedAt, runs[1].PublishedAt);
+            Assert.Null(runs[2].PublishedAt);
+            Assert.Null(runs[3].PublishedAt);
+            var rows = await db.Set<ProductionPlanLine>().Where(l => l.PlanId == runs[3].Id)
+                .ToDictionaryAsync(l => l.WarehouseId);
+            Assert.Equal(10, rows[a].PublishedCartons);
+            Assert.Equal("An", rows[a].ModifiedBy);
+            Assert.Equal(runs[2].CreatedAt, rows[a].ModifiedAt);
+            Assert.Equal(0, rows[b].PublishedCartons);
+            Assert.Equal("Bình", rows[b].ModifiedBy);
+            Assert.Equal(runs[3].CreatedAt, rows[b].ModifiedAt);
+        }
+        finally { await db.Database.EnsureDeletedAsync(); }
+    }
+
+    [PostgresWorkflowFact]
+    public async Task Adjustments_preserve_editors_and_the_effective_publication_before_review()
+    {
+        await using var db = new AppDbContext(TestDatabase());
+        Assert.False(await db.Database.CanConnectAsync());
+        try
+        {
+            await db.Database.MigrateAsync();
+            var clock = new TestClock();
+            var service = new ProductionPlanService(db, new SampleHistory(), clock,
+                settings: Microsoft.Extensions.Options.Options.Create(new ProductionPlanningOptions { Enabled = false }));
+            var admin = new ProductionPlanner(Guid.NewGuid(), "Quản trị", SystemRoles.Admin);
+            var first = new ProductionPlanner(Guid.NewGuid(), "An", SystemRoles.Operator);
+            var second = new ProductionPlanner(Guid.NewGuid(), "Bình", SystemRoles.Operator);
+            var jan = new DateOnly(2028, 1, 1);
+            var feb = jan.AddMonths(1);
+            var year = await service.GenerateAsync(new("year", jan), admin, default);
+            Assert.Equal(year.Run.CreatedAt, year.Run.PublishedAt);
+            Assert.Null(year.Run.ReviewedBy);
+            Assert.All(year.Lines, line => Assert.Null(line.PublishedCartons));
+            var pair = year.Lines.First();
+            ProductionChange Change(DateOnly month, int qty) => new(month, pair.ProductId, pair.WarehouseId, qty);
+
+            clock.Now = clock.Now.AddHours(1);
+            var edited = await service.AdjustAsync(year.Run.Id, new([Change(jan, 14)], "Tăng tháng 1"), first, default);
+            clock.Now = clock.Now.AddHours(1);
+            var pending = await service.AdjustAsync(edited.Run.Id,
+                new([Change(jan, 14), Change(feb, 41)], "Tăng tháng 2"), second, default);
+            Assert.Null(pending.Run.PublishedAt);
+            Assert.Null(pending.Run.ReviewedBy);
+            // Resubmitting January unchanged must not attribute it to the second editor.
+            var january = pending.Lines.Single(l => l.Month == jan);
+            Assert.Equal(10, january.PublishedCartons);
+            Assert.Equal(first.Name, january.ModifiedBy);
+            Assert.Equal(edited.Run.CreatedAt, january.ModifiedAt);
+            var february = pending.Lines.Single(l => l.Month == feb);
+            Assert.Equal(29, february.PublishedCartons);
+            Assert.Equal(second.Name, february.ModifiedBy);
+            Assert.Equal(pending.Run.CreatedAt, february.ModifiedAt);
+            Assert.All(pending.Lines.Where(l => l.Month > feb), line =>
+            {
+                Assert.Equal(0, line.PublishedCartons);
+                Assert.Null(line.ModifiedAt);
+                Assert.Null(line.ModifiedBy);
+            });
+
+            clock.Now = clock.Now.AddHours(1);
+            var approved = await service.ReviewAsync(pending.Run.Id, admin, null, default);
+            Assert.Equal(admin.Name, approved.Run.ReviewedBy);
+            Assert.Equal(clock.Now, approved.Run.PublishedAt);
+            Assert.Equal(approved.Run.ReviewedAt, approved.Run.PublishedAt);
+            Assert.Equal(first.Name, approved.Lines.Single(l => l.Month == jan).ModifiedBy);
+            var history = await service.ListAsync(default);
+            Assert.Equal(year.Run.PublishedAt, history.Single(x => x.Id == year.Run.Id).PublishedAt);
+            Assert.Null(history.Single(x => x.Id == edited.Run.Id).PublishedAt);
+            Assert.Equal(approved.Run.PublishedAt, history.Single(x => x.Id == approved.Run.Id).PublishedAt);
+
+            // A new monthly proposal compares with the effective annual publication,
+            // while the approved annual revision still shows its original baseline.
+            var monthly = await service.GenerateAsync(new("month", feb), second, default);
+            var line = Assert.Single(monthly.Lines);
+            Assert.Equal(41, line.PublishedCartons);
+            Assert.Null(line.ModifiedBy);
+            Assert.Null(line.ModifiedAt);
+            await service.ReviewAsync(monthly.Run.Id, admin, null, default);
+            var saved = await service.GetAsync(approved.Run.Id, default);
+            Assert.Equal(29, saved.Lines.Single(l => l.Month == feb).PublishedCartons);
+        }
+        finally { await db.Database.EnsureDeletedAsync(); }
+    }
+
+    [PostgresWorkflowFact]
+    public async Task Automatic_runs_are_idempotent_and_only_reviewed_changes_reach_the_factory()
+    {
+        var options = TestDatabase();
         await using var db = new AppDbContext(options);
         Assert.False(await db.Database.CanConnectAsync());
         try
@@ -114,6 +241,8 @@ public sealed class ProductionPlanWorkflowTests
             var first = Assert.Single(generated.OfType<Guid>());
             var initial = await planner.GetFromJsonAsync<ProductionPlanDetail>($"{Path}/{first}");
             Assert.Equal("Hệ thống", initial!.Run.CreatedBy);
+            Assert.Equal(initial.Run.CreatedAt, initial.Run.PublishedAt);
+            Assert.Null(initial.Run.ReviewedBy);
             Assert.Equal(31, await VisibleCartons());
             var baseline = (await factory.GetFromJsonAsync<FactoryScheduleFeed>(feed))!;
             Assert.Equal([month], baseline.Months);
@@ -159,6 +288,7 @@ public sealed class ProductionPlanWorkflowTests
             Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync($"{Path}/{first}/adjust", Change(80))).StatusCode);
             var edited = await Run(planner, $"{Path}/{proposal.Run.Id}/adjust", Change(93));
             Assert.Equal(31, Assert.Single(edited.Lines).PreviousCartons);
+            Assert.Equal(31, Assert.Single(edited.Lines).PublishedCartons);
             Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync($"{Path}/{proposal.Run.Id}/approve", new { })).StatusCode);
             var approved = await Run(admin, $"{Path}/{edited.Run.Id}/approve", new { });
             Assert.Equal(ProductionPlan.Published, approved.Run.Status);
@@ -172,12 +302,16 @@ public sealed class ProductionPlanWorkflowTests
             var declined = await Run(planner, $"{Path}/{edited.Run.Id}/adjust", Change(124));
             var rejected = await Run(admin, $"{Path}/{declined.Run.Id}/reject", new { reason = "Không đủ công suất" });
             Assert.Equal(ProductionPlan.Rejected, rejected.Run.Status);
+            Assert.Null(rejected.Run.PublishedAt);
+            Assert.Equal(93, Assert.Single(rejected.Lines).PublishedCartons);
             Assert.Equal(93, await VisibleCartons());
 
             // Re-running an operator suggestion discards the manual change rather than publishing it.
             var waiting = await Run(planner, $"{Path}/{edited.Run.Id}/adjust", Change(124));
             source.Cartons = 20;
             var rerun = await Run(admin, Path, new GenerateProductionPlan("month", month));
+            Assert.Equal(93, Assert.Single(rerun.Lines).PublishedCartons);
+            Assert.Null(Assert.Single(rerun.Lines).ModifiedBy);
             Assert.Equal(20, await VisibleCartons());
             var newOrders = (await admin.GetFromJsonAsync<ProductionOrderDetail>(Orders(rerun.Run.Id)))!;
             Assert.Equal(20m, newOrders.Orders.Sum(x => x.Cartons));
@@ -274,12 +408,7 @@ public sealed class ProductionPlanWorkflowTests
     [PostgresWorkflowFact]
     public async Task V2_freezes_evidence_checks_constraints_and_nets_revisions_across_months()
     {
-        var target = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("FSCM_TEST_POSTGRES"));
-        Assert.True(target.Host is "localhost" or "127.0.0.1");
-        Assert.StartsWith("fscm_e2e_", target.Database);
-        target.Database = $"fscm_e2e_plan_{Guid.NewGuid():N}";
-        var options = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(target.ConnectionString,
-            pg => pg.EnableRetryOnFailure()).Options;
+        var options = TestDatabase();
         await using var db = new AppDbContext(options);
         Assert.False(await db.Database.CanConnectAsync());
         try
@@ -396,8 +525,24 @@ public sealed class ProductionPlanWorkflowTests
             Assert.Equal(9m, annual.Lines.Single(x => x.Month == feb).Supply.OpeningStock);
             Assert.Equal(26, annual.Lines.Single(x => x.Month == feb).SuggestedCartons);
             var edit = await Run(planner, $"{Path}/{year.Run.Id}/adjust", Change(feb, 36));
-            Assert.Equal(20, edit.Lines.Single(x => x.Month == feb.AddMonths(1)).PlannedCartons);
+            var manual = edit.Lines.Single(x => x.Month == feb);
+            Assert.False(manual.Recalculated);
+            Assert.Equal(26, manual.PreviousCartons);
+            Assert.Null(manual.PublishedCartons);
+            Assert.Equal(edit.Run.CreatedBy, manual.ModifiedBy);
+            Assert.Equal(edit.Run.CreatedAt, manual.ModifiedAt);
+            var calculated = edit.Lines.Single(x => x.Month == feb.AddMonths(1));
+            Assert.Equal(20, calculated.PlannedCartons);
+            Assert.True(calculated.Recalculated);
+            Assert.Equal(edit.Run.CreatedBy, calculated.ModifiedBy);
+            Assert.Equal(edit.Run.CreatedAt, calculated.ModifiedAt);
+            Assert.Equal(40, edit.Lines.Single(x => x.Month == jan).PublishedCartons);
+            Assert.Null(edit.Lines.Single(x => x.Month == jan).ModifiedAt);
+            clock.Now = clock.Now.AddMinutes(5);
             var secondEdit = await Run(planner, $"{Path}/{edit.Run.Id}/adjust", Change(feb, 37));
+            Assert.Equal(clock.Now, secondEdit.Lines.Single(x => x.Month == feb).ModifiedAt);
+            Assert.Equal(26, secondEdit.Lines.Single(x => x.Month == feb).PreviousCartons);
+            Assert.Equal(clock.Now, secondEdit.Lines.Single(x => x.Month == feb.AddMonths(1)).ModifiedAt);
             Assert.Equal(19, secondEdit.Lines.Single(x => x.Month == feb.AddMonths(1)).PlannedCartons);
             var approved = await Run(admin, $"{Path}/{secondEdit.Run.Id}/approve", new { });
             Assert.Equal(11, approved.Run.ActiveMonths.Length);

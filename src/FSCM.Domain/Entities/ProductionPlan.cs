@@ -27,6 +27,7 @@ public sealed class ProductionPlan
     public Guid? ReviewedByUserId { get; set; }
     public string? ReviewedBy { get; set; }
     public DateTimeOffset? ReviewedAt { get; set; }
+    public DateTimeOffset? PublishedAt { get; set; }
     public string? Reason { get; set; }
     public string? RejectionReason { get; set; }
     public int SkuCount { get; set; }
@@ -55,5 +56,10 @@ public sealed class ProductionPlanLine
     public int SuggestedCartons { get; set; }
     public int PlannedCartons { get; set; }
     public int? PreviousCartons { get; set; }
+    // Frozen effective publication at the start of the proposal, independent of its edit history.
+    public int? PublishedCartons { get; set; }
+    public DateTimeOffset? ModifiedAt { get; set; }
+    public string? ModifiedBy { get; set; }
+    public bool Recalculated { get; set; }
     public int[] DailyCartons { get; set; } = [];
 }

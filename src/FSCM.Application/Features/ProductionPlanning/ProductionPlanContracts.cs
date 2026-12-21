@@ -25,11 +25,13 @@ public sealed record ProductionPlanSummary(Guid Id, string Period, DateOnly Star
     DateOnly HistoryStart, DateOnly HistoryEnd, string Status, int Revision, DateTimeOffset CreatedAt,
     string CreatedBy, string? ReviewedBy, DateTimeOffset? ReviewedAt, string? Reason, string? RejectionReason,
     int SkuCount, int WarehouseCount, long PlannedCartons, DateOnly[] ActiveMonths,
-    int AlgorithmVersion = 1, DateOnly? ForecastAsOf = null, string[]? Warnings = null, bool Blocked = false);
+    int AlgorithmVersion = 1, DateOnly? ForecastAsOf = null, string[]? Warnings = null, bool Blocked = false,
+    DateTimeOffset? PublishedAt = null);
 
 public sealed record ProductionPlanItem(DateOnly Month, DateOnly HistoryMonth, Guid ProductId, string Sku,
     string ProductName, Guid WarehouseId, string WarehouseCode, string WarehouseName, int OrderCount,
-    decimal OrderedCartons, int SuggestedCartons, int PlannedCartons, int? PreviousCartons, int[] DailyCartons);
+    decimal OrderedCartons, int SuggestedCartons, int PlannedCartons, int? PreviousCartons, int[] DailyCartons,
+    int? PublishedCartons, DateTimeOffset? ModifiedAt, string? ModifiedBy, bool Recalculated);
 
 public sealed record ProductionPlanDetail(ProductionPlanSummary Run, ProductionPlanItem[] Lines);
 

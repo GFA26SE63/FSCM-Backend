@@ -3834,6 +3834,9 @@ namespace FSCM.Persistence.Migrations
                     b.Property<string>("PolicyJson")
                         .HasColumnType("jsonb");
 
+                    b.Property<DateTimeOffset?>("PublishedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Reason")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -3915,6 +3918,12 @@ namespace FSCM.Persistence.Migrations
                     b.Property<DateOnly>("HistoryMonth")
                         .HasColumnType("date");
 
+                    b.Property<DateTimeOffset?>("ModifiedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ModifiedBy")
+                        .HasColumnType("text");
+
                     b.Property<int>("OrderCount")
                         .HasColumnType("integer");
 
@@ -3931,6 +3940,12 @@ namespace FSCM.Persistence.Migrations
                     b.Property<string>("ProductName")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<int?>("PublishedCartons")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("Recalculated")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("Sku")
                         .IsRequired()
