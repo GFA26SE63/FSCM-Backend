@@ -95,7 +95,12 @@ public sealed record ConfirmShipmentReceiptData(
     IReadOnlyCollection<string> QrCodes,
     IReadOnlyCollection<ConfirmShipmentReceiptLineData> Lines,
     int ExpectedVersion,
-    string? Note);
+    string? Note,
+    PodInspectionData? Inspection = null);
+
+public sealed record PodInspectionData(IReadOnlyCollection<string> DamagedQrCodes, string? GoodsCustody, string Reason);
+public sealed record ReceiptCartonOption(string QrCode, Guid OrderLineId, Guid BatchId, string Sku, decimal Quantity);
+public sealed record ReceiptInspectionOptions(bool UsesReceiptInvoice, IReadOnlyCollection<ReceiptCartonOption> Cartons);
 
 public sealed record ShipmentReceiptLineResult(
     Guid OrderLineId,

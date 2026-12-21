@@ -14,7 +14,7 @@ using Npgsql;
 
 namespace FSCM.Persistence.Shipments;
 
-public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
+public sealed partial class ShipmentStore(AppDbContext dbContext) : IShipmentStore
 {
     public async Task<BusyTransportResult> ListBusyTransportAsync(CancellationToken ct, Guid actorId, string scopeProfile)
     {

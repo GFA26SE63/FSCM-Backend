@@ -4,12 +4,15 @@ namespace FSCM.Application.Features.Complaints;
 
 public interface IComplaintStore
 {
+    Task<IReadOnlyCollection<ComplaintOrderOption>> ListEligibleOrdersAsync(Guid actor, DateTimeOffset now, CancellationToken ct)
+        => Task.FromResult<IReadOnlyCollection<ComplaintOrderOption>>([]);
     Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken ct) => operation(ct);
     Task<IReadOnlyCollection<ComplaintTarget>> ListTargetsAsync(Guid actor, Guid orderId, DateTimeOffset now, CancellationToken ct);
     Task<ReceiptDiscrepancy> CreateAsync(Guid actorUserId, CreateComplaintData data, DateTimeOffset now, CancellationToken ct);
     Task<IReadOnlyCollection<ComplaintResult>> ListAsync(Guid actorUserId, string role, CancellationToken ct);
     Task<ComplaintResult> ResolveAsync(Guid id, Guid actorUserId, ResolveComplaintData data, DateTimeOffset now, CancellationToken ct);
     Task MarkFinancialAdjustmentAppliedAsync(Guid id, CancellationToken ct);
+    Task<bool> IsEvidenceBlobReferencedAsync(string blobKey, CancellationToken ct) => Task.FromResult(false);
     Task<PendingComplaintHandling[]> ListPendingHandlingAsync(CancellationToken ct) => Task.FromResult(Array.Empty<PendingComplaintHandling>());
     Task<ComplaintResult> CompleteHandlingAsync(Guid id, Guid actor, CompleteRequestHandlingData data, DateTimeOffset now, CancellationToken ct)
         => throw new NotSupportedException();
