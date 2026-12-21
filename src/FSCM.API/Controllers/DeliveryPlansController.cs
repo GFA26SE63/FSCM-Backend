@@ -3,6 +3,8 @@ using FSCM.Application.Features.DeliveryWaves;
 using FSCM.Application.Features.Orders;
 using FSCM.Domain.Authorization;
 using FSCM.Persistence.DeliveryWaves;
+using FSCM.Persistence.DbContexts;
+using FSCM.API.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -11,9 +13,21 @@ namespace FSCM.API.Controllers;
 [ApiController, Authorize, Route("api/v1/orders/{orderId:guid}/delivery-plan")]
 public sealed class DeliveryPlansController(DeliveryPlanningStore plans, IDeliveryPreparationService preparation) : ControllerBase
 {
+    // Get already exposes these issued invoices in the SO delivery-plan response.
+    // Printing that same scoped document must not require a separate Billing grant.
+    [ActionName(nameof(Get))]
+    [HttpGet("invoices/{invoiceId:guid}/print")]
+    public async Task<IActionResult> InvoicePrint(Guid orderId, Guid invoiceId, [FromServices] AppDbContext db, CancellationToken ct)
+    {
+        var document = await ReceiptInvoiceReader.DocumentAsync(db, orderId, invoiceId, Actor(), Role(), ct)
+            ?? throw OrderOperationException.NotFound("Không tìm thấy hóa đơn trong phạm vi truy cập.");
+        return Content(InvoiceHtmlRenderer.Render(document), "text/html; charset=utf-8");
+    }
     [HttpGet]
     public Task<DeliveryPlanResult> Get(Guid orderId, CancellationToken ct) => plans.GetAsync(orderId, Actor(), Role(), ct);
 
+    // Same invoice projection is embedded in Get; use the same live screen/read grant for DO reads.
+    [ActionName(nameof(Get))]
     [HttpGet("billing")]
     public async Task<ActionResult<DeliveryBillingView>> Billing(Guid orderId, CancellationToken ct)
     {
