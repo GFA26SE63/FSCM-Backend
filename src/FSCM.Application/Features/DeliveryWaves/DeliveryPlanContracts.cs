@@ -25,6 +25,7 @@ public sealed record DeliveryWaveResult(Guid Id, int Sequence, Guid? WarehouseId
     public DeliveryWaveBooking Booking { get; init; } = new();
     public string? CancellationReason { get; init; }
 }
+// Status Completed closes delivery coordination; inspect the SO/DO state separately for financial completion.
 public sealed record DeliveryPlanResult(Guid SalesOrderId, bool IsDemandOrder, Guid? ParentSalesOrderId,
     Guid? PlanId, string Status, int Version, string? Note, decimal OrderedQuantity, decimal ReceivedQuantity,
     decimal RemainingQuantity, IReadOnlyCollection<DeliveryWaveResult> Waves)

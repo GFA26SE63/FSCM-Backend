@@ -361,8 +361,14 @@ public sealed class ShipmentStore(AppDbContext dbContext) : IShipmentStore
     public Task SyncDeliveryStatusAsync(Guid root, DateTimeOffset now, CancellationToken ct) =>
         DeliveryWaves.DeliveryBillingReader.SyncPurchaseAsync(dbContext, root, now, ct);
 
-    public Task SettleReceiptAsync(Guid orderId, Guid actor, DateTimeOffset now, CancellationToken ct) =>
-        DeliveryInvoiceWriter.SettleAsync(dbContext, orderId, actor, now, ct);
+    public async Task SettleReceiptAsync(Guid orderId, Guid actor, DateTimeOffset now, CancellationToken ct)
+    {
+        await DeliveryInvoiceWriter.SettleAsync(dbContext, orderId, actor, now, ct);
+        var root = await dbContext.SalesOrderRecords.Where(o => o.Id == orderId)
+            .Select(o => o.ParentSalesOrderId).SingleAsync(ct);
+        if (root.HasValue)
+            await Orders.DemandOrderLifecycle.ReconcileAsync(dbContext, root.Value, actor, now, ct);
+    }
 
     public void AddReceiptLine(ReceiptConfirmationItem line) => dbContext.ReceiptConfirmationItemRecords.Add(line);
     public void AddReceiptQrLabel(ReceiptConfirmationQrLabel qrLabel) =>

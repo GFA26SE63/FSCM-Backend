@@ -31,3 +31,9 @@ Kịch bản trong `DeliveryInvoiceWriterPostgresTests` dùng một SO 30 thùng
 Tổng hóa đơn là 1.386.000 đ cho 17 thùng. Khi retailer đồng ý đóng 13 thùng còn lại, PO thể hiện `ShortClosed`. Chỉ khi đã hoàn tất các DO hợp lệ và xác nhận đủ các khoản hoàn, SO mới chuyển sang `Completed`.
 
 Hóa đơn ở đây phục vụ đối soát nội bộ. Việc phát hành hóa đơn điện tử thuế cần tích hợp riêng.
+
+## Đóng kế hoạch giao và hoàn tất SO
+
+`DeliveryPlan.status = Completed` nghĩa là kế hoạch giao đã đóng: lượng thực nhận cộng phần hủy đã xác nhận phải đủ từng SKU, và mọi DO còn hiệu lực đã giao hoặc hoàn tất. Khi đó nguồn giữ được nhả, cảnh báo xác nhận lại được xóa và các lệnh sửa lịch/giữ nguồn/chuẩn bị bị từ chối. Web và mobile hiển thị “Kế hoạch giao đã đóng”; đây không phải nhãn hoàn tất tài chính của SO.
+
+SO ở `Delivered` trong khi các DO còn chờ thanh toán hoặc giải quyết nghĩa vụ. Chỉ khi mọi DO hợp lệ `Completed`, không còn khiếu nại/hoàn tiền chưa giải quyết, SO mới `Completed`. Không thay đổi lượng thực nhận hoặc khoản phải thu. Đơn cũ dùng chứng từ nhận, đơn có billing agreement dùng hóa đơn POD; không dựng hóa đơn cho đơn cũ. Đồng bộ được chạy trong transaction nhận hàng, khi hoàn tất DO/xử lý hủy phần thiếu và trong sweep để sửa trạng thái cũ; chạy lại không tạo thêm lịch sử hay audit.
