@@ -387,8 +387,9 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                     b.ExpirationDate < today ? "Expired" : "NearExpiry")).ToArray();
             var picks = db.PickingListRecords.AsNoTracking().Where(p => allowedWarehouses.Contains(p.WarehouseId) && p.Status != "Completed");
             var shipments = db.ShipmentRecords.AsNoTracking().Where(s => allowedWarehouses.Contains(s.WarehouseId));
-            var receiptRows = db.GoodsReceiptRecords.AsNoTracking().Where(r => allowedWarehouses.Contains(r.WarehouseId) && r.Status == GoodsReceiptStatuses.Pending);
-                cards.Add(new("receiptPending", "Phiếu nhập chờ xử lý", await receiptRows.CountAsync(ct), "count", "Toàn bộ phiếu còn mở"));
+            var receiptRows = db.WarehouseDocuments.AsNoTracking().Where(r =>
+                allowedWarehouses.Contains(r.WarehouseId) && r.Kind == "Receipt" && r.Status == "Open");
+            cards.Add(new("receiptPending", "Phiếu nhập chờ xử lý", await receiptRows.CountAsync(ct), "count", "Phiếu nhập kho đang kiểm đếm"));
                 cards.Add(new("pickingPending", "Phiếu chờ soạn", await picks.CountAsync(p => p.Status == "Pending", ct), "count", "Kho được phân công"));
                 cards.Add(new("pickingActive", "Phiếu đang soạn", await picks.CountAsync(p => p.Status == "InProgress", ct), "count", "Chưa hoàn tất"));
                 cards.Add(new("nearExpiry", "Hàng cận hạn", inventory.Sum(w => w.NearExpiry), "carton", "Theo ngưỡng cận hạn từng SKU", "warn"));
@@ -447,9 +448,11 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
             work.AddRange(shipmentRows.Select(s => new DashboardWorkItem("shipment", s.Id, s.ShipmentCode,
                 s.Status == "Exception" ? "Shipment ngoại lệ" : s.Status == "Issued" ? "Chờ điều phối giao" : "Sẵn sàng xuất kho", s.Status,
                 s.ExceptionReason ?? "Kiểm tra kho, thanh toán và điều phối", s.CreatedAt, s.Status == "Exception" ? 1 : 2, "/readiness")));
-                var receiptsOpen = await receiptRows.OrderBy(r => r.CreatedAt).Take(WorkItemLimit).Select(r => new { r.Id, r.ReceiptCode, r.Status, r.CreatedAt }).ToArrayAsync(ct);
-                work.AddRange(receiptsOpen.Select(r => new DashboardWorkItem("receipt", r.Id, r.ReceiptCode, "Phiếu nhập còn mở", r.Status,
-                    "Kiểm tra SKU, batch và số lượng nhập", r.CreatedAt, 3, $"/receipts/{Uri.EscapeDataString(r.ReceiptCode)}")));
+            var receiptsOpen = await receiptRows.OrderBy(r => r.CreatedAt).ThenBy(r => r.Id).Take(WorkItemLimit)
+                .Select(r => new { r.Id, r.Code, r.Reason, r.Status, r.CreatedAt }).ToArrayAsync(ct);
+            work.AddRange(receiptsOpen.Select(r => new DashboardWorkItem("receipt", r.Id, r.Code, "Phiếu nhập đang kiểm đếm", r.Status,
+                "Kiểm tra SKU, lô và số lượng nhập", r.CreatedAt, 3,
+                $"/warehouse-inbound/{r.Id}?source={Uri.EscapeDataString(r.Reason)}")));
             var transferArrivals = await db.WarehouseDocuments.AsNoTracking()
                 .Where(d => d.Kind == "Issue" && d.Reason == "Transfer" && d.Status == "Posted"
                     && d.DestinationWarehouseId.HasValue && allowedWarehouses.Contains(d.DestinationWarehouseId.Value)
