@@ -51,7 +51,7 @@ public static class PurchaseOrderCutoffs
 
 public sealed record QueuedPurchaseOrder(Guid OrderId, Guid ActorId, DateTimeOffset QueuedAt, DateTimeOffset CutoffAt);
 public sealed record PurchaseOrderBatchLine(Guid OrderId, string RequestCode, string RetailerName,
-    string Status, string? Failure, decimal ProposedTotal)
+    string Status, string? Failure, decimal ProposedTotal, Guid RunId)
 {
     public string PurchaseOrderCode => RequestCode;
 }
@@ -68,6 +68,7 @@ public interface IPurchaseOrderBatches
     /// <summary>Queued requests submitted up to <paramref name="cutoff"/>, planned as one batch closed at that instant (manual run).</summary>
     Task<QueuedPurchaseOrder[]> ListQueuedAsync(DateTimeOffset cutoff, CancellationToken ct);
     Task<PurchaseOrderBatch[]> ListAsync(CancellationToken ct);
+    Task<AllocationAttemptTrace> TraceAsync(Guid runId, CancellationToken ct);
     Task<string[]> GetCutoffTimesAsync(CancellationToken ct);
     Task<int> ApproveAsync(DateTimeOffset cutoff, Guid actor, CancellationToken ct);
 }

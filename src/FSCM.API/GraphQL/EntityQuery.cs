@@ -360,7 +360,7 @@ public sealed class EntityQuery(EntityQueryAccess access)
     [UsePaging(typeof(DomainEntityObjectType<ProductPrice>), ConnectionName = "EntityProductPrices", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<ProductPrice> ProductPrices([Service] IEntityQueryService source) => source.Query<ProductPrice>(access);
 
-    [UsePaging(typeof(DomainEntityObjectType<AllocationRun>), ConnectionName = "EntityAllocationRuns", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
+    [UsePaging(typeof(DomainEntityObjectType<AllocationRun>), ConnectionName = "EntityAllocationRuns", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering<AllocationRunFilterInput>, UseSorting<AllocationRunSortInput>]
     public IQueryable<AllocationRun> AllocationRuns([Service] IEntityQueryService source) => source.Query<AllocationRun>(access);
     [UsePaging(typeof(DomainEntityObjectType<AllocationRunOrder>), ConnectionName = "EntityAllocationRunOrders", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<AllocationRunOrder> AllocationRunOrders([Service] IEntityQueryService source) => source.Query<AllocationRunOrder>(access);
@@ -475,7 +475,8 @@ public sealed class EntityQuery(EntityQueryAccess access)
     [UsePaging(typeof(DomainEntityObjectType<Notification>), ConnectionName = "EntityNotifications", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<Notification> Notifications([Service] IEntityQueryService source) => source.Query<Notification>(access);
     [UsePaging(typeof(DomainEntityObjectType<AuditLog>), ConnectionName = "EntityAuditLogs", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
-    public IQueryable<AuditLog> AuditLogs([Service] IEntityQueryService source) => source.Query<AuditLog>(access);
+    public IQueryable<AuditLog> AuditLogs([Service] IEntityQueryService source) =>
+        source.Query<AuditLog>(access).Where(entry => entry.Action != Application.Features.DeliveryWaves.DeliveryPlanningTrace.Action);
     [UsePaging(typeof(DomainEntityObjectType<RetailerLoyalty>), ConnectionName = "EntityRetailerLoyalties", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]
     public IQueryable<RetailerLoyalty> RetailerLoyalties([Service] IEntityQueryService source) => source.Query<RetailerLoyalty>(access);
     [UsePaging(typeof(DomainEntityObjectType<LoyaltyTransaction>), ConnectionName = "EntityLoyaltyTransactions", DefaultPageSize = 50, MaxPageSize = int.MaxValue, IncludeTotalCount = true, RequirePagingBoundaries = false), UseProjection, UseFiltering, UseSorting]

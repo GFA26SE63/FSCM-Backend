@@ -2,8 +2,15 @@ using FSCM.Domain.Allocation;
 
 namespace FSCM.Application.Features.DeliveryWaves;
 
+public sealed record DeliveryDemandBalance(decimal Ordered, decimal Consumed, decimal Cancelled, decimal ProposedCancellation)
+{
+    public decimal Remaining => Math.Max(0, Ordered - Consumed - Cancelled - ProposedCancellation);
+}
 public sealed record DeliveryDemand(Guid ProductId, decimal Quantity, string? Sku = null, int ShelfLifeHours = 0,
-    decimal MinimumLifeRatio = 0, int? MinimumLifeHours = null);
+    decimal MinimumLifeRatio = 0, int? MinimumLifeHours = null)
+{
+    public DeliveryDemandBalance? Balance { get; init; }
+}
 public sealed record DeliverySupply(string Key, Guid ProductId, Guid WarehouseId, decimal Quantity,
     DateOnly? AvailableDate, string Kind, DateOnly? UsableThroughDate = null)
 {

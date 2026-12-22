@@ -139,7 +139,10 @@ public sealed class RealTimeAllocationService(
             ? await store.BillingPricesAsync(orderId, cancellationToken) : [];
         var weights = await policy.WeightsAsync(cancellationToken);
         var activeEngine = new AllocationEngine(weights);
-        var trace = new List<AllocationLineAudit>();
+        var trace = new List<AllocationRunLineAudit>();
+        var allocations = new List<AllocationPriceAudit>();
+        var audit = new AllocationRunAudit(weights, trace, allocations,
+            isOrderRequest ? context.Order.UpdatedAt : null, locked.Length > 0);
         var run = new AllocationRun
         {
             Id = Guid.NewGuid(), RunCode = $"ALT-{context.Order.OrderCode}-{context.NextAttemptNumber:00}",
@@ -158,13 +161,19 @@ public sealed class RealTimeAllocationService(
             item => Math.Max(0, item.IssuableQuantityAt(now) - (item.IncludesTentativeClaims ? 0 : planned.GetValueOrDefault(item.Batch.Id))));
         foreach (var line in context.Lines.OrderBy(item => item.LineNumber))
         {
-            var productCandidates = context.Candidates
-                .Where(item => item.Product.Id == line.ProductId && remainingByBatch[item.Batch.Id] > 0m)
-                .ToArray();
+            var positions = context.Candidates.Where(item => item.Product.Id == line.ProductId).ToArray();
+            var productCandidates = positions.Where(item => remainingByBatch[item.Batch.Id] > 0m).ToArray();
+            var excluded = positions.Where(item => remainingByBatch[item.Batch.Id] == 0m)
+                .Select(item => new AllocationFilterTrace(item.Batch.Id, item.Batch.BatchCode,
+                    item.Warehouse.Id, item.Warehouse.Code, AllocationFilterStage.Pool, false,
+                    AllocationFilterReason.NoRemainingQuantity, AvailableQuantity: 0,
+                    ExpiresAt: BatchExpiration.ExclusiveEnd(item.Batch.ExpirationDate))).ToList();
             if (productCandidates.Length == 0)
             {
-                trace.Add(new(line.Id, line.SkuSnapshot, [], []));
-                run.AlgorithmSettings = JsonSerializer.Serialize(new AllocationAudit(weights, trace), AllocationAudit.JsonOptions);
+                trace.Add(new(line.Id, line.SkuSnapshot, [], [], null, excluded,
+                    line.OrderedQuantity, line.MlorSourceScope, line.MlorMinimumLifeRatio, line.MlorMinimumLifeHours,
+                    context.Order.RequestedDeliveryDate, null, line.OrderedQuantity));
+                run.AlgorithmSettings = JsonSerializer.Serialize(audit, AllocationAudit.JsonOptions);
                 await MarkOutOfStockAsync(context, run, actorUserId, now,
                     $"Không có tồn kho khả dụng cho {line.SkuSnapshot}", cancellationToken);
                 return;
@@ -172,7 +181,17 @@ public sealed class RealTimeAllocationService(
 
             var quote = locked.FirstOrDefault(x => x.ProductId == line.ProductId);
             var terms = quote is null ? null : DeliveryPriceRules.Read(quote.PolicyJson);
-            var candidates = (await policy.CandidatesAsync(context.Order.RetailerId, productCandidates, now, cancellationToken))
+            var routed = await policy.CandidatesAsync(context.Order.RetailerId, productCandidates, now, cancellationToken);
+            foreach (var item in routed.Where(c => !c.EstimatedArrivalAt.HasValue || activeEngine.IsOutsideServiceRadius(c)))
+            {
+                var beyondRadius = item.DistanceMeters > weights.MaximumDistanceMeters;
+                excluded.Add(new(item.BatchId, item.BatchCode, item.WarehouseId, item.WarehouseCode,
+                    AllocationFilterStage.Distance, false, beyondRadius ? AllocationFilterReason.OutsideServiceRadius
+                        : AllocationFilterReason.RouteUnavailable,
+                    item.EstimatedArrivalAt, AvailableQuantity: remainingByBatch[item.BatchId],
+                    DistanceMeters: item.DistanceMeters > 0 ? item.DistanceMeters : null, ExpiresAt: item.ExpiresAt));
+            }
+            var candidates = routed
                 .Where(c => c.EstimatedArrivalAt.HasValue && !activeEngine.IsOutsideServiceRadius(c))
                 .Select(c => c with { AvailableQuantity = remainingByBatch[c.BatchId] })
                 // Preserve distance and feasibility checks. An early route must not hide an
@@ -188,10 +207,12 @@ public sealed class RealTimeAllocationService(
             // Each Delivery row holds the quantity used for this line before any of its reservations.
             trace.Add(new(line.Id, line.SkuSnapshot,
                 result.FilterTrace.Where(item => item.Stage == AllocationFilterStage.Delivery).ToArray(),
-                result.ScoreTrace, totalShelfLifeHours));
-            run.AlgorithmSettings = JsonSerializer.Serialize(new AllocationAudit(weights, trace), AllocationAudit.JsonOptions);
+                result.ScoreTrace, totalShelfLifeHours, excluded, line.OrderedQuantity, line.MlorSourceScope,
+                line.MlorMinimumLifeRatio, line.MlorMinimumLifeHours, context.Order.RequestedDeliveryDate,
+                result.RequiredShelfLifeHours, result.ShortageQuantity));
             if (!result.IsFullyAllocated)
             {
+                run.AlgorithmSettings = JsonSerializer.Serialize(audit, AllocationAudit.JsonOptions);
                 await MarkOutOfStockAsync(context, run, actorUserId, now,
                     $"Thiếu {result.ShortageQuantity:0.###} thùng cho {line.SkuSnapshot}", cancellationToken);
                 return;
@@ -275,6 +296,9 @@ public sealed class RealTimeAllocationService(
                 PricedAt = now
             };
             store.AddAllocation(allocation);
+            allocations.Add(new(row.Line.Id, row.Decision.BatchId, row.Decision.BatchCode, row.Decision.WarehouseCode,
+                row.Decision.Quantity, allocation.UnitPrice, priced.BaseNetUnitPrice, priced.ShelfLifeDiscountPerUnit,
+                allocation.GrossAmount, allocation.DiscountAmount, allocation.NetAmount, allocation.PricingExplanation));
             if (isOrderRequest) continue;
             store.AddReservation(new Reservation { Id = Guid.NewGuid(), AllocationId = allocation.Id, BatchId = allocation.BatchId, Quantity = allocation.AllocatedQuantity, Status = ReservationStatuses.Active, ReservedAt = now });
             store.AddTransaction(new InventoryTransaction { Id = Guid.NewGuid(), BatchId = allocation.BatchId, WarehouseId = allocation.WarehouseId, ProductId = row.Line.ProductId, CreatedByUserId = actorUserId, TransactionType = InventoryTransactionTypes.OrderReserve, SourceType = InventoryTransactionSourceTypes.Allocation, SourceId = allocation.Id, ReferenceCode = run.RunCode, ReservedQuantityDelta = allocation.AllocatedQuantity, PhysicalQuantityAfter = candidate.Balance.PhysicalQuantity, ReservedQuantityAfter = candidate.Balance.ReservedQuantity, AvailableQuantityAfter = candidate.Balance.AvailableQuantity, Note = "Đặt trước tồn kho tự động theo SO", OccurredAt = now });
@@ -303,6 +327,7 @@ public sealed class RealTimeAllocationService(
                 .Max(item => item.Decision.EstimatedArrivalAt);
         }
 
+        run.AlgorithmSettings = JsonSerializer.Serialize(audit, AllocationAudit.JsonOptions);
         context.Order.SubtotalAmount = context.Lines.Sum(item => item.GrossAmount);
         context.Order.DiscountAmount = context.Lines.Sum(item => item.DiscountAmount);
         context.Order.FinalAmount = context.Lines.Sum(item => item.NetAmount);

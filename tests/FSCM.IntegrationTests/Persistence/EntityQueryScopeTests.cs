@@ -13,6 +13,17 @@ namespace FSCM.IntegrationTests.Persistence;
 public sealed class EntityQueryScopeTests
 {
     [Fact]
+    public void Generic_audit_log_queries_exclude_delivery_run_evidence()
+    {
+        using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql("Host=127.0.0.1;Database=unused;Username=unused").Options);
+        var access = new EntityQueryAccess(Guid.NewGuid(), SystemRoles.Admin, IdentityScope.Empty);
+        var query = new FSCM.API.GraphQL.EntityQuery(access);
+        var sql = query.AuditLogs(new EntityQueryService(db)).ToQueryString();
+        Assert.Contains("<> 'DeliveryPlanningTrace'", sql);
+    }
+
+    [Fact]
     public void Every_mapped_graphql_entity_connection_has_ordering_before_offset_paging()
     {
         using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()

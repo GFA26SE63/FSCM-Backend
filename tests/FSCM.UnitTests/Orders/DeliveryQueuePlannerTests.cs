@@ -9,6 +9,14 @@ public sealed class DeliveryQueuePlannerTests
     private static readonly DateOnly Today = new(2026, 12, 12);
     private static readonly DateTimeOffset Received = new(2026, 12, 12, 8, 0, 0, TimeSpan.FromHours(7));
     private static DeliverySupply Stock(decimal quantity) => new("stock", Product, Warehouse, quantity, Today, "Inventory");
+
+    [Theory]
+    [InlineData(25, 5, 3, 2, 15)]
+    [InlineData(25, 20, 4, 2, 0)]
+    public void Remaining_demand_deducts_DO_claims_and_both_cancellation_states(int ordered, int consumed,
+        int cancelled, int proposed, int expected) =>
+        Assert.Equal(expected, new DeliveryDemandBalance(ordered, consumed, cancelled, proposed).Remaining);
+
     private static DeliveryQueueOrder Order(int sequence, decimal quantity, DeliverySupply[] supply) =>
         new(Guid.Parse($"00000000-0000-0000-0000-{sequence:000000000000}"), Received.AddSeconds(sequence), $"SO-{sequence:000}",
             [new(Product, quantity)], supply);
@@ -24,6 +32,8 @@ public sealed class DeliveryQueuePlannerTests
         Assert.Equal(new decimal[] { 0, 10, 20, 10, 0 }, result.Select(x => x.Deliveries.Where(p => p.SourceKey == "tomorrow").Sum(p => p.Quantity)));
         Assert.Equal(new decimal[] { 0, 0, 0, 10, 20 }, result.Select(x => x.Deliveries.Where(p => p.SourceKey == "day2").Sum(p => p.Quantity)));
         Assert.Equal(100, result.Sum(x => x.Deliveries.Sum(p => p.Quantity)));
+        Assert.Equal(new decimal[] { 30, 10, 0, 0, 0 },
+            result.Select(x => x.Available.Single(s => s.Key == "stock").Quantity));
     }
 
     [Fact]
@@ -75,6 +85,25 @@ public sealed class DeliveryQueuePlannerTests
         { Demand = [new(Product, 10, "SKU", 90 * 24, 0.1m)] };
         var result = DeliveryQueuePlanner.Propose([order], []);
         Assert.Equal($"Inventory:{early}", Assert.Single(result[0].Deliveries).SourceKey);
+        var compared = Assert.Single(result[0].Selections);
+        Assert.Equal(10, compared.Quantity);
+        Assert.Equal(2, compared.Scores.Count);
+        Assert.Equal(early, Assert.Single(compared.Scores, s => s.Selected).BatchId);
+        Assert.Equal(late, Assert.Single(compared.Scores, s => !s.Selected).BatchId);
+    }
+
+    [Fact]
+    public void Discarded_manual_proposals_do_not_duplicate_scores_in_final_trace()
+    {
+        var source = Stock(10) with { Candidate = new(Guid.NewGuid(), "A", Warehouse, "WH",
+            Received.AddDays(10), 10, 5000, Received.AddHours(3), Today) };
+        DeliveryDemand line = new(Product, 10, "SKU", 90 * 24, 0.1m);
+        var order = Order(1, 10, [source]) with { Demand = [line], ManualWaves = [
+            new(Guid.NewGuid(), Warehouse, Today, [line with { Quantity = 5 }]),
+            new(Guid.NewGuid(), Guid.NewGuid(), Today, [line with { Quantity = 5 }])] };
+        var result = Assert.Single(DeliveryQueuePlanner.Propose([order], []));
+        Assert.Equal(10, Assert.Single(result.Selections).Quantity);
+        Assert.Null(Assert.Single(result.Deliveries).GroupId);
     }
 
 
