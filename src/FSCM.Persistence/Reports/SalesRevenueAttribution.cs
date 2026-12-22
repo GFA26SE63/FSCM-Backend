@@ -12,7 +12,7 @@ internal sealed class SalesRevenueAttributionRow
     public Guid SalesGroupId { get; set; }
 }
 
-/// <summary>Historical sales credit shared by dashboard, KPI and revenue ranking.</summary>
+/// <summary>Historical Sales identity shared by dashboard, KPI, ranking and financial report display.</summary>
 internal static class SalesRevenueAttribution
 {
     internal static IQueryable<SalesRevenueAttributionRow> Read(AppDbContext db) =>
