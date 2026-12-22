@@ -6,6 +6,7 @@ using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
+using FSCM.Persistence.Reports;
 using Microsoft.EntityFrameworkCore;
 
 namespace FSCM.Persistence.Dashboard;
@@ -13,17 +14,16 @@ namespace FSCM.Persistence.Dashboard;
 public sealed class DashboardStore(AppDbContext db) : IDashboardStore
 {
     private static readonly TimeSpan Vietnam = TimeSpan.FromHours(7);
-    private sealed record CompletedRow(Guid Id, Guid CreatorId, Guid GroupId, Guid RetailerId,
-        string CreatorRole, decimal Amount, DateOnly Date);
+    private sealed record CompletedRow(Guid Id, Guid? SalesUserId, Guid GroupId, Guid RetailerId,
+        decimal Amount, DateOnly Date);
     private sealed record CollectionRow(DateTimeOffset At, decimal Amount);
     /// <summary>Settable members so EF can keep composing (joins, sums) on top of the projection.</summary>
     private sealed class RecognizedRow
     {
         public Guid Id { get; set; }
-        public Guid CreatedByUserId { get; set; }
+        public Guid? SalesUserId { get; set; }
         public Guid SalesGroupId { get; set; }
         public Guid RetailerId { get; set; }
-        public string CreatorRole { get; set; } = "";
         public decimal Amount { get; set; }
         public DateTimeOffset? At { get; set; }
         public DateOnly? Delivered { get; set; }
@@ -40,24 +40,24 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
     /// Completed orders recognised in [start, end): by completion time, else delivered date, else
     /// server-received time (older orders without completion history).
     /// </summary>
-    private IQueryable<RecognizedRow> Recognized(IQueryable<SalesOrder> orders,
+    private IQueryable<RecognizedRow> Recognized(IQueryable<SalesRevenueAttributionRow> orders,
         DateTimeOffset start, DateTimeOffset end, DateOnly periodFrom, DateOnly periodTo)
     {
         var completionDates = db.OrderStatusHistoryRecords.AsNoTracking().Where(h => h.ToStatus == OrderStatuses.Completed)
             .GroupBy(h => h.SalesOrderId).Select(g => new { Id = g.Key, At = (DateTimeOffset?)g.Max(h => h.ChangedAt) });
-        return from order in orders.Where(o => o.Status == OrderStatuses.Completed)
+        return from attribution in orders.Where(o => o.Order.Status == OrderStatuses.Completed)
+            let order = attribution.Order
             join payment in db.PaymentRecords.AsNoTracking() on order.Id equals payment.SalesOrderId into paymentRows
             from payment in paymentRows.DefaultIfEmpty()
             join date in completionDates on order.Id equals date.Id into dateRows
             from date in dateRows.DefaultIfEmpty()
-            join creator in db.UserAccountRecords.AsNoTracking() on order.CreatedByUserId equals creator.Id
             where date.At != null ? date.At >= start && date.At < end :
                 payment != null && payment.DeliveredDate != null ? payment.DeliveredDate >= periodFrom && payment.DeliveredDate <= periodTo :
                 order.ServerReceivedAt >= start && order.ServerReceivedAt < end
             select new RecognizedRow
             {
-                Id = order.Id, CreatedByUserId = order.CreatedByUserId, SalesGroupId = order.SalesGroupId,
-                RetailerId = order.RetailerId, CreatorRole = creator.Role,
+                Id = order.Id, SalesUserId = attribution.SalesUserId, SalesGroupId = attribution.SalesGroupId,
+                RetailerId = order.RetailerId,
                 Amount = payment != null ? payment.AdjustedAmount : order.FinalAmount,
                 At = date.At, Delivered = payment == null ? (DateOnly?)null : payment.DeliveredDate,
                 ServerReceivedAt = order.ServerReceivedAt
@@ -156,15 +156,18 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
         if (!keeper)
         {
             statuses = await periodOrders.GroupBy(o => o.Status).Select(g => new DashboardStatus(g.Key, g.Count())).ToArrayAsync(ct);
-            var recognizedQuery = Recognized(orders, start, end, periodFrom, periodTo);
+            // Financial credit follows the order's historical Sales/group snapshot,
+            // independently of the current group used by operational order queues.
+            var revenueOrders = SalesRevenueAttribution.Read(db).Where(o => allowedGroups.Contains(o.SalesGroupId));
+            var recognizedQuery = Recognized(revenueOrders, start, end, periodFrom, periodTo);
             var recognized = await recognizedQuery.ToArrayAsync(ct);
             // Same-length period immediately before, for the comparison shown on the revenue tiles.
             var span = periodTo.DayNumber - periodFrom.DayNumber + 1;
             var previousFrom = periodFrom.AddDays(-span); var previousTo = periodFrom.AddDays(-1);
-            var previousAmounts = await Recognized(orders, start.AddDays(-span), start, previousFrom, previousTo)
+            var previousAmounts = await Recognized(revenueOrders, start.AddDays(-span), start, previousFrom, previousTo)
                 .Select(r => r.Amount).ToArrayAsync(ct);
             var previous = new { Count = previousAmounts.Length, Amount = previousAmounts.Sum() };
-            completed = recognized.Select(r => new CompletedRow(r.Id, r.CreatedByUserId, r.SalesGroupId, r.RetailerId, r.CreatorRole,
+            completed = recognized.Select(r => new CompletedRow(r.Id, r.SalesUserId, r.SalesGroupId, r.RetailerId,
                 r.Amount, r.At.HasValue ? DateOnly.FromDateTime(r.At.Value.ToOffset(Vietnam).DateTime) :
                     r.Delivered ?? DateOnly.FromDateTime(r.ServerReceivedAt.ToOffset(Vietnam).DateTime))).ToArray();
             if (recognized.Any(r => !r.At.HasValue)) notes.Add("Một số đơn cũ thiếu lịch sử hoàn tất: dùng ngày giao/ngày tiếp nhận theo quy tắc báo cáo hiện tại.");
@@ -210,7 +213,7 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                 join groupRow in db.SalesGroupRecords.AsNoTracking() on member.SalesGroupId equals groupRow.Id
                 where member.IsActive && person.IsActive && person.Role == SystemRoles.Sales && allowedGroups.Contains(groupRow.Id)
                 select new { person.Id, person.FullName, GroupId = groupRow.Id, groupRow.Code }).Distinct().ToArrayAsync(ct);
-            team = roster.Select(p => { var rows = completed.Where(o => o.CreatorId == p.Id && o.GroupId == p.GroupId).ToArray();
+            team = roster.Select(p => { var rows = completed.Where(o => o.SalesUserId == p.Id && o.GroupId == p.GroupId).ToArray();
                 return new DashboardSalesPerson(p.Id, p.FullName, p.GroupId, p.Code, rows.Length, rows.Select(o => o.RetailerId).Distinct().Count(), rows.Sum(o => o.Amount)); })
                 .OrderByDescending(p => p.Revenue).ThenBy(p => p.Name).ToArray();
             unattributed = completed.Sum(o => o.Amount) - team.Sum(s => s.Revenue);
