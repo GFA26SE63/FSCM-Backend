@@ -126,6 +126,22 @@ public sealed class QueuedDeliveryPlanningPostgresTests
             Assert.Equal(new[] { 2, 5 }, runIds.GroupBy(x => x).Select(g => g.Count()).Order());
             Assert.All(await db.DeliveryPlans.Where(x => allIds.Contains(x.SalesOrderId)).ToArrayAsync(), p => { Assert.Null(p.ApprovedAt); Assert.Null(p.ConfirmedAt); });
         });
+        Task<DeliveryPlanningTrace?> History(Guid? runId = null) =>
+            Call<DeliveryPlanningStore, DeliveryPlanningTrace?>(s => s.ReadPlanningTraceAsync(roots[4].Id, runId, op, SystemRoles.Operator, default));
+        var original = Assert.IsType<DeliveryPlanningTrace>(await History());
+        Assert.Single(original.Attempts);
+        Assert.Equal(20, original.Deliveries.Sum(d => d.SourceKind == "Production" ? d.Quantity : 0));
+        forecast.Supply = [];
+        clock.Now = clock.Now.AddMinutes(1);
+        Assert.True(await Run() > 0);
+        var updated = Assert.IsType<DeliveryPlanningTrace>(await History());
+        Assert.Equal(2, updated.Attempts.Count);
+        Assert.Equal(updated.RunId, updated.Attempts[0].RunId);
+        Assert.Equal(original.RunId, updated.Attempts[1].RunId);
+        Assert.Equal("Unscheduled", Assert.Single(updated.Deliveries).SourceKind);
+        var replay = Assert.IsType<DeliveryPlanningTrace>(await History(original.RunId));
+        Assert.Equal(original.Deliveries.ToArray(), replay.Deliveries.ToArray());
+        Assert.Equal(original.Sources.ToArray(), replay.Sources.ToArray());
     }
 
     private sealed class MutableClock(DateTimeOffset now) : TimeProvider

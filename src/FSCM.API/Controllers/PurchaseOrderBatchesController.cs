@@ -13,6 +13,10 @@ public sealed class PurchaseOrderBatchesController(IPurchaseOrderBatches batches
     [HttpGet]
     public Task<PurchaseOrderBatch[]> List(CancellationToken ct) => batches.ListAsync(ct);
 
+    /// <summary>Saved evidence for a specific allocation attempt, including real-time execution orders.</summary>
+    [HttpGet("{runId:guid}/trace")]
+    public Task<AllocationAttemptTrace> Trace(Guid runId, CancellationToken ct) => batches.TraceAsync(runId, ct);
+
     [HttpGet("schedule")]
     public Task<string[]> Schedule(CancellationToken ct) => batches.GetCutoffTimesAsync(ct);
 

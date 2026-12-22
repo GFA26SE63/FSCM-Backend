@@ -190,6 +190,85 @@ public sealed class AllocationRunPlanningReport5Tests
         Assert.Equal(1m, score.CoverageScore);
     }
 
+    [Fact]
+    public async Task Trace_records_inputs_eliminations_and_priced_lots_without_changing_order_detail()
+    {
+        var fixture = new Fixture([0m, 25m, 20m, 6m, 8m, 20m],
+            distances: [1_000m, 30_001m, null, 30_000m, 1_000m, 1_000m], expiredBatchIndex: 5);
+        fixture.Order.OrderCode = "YC-PLANNING";
+        fixture.Order.RequestedDeliveryDate = new DateOnly(2026, 11, 19);
+        var planner = (IPurchaseOrderPlanner)fixture.Service;
+        await planner.PlanPurchaseOrderAsync(fixture.Order.Id, fixture.ActorId, AcceptedAt.AddMinutes(30), default);
+        var run = Assert.Single(fixture.Store.Runs);
+        var audit = Assert.IsType<AllocationRunAudit>(AllocationRunAudit.Read(run.AlgorithmSettings));
+
+        Assert.Equal(AcceptedAt, audit.QueuedAt);
+        Assert.False(audit.LockedPricing);
+        var line = Assert.Single(audit.Lines);
+        Assert.Equal(10m, line.OrderedQuantity);
+        Assert.Equal(0.25m, line.MlorRatio);
+        Assert.Equal(180m, line.RequiredShelfLifeHours);
+        Assert.Equal(0m, line.ShortageQuantity);
+        Assert.Equal(fixture.Order.RequestedDeliveryDate, line.DeliveryDeadline);
+        Assert.NotNull(line.Excluded);
+        Assert.Equal(4, line.Excluded.Count);
+        Assert.Contains(line.Excluded, item => item.Reason == AllocationFilterReason.OutsideServiceRadius &&
+            item.DistanceMeters == 30_001m);
+        Assert.Contains(line.Excluded, item => item.Reason == AllocationFilterReason.RouteUnavailable &&
+            item.DistanceMeters is null);
+        Assert.Contains(line.Excluded, item => item.Reason == AllocationFilterReason.NoRemainingQuantity &&
+            item.ExpiresAt < run.StartedAt);
+        Assert.Equal(2, line.Filters.Count);
+        Assert.All(line.Filters, item => Assert.True(item.ExpiresAt > run.StartedAt));
+        Assert.Equal(2, line.Scores.Count(item => item.Selected));
+        Assert.NotNull(audit.Allocations);
+        Assert.Equal(2, audit.Allocations.Count);
+        Assert.Equal(10m, audit.Allocations.Sum(item => item.Quantity));
+        Assert.Equal(1_000_000m, audit.Allocations.Sum(item => item.NetAmount));
+        Assert.Empty(fixture.Store.Reservations);
+        var detail = Assert.IsType<AllocationAudit>(AllocationAudit.Read(run.AlgorithmSettings));
+        Assert.Equal(line.Filters, Assert.Single(detail.Lines).Filters);
+        var originalProjection = System.Text.Json.JsonSerializer.Serialize(detail, AllocationAudit.JsonOptions);
+        Assert.DoesNotContain("excluded", originalProjection);
+        Assert.DoesNotContain("allocations", originalProjection);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Shortages_retain_attempted_scores_but_no_priced_allocations(bool secondLineMissing)
+    {
+        var fixture = new Fixture([secondLineMissing ? 10m : 9m], includeUnfulfillableSecondLine: secondLineMissing);
+        await fixture.Service.AllocateAsync(fixture.Order.Id, fixture.ActorId, default);
+        var run = Assert.Single(fixture.Store.Runs);
+        Assert.Equal(AllocationRunStatuses.OutOfStock, run.Status);
+        var audit = Assert.IsType<AllocationRunAudit>(AllocationRunAudit.Read(run.AlgorithmSettings));
+        Assert.Null(audit.QueuedAt);
+        Assert.NotNull(audit.Allocations);
+        Assert.Empty(audit.Allocations);
+        Assert.True(Assert.Single(audit.Lines[0].Scores).Selected);
+        Assert.Equal(1m, audit.Lines[^1].ShortageQuantity);
+        Assert.Empty(fixture.Store.Allocations);
+    }
+
+    [Fact]
+    public void Legacy_audit_does_not_invent_missing_quantities_prices_or_exclusions()
+    {
+        var legacy = AllocationRunAudit.Read("""
+            {"weights":{"shelfLife":0.7,"distance":0.2,"coverage":0.1,"maximumDistanceMeters":30000},
+             "lines":[{"lineId":"99999999-1111-1111-1111-222222222222","sku":"ABC","filters":[],"scores":[]}]}
+            """);
+        Assert.NotNull(legacy);
+        Assert.Equal(.7m, legacy.Weights.ShelfLife);
+        var line = Assert.Single(legacy.Lines);
+        Assert.Null(line.Excluded);
+        Assert.Null(line.OrderedQuantity);
+        Assert.Null(line.ShortageQuantity);
+        Assert.Null(legacy.Allocations);
+        Assert.Null(AllocationRunAudit.Read("{}"));
+        Assert.Null(AllocationRunAudit.Read("{"));
+    }
+
     private sealed class Fixture
     {
         public Guid ActorId { get; } = Guid.NewGuid();

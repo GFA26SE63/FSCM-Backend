@@ -83,6 +83,8 @@ public sealed class ManualDeliveryPlanningPostgresTests
         }
         Task<DeliveryPlanResult> Plan(Guid id) => Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.GetAsync(id, op, SystemRoles.Operator, default));
         Task<int> Run() => Call<DeliveryPlanningStore, int>(s => s.ReconcileAsync(default));
+        Task<DeliveryPlanningTrace?> Trace(Guid id, Guid? runId = null, string role = SystemRoles.Operator) =>
+            Call<DeliveryPlanningStore, DeliveryPlanningTrace?>(s => s.ReadPlanningTraceAsync(id, runId, op, role, default));
         // A later SO already has a proposal (e.g. captured under an older cutoff configuration).
         // Early allocation must protect it while respecting FCFS among the still-queued prefix.
         forecast.Supply = [new(day1, product, warehouse, 20, today.AddDays(1)) { Version = 1, ProductionDate = today.AddDays(0) }];
@@ -96,6 +98,13 @@ public sealed class ManualDeliveryPlanningPostgresTests
         Assert.Equal(1, await Run());
         var protectedPlan = await Plan(protectedOrder.Id);
         var queued = await Plan(selected.Id);
+        Assert.Null(await Trace(selected.Id));
+        var cutoffTrace = Assert.IsType<DeliveryPlanningTrace>(await Trace(protectedOrder.Id));
+        Assert.False(cutoffTrace.ManualRun);
+        Assert.Equal(new DeliveryDemandBalance(40, 0, 0, 0), Assert.Single(cutoffTrace.Demand).Balance);
+        Assert.Equal(30, cutoffTrace.Selections.SelectMany(s => s.Scores).Sum(x => x.SelectedQuantity));
+        Assert.Equal("forbidden", (await Assert.ThrowsAsync<OrderOperationException>(() =>
+            Trace(protectedOrder.Id, role: SystemRoles.Retailer))).Code);
         Task<DeliveryPlanResult> Allocate(string role = SystemRoles.Admin, int? version = null) =>
             Call<DeliveryPlanningStore, DeliveryPlanResult>(s => s.AllocateNowAsync(selected.Id, version ?? queued.Version,
                 role == SystemRoles.Admin ? admin : op, role, default));
@@ -154,6 +163,17 @@ public sealed class ManualDeliveryPlanningPostgresTests
         Assert.Equal(0, Qty(result, "Inventory"));
         Assert.Equal(0, Qty(result, "Production"));
         Assert.Equal(20, Qty(result, "Unscheduled"));
+        var firstTrace = Assert.IsType<DeliveryPlanningTrace>(await Trace(first.Id));
+        var selectedTrace = Assert.IsType<DeliveryPlanningTrace>(await Trace(selected.Id, firstTrace.RunId));
+        Assert.True(selectedTrace.ManualRun);
+        Assert.Equal(2, selectedTrace.PriorityRank);
+        Assert.Equal(5, selectedTrace.OrderCount);
+        Assert.Equal(result.Version, Assert.Single(selectedTrace.Attempts).Version);
+        Assert.Equal(10, firstTrace.Sources.Single(s => s.Kind == "Production").AvailableQuantity);
+        Assert.Equal(0, selectedTrace.Sources.Single(s => s.Kind == "Production").AvailableQuantity);
+        Assert.Equal("Unscheduled", Assert.Single(selectedTrace.Deliveries).SourceKind);
+        Assert.Equal("not_found", (await Assert.ThrowsAsync<OrderOperationException>(() =>
+            Trace(selected.Id, cutoffTrace.RunId))).Code);
         foreach (var root in new[] { first, selected, later, extra1, extra2 })
         {
             var planned = await Plan(root.Id);

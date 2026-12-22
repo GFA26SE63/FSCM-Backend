@@ -332,11 +332,15 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
         var proposed = includeProposed && trackedPlan is not null ? ProposedCancellations(trackedPlan) : [];
         var productIds = demand.Select(x => x.ProductId).ToArray();
         var products = await db.ProductRecords.Where(x => productIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.ShelfLifeHours, ct);
-        return demand.Select(x => new DeliveryDemand(x.ProductId,
-            Math.Max(0, x.OrderedQuantity - consumed.Where(c => c.ProductId == x.ProductId).Sum(c => c.Quantity)
-                - cancelled.Where(c => c.ProductId == x.ProductId).Sum(c => c.Quantity)
-                - proposed.Where(c => c.ProductId == x.ProductId).Sum(c => c.Quantity)),
-            x.SkuSnapshot, products[x.ProductId], x.MlorMinimumLifeRatio, x.MlorMinimumLifeHours)).ToArray();
+        return demand.Select(x =>
+        {
+            var balance = new DeliveryDemandBalance(x.OrderedQuantity,
+                consumed.Where(c => c.ProductId == x.ProductId).Sum(c => c.Quantity),
+                cancelled.Where(c => c.ProductId == x.ProductId).Sum(c => c.Quantity),
+                proposed.Where(c => c.ProductId == x.ProductId).Sum(c => c.Quantity));
+            return new DeliveryDemand(x.ProductId, balance.Remaining, x.SkuSnapshot, products[x.ProductId],
+                x.MlorMinimumLifeRatio, x.MlorMinimumLifeHours) { Balance = balance };
+        }).ToArray();
     }
 
     private async Task<DeliveryCommitment[]> Commitments(Guid excludePlan, CancellationToken ct) =>
