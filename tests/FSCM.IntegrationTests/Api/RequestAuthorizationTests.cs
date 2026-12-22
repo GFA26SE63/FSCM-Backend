@@ -8,6 +8,20 @@ namespace FSCM.IntegrationTests.Api;
 public sealed class RequestAuthorizationTests
 {
     [Fact]
+    public async Task Mobile_complaint_access_does_not_allow_reading_or_changing_the_full_configuration()
+    {
+        using var factory = new IdentityAuthorizationTests.IdentityApiFactory();
+        using var client = factory.CreateClient();
+        var retailer = factory.AddTestUser("requests.reasons@test.local", SystemRoles.Retailer);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", factory.CreateToken(retailer));
+        const string path = "/api/v1/complaints/reasons/config";
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(path, new { version = 0, reasons = new object[0] })).StatusCode);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", factory.CreateToken(factory.Admin));
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(path, new { version = 0, reasons = new object[0] })).StatusCode);
+    }
+
+    [Fact]
     public async Task Operators_and_retailers_cannot_approve_and_retailers_cannot_confirm_external_handling()
     {
         using var factory = new IdentityAuthorizationTests.IdentityApiFactory();

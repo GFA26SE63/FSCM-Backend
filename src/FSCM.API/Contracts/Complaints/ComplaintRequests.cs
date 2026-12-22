@@ -5,7 +5,7 @@ public sealed record CreateComplaintRequest(string OrderCode, string Sku, string
     Guid? ShipmentId = null, Guid? AllocationPlanPriceId = null, Guid? AllocationId = null,
     string? IssueType = null, string RequestType = "Complaint", string SettlementMethod = "DebtOffset",
     decimal? AffectedQuantity = null, bool RequiresCollection = false, Guid? RequestId = null,
-    string[]? CartonCodes = null);
+    string[]? CartonCodes = null, string? ReasonCode = null, string? RequestedHandling = null, int? ReasonVersion = null);
 public sealed record ResolveComplaintRequest(string Result, bool Approved = true, decimal? ApprovedQuantity = null,
     string? SettlementMethod = null, int? ExpectedVersion = null, bool WaivePhysicalHandling = false, string? WaiverReason = null, string? ResolutionType = null);
 public sealed record ApproveComplaintRequest(string? Note = null, decimal? ApprovedQuantity = null,

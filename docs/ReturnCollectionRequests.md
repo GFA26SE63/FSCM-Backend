@@ -2,10 +2,27 @@
 
 The existing `/complaints` routes now serve the unified **Yêu cầu** area. Existing complaint and image-evidence clients remain compatible.
 
+## Reasons and preferred handling
+
+In **Cấu hình hệ thống → Xử lý hàng → Lý do hoàn hàng**, choose a request group for each reason, enable its handling options and edit their mobile labels. The group controls carton, shortage and collection rules independently of the displayed name.
+
+| Request group | Request type | Issue type |
+|---|---|---|
+| Khiếu nại · Thiếu hàng | Complaint | Shortage |
+| Khiếu nại · Hàng hỏng | Complaint | Damaged |
+| Trả hàng | Return | Return |
+| Thu hồi hàng hỏng | DamagedCollection | Damaged |
+
+The portal reads and saves `{version, reasons}` through `GET` and `PUT /api/v1/complaints/reasons/config`. The server supplies defaults at version 0 and stores subsequent versions under `complaints.reason_tree` in `SYSTEM_CONFIGURATION`. Mobile reads the active tree through `GET /api/v1/complaints/reasons`. For each reason, `Replacement` is available on either payment method, `DebtOffset` on credit orders and `CashRefund` on prepaid orders, subject to the options enabled in that branch.
+
+`POST /api/v1/complaints` includes `reasonCode`, `reasonVersion` and `requestedHandling` alongside the request and issue types. The order determines `settlementMethod` even when the retailer prefers replacement. A stale version returns HTTP 409 with code `complaint_reasons_changed`. Reload the tree before selecting again. Older clients can submit only if the original reason and its financial option remain enabled.
+
+The request retains `reasonName` and `requestedHandlingName` when a branch changes or is removed. The approved `resolutionType` and `approvedSettlementMethod` remain separate.
+
 ## Workflow
 
-1. Retailer selects the received order/SKU/batch/shipment and requests Complaint, Return or DamagedCollection. They specify affected cartons, reason and preferred DebtOffset/CashRefund. None is permitted only for collection without compensation.
-2. Admin approves a whole-carton quantity and confirms the settlement method, or rejects with a reason. Operator can request evidence but cannot approve/reject through either the old resolve endpoint or the new endpoints.
+1. Retailer selects the received order/SKU/batch/shipment and requests Complaint, Return or DamagedCollection. They select **Lý do**, choose **Hình thức xử lý mong muốn** from that reason's available options and specify the affected cartons.
+2. Admin approves a whole-carton quantity and decides between replacement and financial adjustment, or rejects with a reason. Operator can request evidence but cannot approve/reject through either the old resolve endpoint or the new endpoints.
 3. Physical cases create ReturnOrder (goods/financial return) and CollectionOrder (company pickup) as applicable. These are handling documents within the original request; they do not create another sales order or sellable inventory.
 4. Admin/Operator records the external handling time, actual quantity, note and evidence/receipt reference. Actual quantity may be zero and cannot exceed approval. Admin may waive physical handling with a mandatory reason.
 5. Once handling is complete and the whole order has activated its receivable, the transaction reduces the original order obligation and creates a PendingRefund document for only the newly created paid surplus. Admin uses **Chốt tài chính** if handling finished before full delivery. Collection-only cases close without money movement.
@@ -25,6 +42,10 @@ Example: original obligation 1,000,000 VND, confirmed collections 600,000, accep
 - Financial approval is Admin only; external handling is Admin/Operator; Retailer sees and changes only their own undecided requests/evidence.
 
 ## Migration and rollout
+
+Apply `20261222141650_CaptureComplaintReasonAndHandling` before deploying the updated API, then update Portal and Mobile. The four snapshot columns are nullable so existing records retain their original data. No reason seed script is needed.
+
+### Original return and collection migration
 
 Deploy Backend migration `20261111171909_AddReturnCollectionRequests` before updated Portal/Mobile.
 

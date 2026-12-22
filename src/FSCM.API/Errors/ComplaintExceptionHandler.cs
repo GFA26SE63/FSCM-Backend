@@ -9,7 +9,11 @@ public sealed class ComplaintExceptionHandler(IProblemDetailsService problemDeta
     public async ValueTask<bool> TryHandleAsync(HttpContext context, Exception exception, CancellationToken ct)
     {
         if (exception is not ComplaintOperationException error) return false;
-        var status = error.Code switch { "validation_error" => 400, "not_found" => 404, "forbidden" => 403, "conflict" => 409, _ => 500 };
+        var status = error.Code switch
+        {
+            "validation_error" => 400, "not_found" => 404, "forbidden" => 403,
+            "conflict" or "complaint_reasons_changed" => 409, _ => 500
+        };
         logger.LogWarning("Complaint request failed with code {Code}: {Message}", error.Code, error.Message);
         context.Response.StatusCode = status;
         return await problemDetailsService.TryWriteAsync(new ProblemDetailsContext {

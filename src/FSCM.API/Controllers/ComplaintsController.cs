@@ -27,6 +27,11 @@ public sealed class ComplaintsController(ComplaintService service) : ControllerB
     public Task<IReadOnlyCollection<ComplaintOrderOption>> EligibleOrders(CancellationToken ct) =>
         service.ListEligibleOrdersAsync(ActorId(), ct);
 
+    [ActionName(nameof(Targets))]
+    [HttpGet("reasons")]
+    public async Task<ComplaintReasonTree> Reasons(CancellationToken ct) =>
+        (await service.ReadReasonsAsync(ct)).Active();
+
     [Authorize]
     [HttpPost]
     public async Task<IActionResult> Create(CreateComplaintRequest request, CancellationToken ct)
@@ -35,7 +40,7 @@ public sealed class ComplaintsController(ComplaintService service) : ControllerB
             request.ActualQty, request.Note, request.EvidenceUrl, request.ShipmentId,
             request.AllocationPlanPriceId, request.AllocationId, request.IssueType, request.RequestType,
             request.SettlementMethod, request.AffectedQuantity, request.RequiresCollection, request.RequestId,
-            request.CartonCodes), ct);
+            request.CartonCodes, request.ReasonCode, request.RequestedHandling, request.ReasonVersion), ct);
         var result = (await service.ListAsync(ActorId(), SystemRoles.Retailer, ct)).Single(x => x.Id == created.Id);
         return CreatedAtAction(nameof(List), new { id = result.Id }, result);
     }

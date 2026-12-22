@@ -19,6 +19,10 @@ public sealed class ComplaintService(
     RefundService? refunds = null)
 {
     private const ImageCategory Category = ImageCategory.ClaimEvidence;
+    public Task<ComplaintReasonTree> ReadReasonsAsync(CancellationToken ct) => store.ReadReasonsAsync(ct);
+    public Task<ComplaintReasonTree> SaveReasonsAsync(ComplaintReasonTree tree, Guid actor, CancellationToken ct) =>
+        store.SaveReasonsAsync(tree.Normalize(), actor, timeProvider.GetUtcNow(), ct);
+
     public Task<IReadOnlyCollection<ComplaintOrderOption>> ListEligibleOrdersAsync(Guid actor, CancellationToken ct) =>
         store.ListEligibleOrdersAsync(actor, timeProvider.GetUtcNow(), ct);
 
