@@ -54,6 +54,12 @@ public sealed record ComplaintResult(Guid Id, string Code, string OrderCode, str
     public string? RequestedHandling { get; init; }
     public string? RequestedHandlingName { get; init; }
     public string? ShipmentCode { get; init; }
+    public Guid? ShipmentWarehouseId { get; init; }
+    public string? ShipmentWarehouseCode { get; init; }
+    public string? ShipmentWarehouseName { get; init; }
+    public Guid? ReturnWarehouseId { get; init; }
+    public string? ReturnWarehouseCode { get; init; }
+    public string? ReturnWarehouseName { get; init; }
     public IReadOnlyCollection<string> CartonCodes { get; init; } = [];
     public string SettlementMethod { get; init; } = "DebtOffset";
     public string? ApprovedSettlementMethod { get; init; }

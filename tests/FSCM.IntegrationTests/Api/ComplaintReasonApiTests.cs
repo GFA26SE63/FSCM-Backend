@@ -53,7 +53,7 @@ public sealed class ComplaintReasonApiTests
         // Both clients read these snapshots through GraphQL, including on older records.
         var history = await client.PostAsJsonAsync("/graphql", new
         {
-            query = "{ entities { complaintReads { reasonCode reasonName requestedHandling requestedHandlingName resolutionType } } }"
+            query = "{ entities { complaintReads { reasonCode reasonName requestedHandling requestedHandlingName resolutionType shipmentWarehouseId shipmentWarehouseCode shipmentWarehouseName returnWarehouseId returnWarehouseCode returnWarehouseName } } }"
         });
         var graph = await history.Content.ReadFromJsonAsync<JsonElement>();
         Assert.False(graph.TryGetProperty("errors", out _), graph.ToString());

@@ -948,6 +948,17 @@ public sealed class RealTimePostgresWorkflowTests
         var persistedReturn = await Call<ComplaintService, ComplaintResult>(s =>
             s.GetAsync(createdReturn.Id, retailerUser, SystemRoles.Retailer, default));
         Assert.Equal(returnTarget.ShipmentCode, persistedReturn.ShipmentCode);
+        await Db(async db =>
+        {
+            var shipment = await db.ShipmentRecords.SingleAsync(x => x.Id == returnTarget.ShipmentId);
+            var warehouse = await db.WarehouseRecords.SingleAsync(x => x.Id == shipment.WarehouseId);
+            Assert.Equal(warehouse.Id, persistedReturn.ShipmentWarehouseId);
+            Assert.Equal(warehouse.Code, persistedReturn.ShipmentWarehouseCode);
+            Assert.Equal(warehouse.Name, persistedReturn.ShipmentWarehouseName);
+        });
+        Assert.Null(persistedReturn.ReturnWarehouseId);
+        Assert.Null(persistedReturn.ReturnWarehouseCode);
+        Assert.Null(persistedReturn.ReturnWarehouseName);
         Assert.Equal(custom.Code, persistedReturn.ReasonCode);
         Assert.Equal("Sai quy cách", persistedReturn.ReasonName);
         Assert.Equal("Đổi đúng quy cách", persistedReturn.RequestedHandlingName);
@@ -974,6 +985,9 @@ public sealed class RealTimePostgresWorkflowTests
             var legacy = Assert.Single(readable, c => c.Id == earlyReturn.Id);
             Assert.Equal(returnTarget.Sku, legacy.Sku);
             Assert.Null(legacy.ShipmentCode);
+            Assert.Null(legacy.ShipmentWarehouseId);
+            Assert.Null(legacy.ShipmentWarehouseCode);
+            Assert.Null(legacy.ShipmentWarehouseName);
             Assert.Empty(legacy.CartonCodes);
             Assert.NotEmpty(await store.ListTargetsAsync(retailerUser, main.Id, DateTimeOffset.UtcNow, default));
             await tx.RollbackAsync();
@@ -1002,6 +1016,11 @@ public sealed class RealTimePostgresWorkflowTests
             s.CompleteHandlingAsync(createdReturn.Id, op, handling, default)));
         var cartonReturn = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
             s.OpenReturnAsync(new("Claim", createdReturn.Id), op, SystemRoles.Operator, default));
+        var returnWithWarehouse = await Call<ComplaintService, ComplaintResult>(s =>
+            s.GetAsync(createdReturn.Id, retailerUser, SystemRoles.Retailer, default));
+        Assert.Equal(cartonReturn.WarehouseId, returnWithWarehouse.ReturnWarehouseId);
+        Assert.Equal(persistedReturn.ShipmentWarehouseCode, returnWithWarehouse.ReturnWarehouseCode);
+        Assert.Equal(persistedReturn.ShipmentWarehouseName, returnWithWarehouse.ReturnWarehouseName);
         Assert.Equal(requestedCartons.Order(), cartonReturn.Cartons.Select(row => row.QrCode).Order());
         var unrelatedCode = returnTarget.CartonCodes.Except(requestedCartons).First();
         await Assert.ThrowsAsync<PickingOperationException>(() => Call<WarehouseWorkService, WarehouseReturnResult>(s =>

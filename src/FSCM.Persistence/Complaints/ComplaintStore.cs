@@ -355,7 +355,8 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
                     .OrderByDescending(x => x.UpdatedAt).Take(1).DefaultIfEmpty()
                 join s in db.ShipmentRecords.AsNoTracking() on i.ShipmentId equals (Guid?)s.Id into shipments
                 from s in shipments.DefaultIfEmpty()
-                select new { d, o, r, i, p, l, ShipmentCode = s == null ? null : s.ShipmentCode };
+                select new { d, o, r, i, p, l, ShipmentCode = s == null ? null : s.ShipmentCode,
+                    ShipmentWarehouseId = s == null ? (Guid?)null : s.WarehouseId };
         if (role == SystemRoles.Retailer)
         {
             var retailerId = await db.RetailerRecords.Where(x => x.UserAccountId == actor).Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct)
@@ -370,7 +371,11 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
         var documents = await db.ReturnHandlingDocumentRecords.AsNoTracking().Where(x => ids.Contains(x.ReceiptDiscrepancyId)).ToArrayAsync(ct);
         var returns = await db.Set<WarehouseReturnReceipt>().AsNoTracking()
             .Where(row => row.SourceKind == "Claim" && ids.Contains(row.SourceId))
-            .Select(row => new { row.SourceId, row.Code, row.Status, row.Id, row.Version, row.ReceivedQuantity, row.CollectionRetryAt, row.CartonsJson }).ToDictionaryAsync(row => row.SourceId, ct);
+            .Select(row => new { row.SourceId, row.Code, row.Status, row.Id, row.Version, row.ReceivedQuantity, row.CollectionRetryAt, row.CartonsJson, row.WarehouseId }).ToDictionaryAsync(row => row.SourceId, ct);
+        var warehouseIds = rows.Where(x => x.ShipmentWarehouseId.HasValue).Select(x => x.ShipmentWarehouseId!.Value)
+            .Concat(returns.Values.Select(x => x.WarehouseId)).Distinct().ToArray();
+        var warehouses = await db.WarehouseRecords.AsNoTracking().Where(x => warehouseIds.Contains(x.Id))
+            .Select(x => new { x.Id, x.Code, x.Name }).ToDictionaryAsync(x => x.Id, ct);
         var refundIds = rows.Where(row => row.d.RefundId.HasValue).Select(row => row.d.RefundId!.Value).Distinct().ToArray();
         var refunds = await db.ManualRefundRecords.AsNoTracking().Where(row => refundIds.Contains(row.Id))
             .ToDictionaryAsync(row => row.Id, row => row.Status, ct);
@@ -393,6 +398,12 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
                 RootSalesOrderId = podOrigins.GetValueOrDefault(x.d.Id)?.RootSalesOrderId,
                 OrderPaymentMethod = x.o.PaymentMethod,
                 ShipmentCode = x.ShipmentCode,
+                ShipmentWarehouseId = x.ShipmentWarehouseId,
+                ShipmentWarehouseCode = x.ShipmentWarehouseId is { } sourceId ? warehouses.GetValueOrDefault(sourceId)?.Code : null,
+                ShipmentWarehouseName = x.ShipmentWarehouseId is { } sourceNameId ? warehouses.GetValueOrDefault(sourceNameId)?.Name : null,
+                ReturnWarehouseId = returns.GetValueOrDefault(x.d.Id)?.WarehouseId,
+                ReturnWarehouseCode = returns.GetValueOrDefault(x.d.Id) is { } returnRow ? warehouses.GetValueOrDefault(returnRow.WarehouseId)?.Code : null,
+                ReturnWarehouseName = returns.GetValueOrDefault(x.d.Id) is { } returnNameRow ? warehouses.GetValueOrDefault(returnNameRow.WarehouseId)?.Name : null,
                 CartonCodes = x.i.CartonCodes ?? [],
                 RefundStatus = x.d.RefundId is { } refundId ? refunds.GetValueOrDefault(refundId) : null,
                 WarehouseReturnStatus = returns.GetValueOrDefault(x.d.Id)?.Status,
