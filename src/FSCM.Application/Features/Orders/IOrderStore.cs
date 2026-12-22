@@ -45,6 +45,7 @@ public sealed record OrderView(
 {
     public string? FulfillmentStatus { get; init; }
     public string? PaymentStatus { get; init; }
+    public decimal? DeliveryAmount { get; init; }
     public OrderAllocationReadContext? AllocationContext { get; init; }
 
     /// <summary>The order's payment ledger (F64), when one exists.</summary>

@@ -2,10 +2,10 @@ using FSCM.Application.Features.Dashboard;
 using FSCM.Application.Features.Reports;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Inventory;
-using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
+using FSCM.Persistence.Reports;
 using Microsoft.EntityFrameworkCore;
 
 namespace FSCM.Persistence.Dashboard;
@@ -13,17 +13,16 @@ namespace FSCM.Persistence.Dashboard;
 public sealed class DashboardStore(AppDbContext db) : IDashboardStore
 {
     private static readonly TimeSpan Vietnam = TimeSpan.FromHours(7);
-    private sealed record CompletedRow(Guid Id, Guid CreatorId, Guid GroupId, Guid RetailerId,
-        string CreatorRole, decimal Amount, DateOnly Date);
+    private sealed record CompletedRow(Guid Id, Guid? SalesUserId, Guid GroupId, Guid RetailerId,
+        decimal Amount, DateOnly Date);
     private sealed record CollectionRow(DateTimeOffset At, decimal Amount);
     /// <summary>Settable members so EF can keep composing (joins, sums) on top of the projection.</summary>
     private sealed class RecognizedRow
     {
         public Guid Id { get; set; }
-        public Guid CreatedByUserId { get; set; }
+        public Guid? SalesUserId { get; set; }
         public Guid SalesGroupId { get; set; }
         public Guid RetailerId { get; set; }
-        public string CreatorRole { get; set; } = "";
         public decimal Amount { get; set; }
         public DateTimeOffset? At { get; set; }
         public DateOnly? Delivered { get; set; }
@@ -40,24 +39,24 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
     /// Completed orders recognised in [start, end): by completion time, else delivered date, else
     /// server-received time (older orders without completion history).
     /// </summary>
-    private IQueryable<RecognizedRow> Recognized(IQueryable<SalesOrder> orders,
+    private IQueryable<RecognizedRow> Recognized(IQueryable<SalesRevenueAttributionRow> orders,
         DateTimeOffset start, DateTimeOffset end, DateOnly periodFrom, DateOnly periodTo)
     {
         var completionDates = db.OrderStatusHistoryRecords.AsNoTracking().Where(h => h.ToStatus == OrderStatuses.Completed)
             .GroupBy(h => h.SalesOrderId).Select(g => new { Id = g.Key, At = (DateTimeOffset?)g.Max(h => h.ChangedAt) });
-        return from order in orders.Where(o => o.Status == OrderStatuses.Completed)
+        return from attribution in orders.Where(o => o.Order.Status == OrderStatuses.Completed)
+            let order = attribution.Order
             join payment in db.PaymentRecords.AsNoTracking() on order.Id equals payment.SalesOrderId into paymentRows
             from payment in paymentRows.DefaultIfEmpty()
             join date in completionDates on order.Id equals date.Id into dateRows
             from date in dateRows.DefaultIfEmpty()
-            join creator in db.UserAccountRecords.AsNoTracking() on order.CreatedByUserId equals creator.Id
             where date.At != null ? date.At >= start && date.At < end :
                 payment != null && payment.DeliveredDate != null ? payment.DeliveredDate >= periodFrom && payment.DeliveredDate <= periodTo :
                 order.ServerReceivedAt >= start && order.ServerReceivedAt < end
             select new RecognizedRow
             {
-                Id = order.Id, CreatedByUserId = order.CreatedByUserId, SalesGroupId = order.SalesGroupId,
-                RetailerId = order.RetailerId, CreatorRole = creator.Role,
+                Id = order.Id, SalesUserId = attribution.SalesUserId, SalesGroupId = attribution.SalesGroupId,
+                RetailerId = order.RetailerId,
                 Amount = payment != null ? payment.AdjustedAmount : order.FinalAmount,
                 At = date.At, Delivered = payment == null ? (DateOnly?)null : payment.DeliveredDate,
                 ServerReceivedAt = order.ServerReceivedAt
@@ -156,15 +155,18 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
         if (!keeper)
         {
             statuses = await periodOrders.GroupBy(o => o.Status).Select(g => new DashboardStatus(g.Key, g.Count())).ToArrayAsync(ct);
-            var recognizedQuery = Recognized(orders, start, end, periodFrom, periodTo);
+            // Financial credit follows the order's historical Sales/group snapshot,
+            // independently of the current group used by operational order queues.
+            var revenueOrders = SalesRevenueAttribution.Read(db).Where(o => allowedGroups.Contains(o.SalesGroupId));
+            var recognizedQuery = Recognized(revenueOrders, start, end, periodFrom, periodTo);
             var recognized = await recognizedQuery.ToArrayAsync(ct);
             // Same-length period immediately before, for the comparison shown on the revenue tiles.
             var span = periodTo.DayNumber - periodFrom.DayNumber + 1;
             var previousFrom = periodFrom.AddDays(-span); var previousTo = periodFrom.AddDays(-1);
-            var previousAmounts = await Recognized(orders, start.AddDays(-span), start, previousFrom, previousTo)
+            var previousAmounts = await Recognized(revenueOrders, start.AddDays(-span), start, previousFrom, previousTo)
                 .Select(r => r.Amount).ToArrayAsync(ct);
             var previous = new { Count = previousAmounts.Length, Amount = previousAmounts.Sum() };
-            completed = recognized.Select(r => new CompletedRow(r.Id, r.CreatedByUserId, r.SalesGroupId, r.RetailerId, r.CreatorRole,
+            completed = recognized.Select(r => new CompletedRow(r.Id, r.SalesUserId, r.SalesGroupId, r.RetailerId,
                 r.Amount, r.At.HasValue ? DateOnly.FromDateTime(r.At.Value.ToOffset(Vietnam).DateTime) :
                     r.Delivered ?? DateOnly.FromDateTime(r.ServerReceivedAt.ToOffset(Vietnam).DateTime))).ToArray();
             if (recognized.Any(r => !r.At.HasValue)) notes.Add("Một số đơn cũ thiếu lịch sử hoàn tất: dùng ngày giao/ngày tiếp nhận theo quy tắc báo cáo hiện tại.");
@@ -210,7 +212,7 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                 join groupRow in db.SalesGroupRecords.AsNoTracking() on member.SalesGroupId equals groupRow.Id
                 where member.IsActive && person.IsActive && person.Role == SystemRoles.Sales && allowedGroups.Contains(groupRow.Id)
                 select new { person.Id, person.FullName, GroupId = groupRow.Id, groupRow.Code }).Distinct().ToArrayAsync(ct);
-            team = roster.Select(p => { var rows = completed.Where(o => o.CreatorId == p.Id && o.GroupId == p.GroupId).ToArray();
+            team = roster.Select(p => { var rows = completed.Where(o => o.SalesUserId == p.Id && o.GroupId == p.GroupId).ToArray();
                 return new DashboardSalesPerson(p.Id, p.FullName, p.GroupId, p.Code, rows.Length, rows.Select(o => o.RetailerId).Distinct().Count(), rows.Sum(o => o.Amount)); })
                 .OrderByDescending(p => p.Revenue).ThenBy(p => p.Name).ToArray();
             unattributed = completed.Sum(o => o.Amount) - team.Sum(s => s.Revenue);
@@ -234,7 +236,12 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                 .Select(b => { var rows = openCredit.Where(p => Bucket(p.DueDate) == b.Item1).ToArray();
                     return new DashboardAgingBucket(b.Item1, b.Item2, rows.Length, rows.Sum(p => p.Amount)); }).ToArray();
 
-            cards.Add(new("allocationIssues", "Phân bổ cần xử lý", await orders.CountAsync(o => o.Status == OrderStatuses.AllocationFailed || o.Status == OrderStatuses.AllocationConflict || o.Status == OrderStatuses.Allocating && o.UpdatedAt < now.AddMinutes(-2), ct), "count", "Lỗi, xung đột hoặc quá 2 phút", "danger"));
+            // Demand SOs retain Allocating while their delivery schedule awaits review/confirmation.
+            // Only executable orders run stock allocation. Keep the counter, queue and health in sync.
+            var allocationIssues = orders.Where(o => !o.IsDemandOrder &&
+                (o.Status == OrderStatuses.AllocationFailed || o.Status == OrderStatuses.AllocationConflict ||
+                 o.Status == OrderStatuses.Allocating && o.UpdatedAt < now.AddMinutes(-2)));
+            cards.Add(new("allocationIssues", "Phân bổ cần xử lý", await allocationIssues.CountAsync(ct), "count", "Lỗi, xung đột hoặc quá 2 phút", "danger"));
             cards.Add(new("quotesPending", "Báo giá chờ phản hồi", await orders.CountAsync(o => o.Status == OrderStatuses.Quoted, ct), "count", "Đang chờ Retailer xác nhận PO"));
             var requests = db.ReceiptDiscrepancyRecords.AsNoTracking().Where(c => orderIds.Contains(c.SalesOrderId) &&
                 c.ResolvedAt == null && c.Status != "Rejected" && c.Status != "Cancelled");
@@ -263,10 +270,15 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
             var shipped = receivedParts.Sum(s => s.TotalQuantity);
             cards.Add(new("fillRate", "Tỷ lệ giao đủ hàng", Percent(receivedParts.Sum(s => s.ReceivedQuantity), shipped), "percent",
                 shipped == 0 ? "Chưa có phần giao được nhận trong kỳ" : $"{receivedParts.Sum(s => s.ReceivedQuantity):#,0}/{shipped:#,0} thùng retailer xác nhận nhận"));
-            var timed = receivedParts.Where(s => s.Eta.HasValue).ToArray();
-            var onTime = timed.Count(s => s.ReceivedAt <= s.Eta);
-            cards.Add(new("onTimeRate", "Tỷ lệ giao đúng hạn", Percent(onTime, timed.Length), "percent",
-                timed.Length == 0 ? "Chưa có phần giao có ETA trong kỳ" : $"{onTime}/{timed.Length} phần giao nhận trước ETA",
+            var timelinessScope = db.ShipmentRecords.AsNoTracking().Where(s => manager
+                ? orderIds.Contains(s.SalesOrderId) : allowedWarehouses.Contains(s.WarehouseId));
+            if (global && query.SalesGroupId.HasValue)
+                timelinessScope = timelinessScope.Where(s => orderIds.Contains(s.SalesOrderId));
+            var timed = await ShipmentTimeliness.Read(db, timelinessScope, start, end).ToArrayAsync(ct);
+            var onTime = timed.Count(s => s.IsOnTime);
+            cards.Add(new("onTimeRate", "Tỷ lệ giao đúng hạn", ShipmentTimeliness.Rate(onTime, timed.Length), "percent",
+                timed.Length == 0 ? "Chưa có phần giao gốc nhận trong kỳ có ETA" :
+                    $"{onTime}/{timed.Length} phần giao gốc nhận trước hoặc đúng ETA · không gồm giao bù/giao lại",
                 onTime < timed.Length ? "warn" : "success"));
             cards.Add(new("shipmentsLate", "Đang giao quá ETA", await (from s in orderShipments.Where(s => s.Status == "Delivering")
                 join eta in orderEta on s.SalesOrderId equals eta.Id where eta.Eta < now select s.Id).CountAsync(ct),
@@ -277,11 +289,15 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
             cards.Add(new("complaintRate", "Tỷ lệ khiếu nại", Percent(reportedInPeriod, deliveredInPeriod), "percent",
                 $"{reportedInPeriod} yêu cầu / {deliveredInPeriod} đơn giao trong kỳ", reportedInPeriod > 0 ? "warn" : "success"));
 
-            var failures = await orders.Where(o => o.Status == OrderStatuses.AllocationFailed || o.Status == OrderStatuses.AllocationConflict ||
-                    o.Status == OrderStatuses.Allocating && o.UpdatedAt < now.AddMinutes(-2))
+            var failures = await allocationIssues
                 .OrderBy(o => o.UpdatedAt).Take(WorkItemLimit).Select(o => new { o.Id, o.OrderCode, o.Status, o.RejectionReason, o.UpdatedAt }).ToArrayAsync(ct);
             work.AddRange(failures.Select(o => new DashboardWorkItem("allocation", o.Id, o.OrderCode, "Phân bổ cần xử lý", o.Status,
-                o.RejectionReason ?? "Đang phân bổ quá 2 phút", o.UpdatedAt, 1, manager ? null : $"/orders/{o.Id}")));
+                string.IsNullOrWhiteSpace(o.RejectionReason) ? o.Status switch
+                {
+                    OrderStatuses.AllocationFailed => "Phân bổ thất bại; cần kiểm tra và thử lại.",
+                    OrderStatuses.AllocationConflict => "Xung đột tồn kho khi phân bổ; cần kiểm tra và thử lại.",
+                    _ => "Đang phân bổ quá 2 phút"
+                } : o.RejectionReason, o.UpdatedAt, 1, manager ? null : $"/orders/{o.Id}")));
             var complaints = await requests.OrderBy(c => c.ReportedAt).Take(WorkItemLimit)
                 .Select(c => new { c.Id, c.Code, c.ReportedAt, c.SalesOrderId, c.Status, c.RequestType }).ToArrayAsync(ct);
             work.AddRange(complaints.Select(c =>
@@ -308,7 +324,7 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                 health = new(sweep?.StartedAt, sweep?.Status,
                     await db.OutboxMessageRecords.CountAsync(m => m.Status == "Pending", ct),
                     await db.OutboxMessageRecords.CountAsync(m => m.Status == "Failed", ct),
-                    await orders.CountAsync(o => o.Status == OrderStatuses.Allocating && o.UpdatedAt < now.AddMinutes(-2), ct));
+                    await allocationIssues.CountAsync(o => o.Status == OrderStatuses.Allocating, ct));
             }
             if (manager || global)
             {
@@ -378,20 +394,16 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                     b.ExpirationDate < today ? "Expired" : "NearExpiry")).ToArray();
             var picks = db.PickingListRecords.AsNoTracking().Where(p => allowedWarehouses.Contains(p.WarehouseId) && p.Status != "Completed");
             var shipments = db.ShipmentRecords.AsNoTracking().Where(s => allowedWarehouses.Contains(s.WarehouseId));
-            var receiptRows = db.GoodsReceiptRecords.AsNoTracking().Where(r => allowedWarehouses.Contains(r.WarehouseId) && r.Status == GoodsReceiptStatuses.Pending);
-                cards.Add(new("receiptPending", "Phiếu nhập chờ xử lý", await receiptRows.CountAsync(ct), "count", "Toàn bộ phiếu còn mở"));
+            var receiptRows = db.WarehouseDocuments.AsNoTracking().Where(r =>
+                allowedWarehouses.Contains(r.WarehouseId) && r.Kind == "Receipt" && r.Status == "Open");
+            cards.Add(new("receiptPending", "Phiếu nhập chờ xử lý", await receiptRows.CountAsync(ct), "count", "Phiếu nhập kho đang kiểm đếm"));
                 cards.Add(new("pickingPending", "Phiếu chờ soạn", await picks.CountAsync(p => p.Status == "Pending", ct), "count", "Kho được phân công"));
                 cards.Add(new("pickingActive", "Phiếu đang soạn", await picks.CountAsync(p => p.Status == "InProgress", ct), "count", "Chưa hoàn tất"));
                 cards.Add(new("nearExpiry", "Hàng cận hạn", inventory.Sum(w => w.NearExpiry), "carton", "Theo ngưỡng cận hạn từng SKU", "warn"));
                 cards.Add(new("expired", "Hàng hết hạn", inventory.Sum(w => w.Expired), "carton", "Tồn vật lý chưa xử lý", "danger"));
                 cards.Add(new("shipmentsReady", "Shipment chờ xuất", await shipments.CountAsync(s => s.Status == "Ready", ct), "count", "Tại các kho trong bộ lọc · kiểm tra readiness trước xuất"));
 
-            // Stock cover per SKU and region: regional minimum, recent sales pace and shelf life.
-            var minimumRaw = await db.SystemConfigurationRecords.AsNoTracking()
-                .Where(c => c.ConfigKey == BusinessConfigurationKeys.RegionalMinimumStockCartons && c.IsActive)
-                .OrderByDescending(c => c.EffectiveFrom).Select(c => c.ConfigValue).FirstOrDefaultAsync(ct);
-            var minimum = decimal.TryParse(minimumRaw?.Trim('"'), System.Globalization.NumberStyles.Number,
-                System.Globalization.CultureInfo.InvariantCulture, out var configured) && configured >= 0 ? configured : 35m;
+            // Stock cover uses sales pace and shelf life, without a fixed minimum-stock alert.
             var salesSince = now.AddDays(-30);
             var sold = await db.InventoryTransactionRecords.AsNoTracking()
                 .Where(t => t.TransactionType == InventoryTransactionTypes.SalesIssue && allowedWarehouses.Contains(t.WarehouseId) &&
@@ -416,19 +428,15 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                 var daily = soldQty / 30m;
                 decimal? cover = daily > 0 ? Math.Round(available / daily, 1) : null;
                 var shelfDays = (int)Math.Ceiling(product.ShelfLifeHours / 24m);
-                var flag = available < minimum ? "BelowMinimum"
-                    : soldQty <= 0 ? "NoSales"
+                var flag = soldQty <= 0 ? "NoSales"
                     : cover > shelfDays ? "Overstock" : null;
                 if (flag is null) continue;
                 coverRows.Add(new(product.Id, product.Sku, product.Name, regionId, regionCodes.GetValueOrDefault(regionId, ""),
-                    available, soldQty, cover, shelfDays, minimum, flag));
+                    available, soldQty, cover, shelfDays, 0m, flag));
             }
-            stockCover = coverRows.OrderBy(r => r.Flag == "BelowMinimum" ? 0 : r.Flag == "Overstock" ? 1 : 2)
-                .ThenBy(r => r.Flag == "BelowMinimum" ? r.Available : -(r.DaysOfSupply ?? decimal.MaxValue))
+            stockCover = coverRows.OrderBy(r => r.Flag == "Overstock" ? 0 : 1)
+                .ThenByDescending(r => r.DaysOfSupply ?? decimal.MaxValue)
                 .ThenBy(r => r.Sku, StringComparer.Ordinal).Take(20).ToArray();
-            // Not shown on the Portal tiles; the mobile warehouse home uses it for its low-stock banner.
-            cards.Add(new("lowStock", "SKU dưới ngưỡng tồn khu vực", coverRows.Count(r => r.Flag == "BelowMinimum"), "count",
-                $"Ngưỡng tối thiểu {minimum:0.#} thùng / SKU / khu vực", coverRows.Any(r => r.Flag == "BelowMinimum") ? "danger" : "neutral"));
                 cards.Add(new("shipmentExceptions", "Shipment ngoại lệ", await shipments.CountAsync(s => s.Status == "Exception", ct), "count", "Cần kiểm tra trước khi tiếp tục", "danger"));
             var pickRows = await picks.OrderByDescending(p => p.Status == "Exception").ThenBy(p => p.CreatedAt).Take(WorkItemLimit).Select(p => new { p.Id, p.PickingCode, p.Status, p.CreatedAt }).ToArrayAsync(ct);
             work.AddRange(pickRows.Select(p => new DashboardWorkItem("picking", p.Id, p.PickingCode, "Phiếu soạn còn mở", p.Status,
@@ -438,9 +446,11 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
             work.AddRange(shipmentRows.Select(s => new DashboardWorkItem("shipment", s.Id, s.ShipmentCode,
                 s.Status == "Exception" ? "Shipment ngoại lệ" : s.Status == "Issued" ? "Chờ điều phối giao" : "Sẵn sàng xuất kho", s.Status,
                 s.ExceptionReason ?? "Kiểm tra kho, thanh toán và điều phối", s.CreatedAt, s.Status == "Exception" ? 1 : 2, "/readiness")));
-                var receiptsOpen = await receiptRows.OrderBy(r => r.CreatedAt).Take(WorkItemLimit).Select(r => new { r.Id, r.ReceiptCode, r.Status, r.CreatedAt }).ToArrayAsync(ct);
-                work.AddRange(receiptsOpen.Select(r => new DashboardWorkItem("receipt", r.Id, r.ReceiptCode, "Phiếu nhập còn mở", r.Status,
-                    "Kiểm tra SKU, batch và số lượng nhập", r.CreatedAt, 3, $"/receipts/{Uri.EscapeDataString(r.ReceiptCode)}")));
+            var receiptsOpen = await receiptRows.OrderBy(r => r.CreatedAt).ThenBy(r => r.Id).Take(WorkItemLimit)
+                .Select(r => new { r.Id, r.Code, r.Reason, r.Status, r.CreatedAt }).ToArrayAsync(ct);
+            work.AddRange(receiptsOpen.Select(r => new DashboardWorkItem("receipt", r.Id, r.Code, "Phiếu nhập đang kiểm đếm", r.Status,
+                "Kiểm tra SKU, lô và số lượng nhập", r.CreatedAt, 3,
+                $"/warehouse-inbound/{r.Id}?source={Uri.EscapeDataString(r.Reason)}")));
             var transferArrivals = await db.WarehouseDocuments.AsNoTracking()
                 .Where(d => d.Kind == "Issue" && d.Reason == "Transfer" && d.Status == "Posted"
                     && d.DestinationWarehouseId.HasValue && allowedWarehouses.Contains(d.DestinationWarehouseId.Value)

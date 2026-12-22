@@ -26,6 +26,12 @@ namespace FSCM.API.GraphQL;
 
 public sealed partial class SystemQuery
 {
+    [Authorize(Policy = "operation:DeliveryPlans.BillingStatuses")]
+    public Task<FSCM.Application.Features.DeliveryWaves.BillingSummary[]> OrderBillingStatuses(
+        Guid[] ids, [Service] FSCM.Persistence.DeliveryWaves.DeliveryPlanningStore plans,
+        [Service] IHttpContextAccessor accessor, CancellationToken ct) =>
+        plans.BillingStatusesAsync(ids, CurrentUser.Id(accessor), CurrentUser.Role(accessor), ct);
+
     [Authorize]
     public Task<IReadOnlyList<FSCM.Application.Features.Retailers.RetailerModelOption>> RetailerModelTypes(
         [Service] FSCM.Application.Features.Retailers.RetailerService service, CancellationToken ct) =>

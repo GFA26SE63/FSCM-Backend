@@ -49,15 +49,14 @@ public sealed class MonthlySalesKpiStore(AppDbContext db, TimeProvider clock)
             .Select(g => new { OrderId = g.Key, At = (DateTimeOffset?)g.Max(x => x.ChangedAt) });
         var endDay = month.AddMonths(1);
         var revenue = await (
-            from order in db.SalesOrderRecords.AsNoTracking()
-            join creator in db.UserAccountRecords.AsNoTracking() on order.CreatedByUserId equals creator.Id
+            from attribution in SalesRevenueAttribution.Read(db)
+            let order = attribution.Order
             join done in completion on order.Id equals done.OrderId into completionRows
             from done in completionRows.DefaultIfEmpty()
             join payment in db.PaymentRecords.AsNoTracking() on order.Id equals payment.SalesOrderId into payments
             from payment in payments.DefaultIfEmpty()
-            let salesId = order.ResponsibleSalesUserIdAtOrder ??
-                (creator.Role == SystemRoles.Sales ? (Guid?)creator.Id : null)
-            let creditedGroupId = order.ResponsibleSalesGroupIdAtOrder ?? order.SalesGroupId
+            let salesId = attribution.SalesUserId
+            let creditedGroupId = attribution.SalesGroupId
             where order.Status == OrderStatuses.Completed && salesId != null &&
                   (global || (own ? salesId == actor : groups.Contains(creditedGroupId))) &&
                   (done.At != null ? done.At >= start && done.At < end :

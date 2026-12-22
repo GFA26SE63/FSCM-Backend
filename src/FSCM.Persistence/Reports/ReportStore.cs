@@ -54,20 +54,17 @@ public sealed class ReportStore(AppDbContext dbContext) : IReportStore
         var groupSet = salesGroupIds?.ToHashSet();
 
         var rows = await (
-            from order in dbContext.SalesOrderRecords.AsNoTracking()
+            from attribution in SalesRevenueAttribution.Read(dbContext)
+            let order = attribution.Order
             where order.Status == OrderStatuses.Completed
             join payment in dbContext.PaymentRecords.AsNoTracking()
                 on order.Id equals payment.SalesOrderId into payments
             from payment in payments.DefaultIfEmpty()
-            join creator in dbContext.UserAccountRecords.AsNoTracking()
-                on order.CreatedByUserId equals creator.Id
-            let salesId = order.ResponsibleSalesUserIdAtOrder ??
-                (creator.Role == SystemRoles.Sales ? (Guid?)creator.Id : null)
-            where salesId != null
+            where attribution.SalesUserId != null
             join user in dbContext.UserAccountRecords.AsNoTracking()
-                on salesId equals (Guid?)user.Id
+                on attribution.SalesUserId equals (Guid?)user.Id
             join salesGroup in dbContext.SalesGroupRecords.AsNoTracking()
-                on (order.ResponsibleSalesGroupIdAtOrder ?? order.SalesGroupId) equals salesGroup.Id
+                on attribution.SalesGroupId equals salesGroup.Id
             select new
             {
                 OrderId = order.Id,
@@ -119,20 +116,17 @@ public sealed class ReportStore(AppDbContext dbContext) : IReportStore
     {
         var groupSet = salesGroupIds?.ToHashSet();
         var rows = await (
-            from order in dbContext.SalesOrderRecords.AsNoTracking()
+            from attribution in SalesRevenueAttribution.Read(dbContext)
+            let order = attribution.Order
             where order.Status == OrderStatuses.Completed
             join payment in dbContext.PaymentRecords.AsNoTracking()
                 on order.Id equals payment.SalesOrderId into payments
             from payment in payments.DefaultIfEmpty()
-            join creator in dbContext.UserAccountRecords.AsNoTracking()
-                on order.CreatedByUserId equals creator.Id
-            let salesId = order.ResponsibleSalesUserIdAtOrder ??
-                (creator.Role == SystemRoles.Sales ? (Guid?)creator.Id : null)
-            where salesId != null
+            where attribution.SalesUserId != null
             join user in dbContext.UserAccountRecords.AsNoTracking()
-                on salesId equals (Guid?)user.Id
+                on attribution.SalesUserId equals (Guid?)user.Id
             join salesGroup in dbContext.SalesGroupRecords.AsNoTracking()
-                on (order.ResponsibleSalesGroupIdAtOrder ?? order.SalesGroupId) equals salesGroup.Id
+                on attribution.SalesGroupId equals salesGroup.Id
             join retailer in dbContext.RetailerRecords.AsNoTracking()
                 on order.RetailerId equals retailer.Id
             select new

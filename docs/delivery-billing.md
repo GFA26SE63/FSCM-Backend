@@ -31,3 +31,17 @@ Kịch bản trong `DeliveryInvoiceWriterPostgresTests` dùng một SO 30 thùng
 Tổng hóa đơn là 1.386.000 đ cho 17 thùng. Khi retailer đồng ý đóng 13 thùng còn lại, PO thể hiện `ShortClosed`. Chỉ khi đã hoàn tất các DO hợp lệ và xác nhận đủ các khoản hoàn, SO mới chuyển sang `Completed`.
 
 Hóa đơn ở đây phục vụ đối soát nội bộ. Việc phát hành hóa đơn điện tử thuế cần tích hợp riêng.
+
+## Giá trị và thanh toán trên danh sách SO
+
+GraphQL `orderBillingStatuses(ids: [UUID!]!)` dùng quyền `DeliveryPlans.BillingStatuses`, giới hạn 100 ID và áp dụng cùng phạm vi người dùng như REST `GET /api/v1/orders/delivery-plan/billing/statuses`. Mỗi dòng trả `id`, `fulfillmentStatus`, `paymentStatus`, `purchaseOrderCode`, `quotedAmount`, `quoteStatus` và `deliveryAmount` (nullable).
+
+Với SO ở `Delivered`/`Completed` có đủ giá trị DO, `deliveryAmount` là tổng `Payment.AdjustedAmount` của các DO còn hiệu lực; DO chưa có ledger dùng `FinalAmount` chỉ khi đã chốt giá. Bỏ DO `Withdrawn`/`QuoteRejected`/`QuoteExpired`. Trạng thái thanh toán được tổng hợp từ số đã xác nhận, hạn thu và khoản đã hoàn: ưu tiên `RefundPending`, `Overdue`, rồi `Paid`/`PartiallyPaid`/`Unpaid`. Không suy luận thanh toán từ `PaymentMethod` rỗng của SO nhu cầu.
+
+Áp dụng cả đơn lịch sử không có billing agreement: `quoteStatus = NotApplicable`, không dựng báo giá hoặc hóa đơn. Danh sách web hiển thị “Tổng giá trị DO”; đơn chưa kết thúc tiếp tục hiển thị báo giá. Nếu thiếu nguồn giá, `deliveryAmount` không được giả định bằng 0. `entities.orderReads` dùng cùng tổng hợp cho `finalAmount`, `finalPricePendingAllocation = false` và `paymentStatus` để client mobile hiện tại đọc được kết quả. Đây chỉ là read model; số tiền SO gốc, DO, ledger và các báo cáo doanh thu không bị ghi lại hoặc cộng hai lần. Chi tiết billing của đơn lịch sử vẫn trả 204 như trước. Không đổi schema database, không seed/backfill.
+
+## Đóng kế hoạch giao và hoàn tất SO
+
+`DeliveryPlan.status = Completed` nghĩa là kế hoạch giao đã đóng: lượng thực nhận cộng phần hủy đã xác nhận phải đủ từng SKU, và mọi DO còn hiệu lực đã giao hoặc hoàn tất. Khi đó nguồn giữ được nhả, cảnh báo xác nhận lại được xóa và các lệnh sửa lịch/giữ nguồn/chuẩn bị bị từ chối. Web và mobile hiển thị “Kế hoạch giao đã đóng”; đây không phải nhãn hoàn tất tài chính của SO.
+
+SO ở `Delivered` trong khi các DO còn chờ thanh toán hoặc giải quyết nghĩa vụ. Chỉ khi mọi DO hợp lệ `Completed`, không còn khiếu nại/hoàn tiền chưa giải quyết, SO mới `Completed`. Không thay đổi lượng thực nhận hoặc khoản phải thu. Đơn cũ dùng chứng từ nhận, đơn có billing agreement dùng hóa đơn POD; không dựng hóa đơn cho đơn cũ. Đồng bộ được chạy trong transaction nhận hàng, khi hoàn tất DO/xử lý hủy phần thiếu và trong sweep để sửa trạng thái cũ; chạy lại không tạo thêm lịch sử hay audit.

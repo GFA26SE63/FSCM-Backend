@@ -66,21 +66,8 @@ public sealed partial class DeliveryPlanningStore
         await CompleteClosedDemand(plan, order, actor, ct);
     }
 
-    private async Task CompleteClosedDemand(DeliveryPlan plan, SalesOrder order, Guid? actor, CancellationToken ct)
-    {
-        if ((await RemainingDemand(order.Id, ct, includeProposed: false)).Any(d => d.Quantity > 0)) return;
-        var children = await db.SalesOrderRecords.Where(o => o.ParentSalesOrderId == order.Id && !Cancelled.Contains(o.Status)).ToArrayAsync(ct);
-        if (await db.Set<DeliveryBillingAgreement>().AnyAsync(a => a.SalesOrderId == order.Id, ct))
-            children = children.Where(o => o.Status != OrderStatuses.DeliveryRejected).ToArray();
-        await DeliveryBillingReader.SyncPurchaseAsync(db, order.Id, clock.GetUtcNow(), ct);
-        if (children.Any(o => o.Status != OrderStatuses.Completed) ||
-            await DeliveryBillingReader.HasOutstandingRefundAsync(db, order.Id, ct)) return;
-        var previous = order.Status;
-        order.Status = OrderStatuses.Completed; order.Version++; order.UpdatedAt = clock.GetUtcNow();
-        plan.Status = "Completed"; plan.HoldStatus = "Released"; plan.HoldExpiresAt = null;
-        db.OrderStatusHistoryRecords.Add(new() { Id = Guid.NewGuid(), SalesOrderId = order.Id, FromStatus = previous,
-            ToStatus = order.Status, ChangedByUserId = actor, Reason = "Nhu cầu đã được xử lý hết, bao gồm phần hủy có ghi nhận; các DO còn hiệu lực đã hoàn tất.", ChangedAt = clock.GetUtcNow() });
-    }
+    private Task CompleteClosedDemand(DeliveryPlan plan, SalesOrder order, Guid? actor, CancellationToken ct) =>
+        Orders.DemandOrderLifecycle.ReconcileAsync(db, order.Id, actor, clock.GetUtcNow(), ct);
 
     private async Task SweepOperations(CancellationToken ct)
     {
@@ -89,6 +76,8 @@ public sealed partial class DeliveryPlanningStore
             select new { Plan = p, Order = o }).ToArrayAsync(ct);
         foreach (var row in rows)
         {
+            await Orders.DemandOrderLifecycle.ReconcileAsync(db, row.Order.Id, null, clock.GetUtcNow(), ct);
+            if (row.Plan.Status == "Completed") continue;
             var p = row.Plan;
             var accepted = AcceptedTerms(p);
             if (DeliveryOperationsRules.DeadlinePassed(accepted.LatestArrivalDate, clock.GetUtcNow()))

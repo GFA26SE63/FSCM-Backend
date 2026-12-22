@@ -133,7 +133,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             ShortageDisposition = customerDraftHidden ? "Backorder" : plan.ShortageDisposition, ShortageReason = customerDraftHidden ? null : plan.ShortageReason,
             CancelledQuantity = cancelledQuantity, ProposedCancelledQuantity = proposed.Sum(c => c.Quantity),
             DemandLines = demandView, TermsAcknowledgement = await AcknowledgementToken(plan, ct),
-            Issues = customerDraftHidden || order.Status is OrderStatuses.Completed or OrderStatuses.Withdrawn ? [] : await OperationIssues(plan, ct),
+            Issues = customerDraftHidden || plan.Status == "Completed" || order.Status is OrderStatuses.Completed or OrderStatuses.Withdrawn ? [] : await OperationIssues(plan, ct),
             Warehouses = role is SystemRoles.Admin or SystemRoles.Operator
                 ? await db.WarehouseRecords.AsNoTracking().Where(w => w.IsActive).OrderBy(w => w.Code)
                     .Select(w => new DeliveryWarehouseOption(w.Id, w.Code, w.Name)).ToArrayAsync(ct) : [],
@@ -472,6 +472,7 @@ public sealed partial class DeliveryPlanningStore(AppDbContext db, IOrderStore o
             throw OrderOperationException.Conflict("SO không còn cho phép điều phối.");
         var plan = await db.DeliveryPlans.SingleOrDefaultAsync(x => x.SalesOrderId == id, ct)
             ?? throw OrderOperationException.Conflict("SO chưa có kế hoạch giao.");
+        DeliveryWaveRules.RequireCoordination(plan);
         return (order, plan);
     }
 

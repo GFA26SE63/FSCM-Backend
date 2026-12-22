@@ -70,7 +70,7 @@ public sealed class OrderCompletionStore(AppDbContext dbContext) : IOrderComplet
 
     public async Task<IReadOnlyCollection<Guid>> ListDeliveredOrderIdsAsync(CancellationToken cancellationToken) =>
         await dbContext.SalesOrderRecords.AsNoTracking()
-            .Where(item => item.Status == OrderStatuses.Delivered)
+            .Where(item => item.Status == OrderStatuses.Delivered && !item.IsDemandOrder)
             .Select(item => item.Id)
             .ToArrayAsync(cancellationToken);
 
@@ -102,53 +102,12 @@ public sealed class OrderCompletionStore(AppDbContext dbContext) : IOrderComplet
             await TryCompleteParentAsync(dbContext, parentId, actorUserId, now, cancellationToken);
     }
 
-    // The last event can be a completed DO or a verified refund on a rejected DO.
+    // Keep refund/payment callers on the same fulfillment aggregate as receipt and planning.
     internal static async Task TryCompleteParentAsync(AppDbContext dbContext, Guid parentId, Guid? actorUserId,
         DateTimeOffset now, CancellationToken cancellationToken, bool billingOnly = false)
     {
-        var billing = await dbContext.Set<DeliveryBillingAgreement>()
-            .AnyAsync(a => a.SalesOrderId == parentId, cancellationToken);
-        if (billingOnly && !billing) return;
-        if (billing && dbContext.Database.CurrentTransaction != null)
-            await dbContext.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"SALES_ORDER\" WHERE \"Id\" = {parentId} FOR UPDATE", cancellationToken);
-        var parent = await dbContext.SalesOrderRecords.SingleAsync(x => x.Id == parentId, cancellationToken);
-        if (parent.Status is OrderStatuses.Completed or OrderStatuses.Withdrawn) return;
-        var children = await dbContext.SalesOrderRecords.Where(x => x.ParentSalesOrderId == parentId &&
-            x.Status != OrderStatuses.Withdrawn && x.Status != OrderStatuses.QuoteRejected && x.Status != OrderStatuses.QuoteExpired)
-            .ToArrayAsync(cancellationToken);
-        var received = await (from item in dbContext.ReceiptConfirmationItemRecords
-            join line in dbContext.SalesOrderLineRecords on item.SalesOrderLineId equals line.Id
-            join child in dbContext.SalesOrderRecords on line.SalesOrderId equals child.Id
-            where child.ParentSalesOrderId == parentId
-            group item by line.ProductId into g
-            select new { ProductId = g.Key, Quantity = g.Sum(x => x.ReceivedQuantity) }).ToArrayAsync(cancellationToken);
-        if (billing)
-        {
-            received = await (from i in dbContext.Set<DeliveryInvoice>()
-                join l in dbContext.Set<DeliveryInvoiceLine>() on i.Id equals l.InvoiceId
-                where i.SalesOrderId == parentId group l by l.ProductId into g
-                select new { ProductId = g.Key, Quantity = g.Sum(x => x.Quantity) }).ToArrayAsync(cancellationToken);
-            if (await DeliveryWaves.DeliveryBillingReader.HasOutstandingRefundAsync(dbContext, parentId, cancellationToken)) return;
-            children = children.Where(o => o.Status != OrderStatuses.DeliveryRejected).ToArray();
-        }
-        var demand = await dbContext.SalesOrderLineRecords.Where(x => x.SalesOrderId == parentId).ToArrayAsync(cancellationToken);
-        var cancelled = await (from c in dbContext.Set<DeliveryDemandCancellation>()
-            join p in dbContext.DeliveryPlans on c.DeliveryPlanId equals p.Id
-            where p.SalesOrderId == parentId group c by c.ProductId into g
-            select new { ProductId = g.Key, Quantity = g.Sum(c => c.Quantity) }).ToArrayAsync(cancellationToken);
-        if ((billing || children.Length > 0) && children.All(x => x.Status == OrderStatuses.Completed) &&
-            demand.All(x => received.Where(r => r.ProductId == x.ProductId).Sum(r => r.Quantity) +
-                cancelled.Where(c => c.ProductId == x.ProductId).Sum(c => c.Quantity) >= x.OrderedQuantity))
-        {
-            var previous = parent.Status;
-            parent.Status = OrderStatuses.Completed; parent.Version++; parent.UpdatedAt = now;
-            var deliveryPlan = await dbContext.DeliveryPlans.SingleOrDefaultAsync(p => p.SalesOrderId == parentId, cancellationToken);
-            if (deliveryPlan is not null) { deliveryPlan.Status = "Completed"; deliveryPlan.HoldStatus = "Released"; deliveryPlan.HoldExpiresAt = null; deliveryPlan.Version++; }
-            dbContext.OrderStatusHistoryRecords.Add(new() { Id = Guid.NewGuid(), SalesOrderId = parentId,
-                FromStatus = previous, ToStatus = OrderStatuses.Completed, ChangedByUserId = actorUserId,
-                Reason = "Đã xử lý hết số lượng từng SKU và hoàn tất thanh toán, hoàn tiền cho các đợt giao.", ChangedAt = now });
-            await dbContext.SaveChangesAsync(cancellationToken);
-            await DeliveryWaves.DeliveryBillingReader.SyncPurchaseAsync(dbContext, parentId, now, cancellationToken);
-        }
+        if (billingOnly && !await dbContext.Set<DeliveryBillingAgreement>()
+                .AnyAsync(a => a.SalesOrderId == parentId, cancellationToken)) return;
+        await DemandOrderLifecycle.ReconcileAsync(dbContext, parentId, actorUserId, now, cancellationToken);
     }
 }

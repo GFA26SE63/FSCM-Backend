@@ -109,12 +109,13 @@ public sealed partial class BusinessReportStore(AppDbContext db, TimeProvider ti
         var isGlobal = actorRole is SystemRoles.Admin or SystemRoles.Operator;
 
         var ordersQuery =
-            from o in db.SalesOrderRecords.AsNoTracking()
+            from attribution in SalesRevenueAttribution.Read(db)
+            let o = attribution.Order
             join r in db.RetailerRecords.AsNoTracking() on o.RetailerId equals r.Id
             join g in db.SalesGroupRecords.AsNoTracking() on o.SalesGroupId equals g.Id
             join reg in db.RegionRecords.AsNoTracking() on r.RegionId equals reg.Id into regRows
             from reg in regRows.DefaultIfEmpty()
-            join u in db.UserAccountRecords.AsNoTracking() on o.CreatedByUserId equals u.Id into uRows
+            join u in db.UserAccountRecords.AsNoTracking() on attribution.SalesUserId equals (Guid?)u.Id into uRows
             from u in uRows.DefaultIfEmpty()
             join p in db.PaymentRecords.AsNoTracking() on o.Id equals p.SalesOrderId into pRows
             from p in pRows.DefaultIfEmpty()

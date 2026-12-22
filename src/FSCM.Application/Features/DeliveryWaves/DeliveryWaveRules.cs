@@ -18,6 +18,12 @@ public static class DeliveryWaveRules
             throw OrderOperationException.Conflict("Kế hoạch đã thay đổi. Tải lại trước khi thao tác.");
     }
 
+    public static void RequireCoordination(DeliveryPlan plan)
+    {
+        if (plan.Status is "Completed" or "Withdrawn" or "Cancelled")
+            throw OrderOperationException.Conflict("Kế hoạch giao đã đóng; chỉ tiếp tục đối soát và thanh toán các DO.");
+    }
+
     public static void RequireApproval(DeliveryPlan plan, int expected, string role)
     {
         RequireStaff(role); RequireVersion(plan, expected);

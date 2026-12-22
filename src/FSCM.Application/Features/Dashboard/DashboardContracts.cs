@@ -26,8 +26,8 @@ public sealed record DashboardCustomer(Guid Id, string Code, string Name, string
 /// <summary>Credit receivables still open, grouped by how far past the due date they are.</summary>
 public sealed record DashboardAgingBucket(string Key, string Label, int Count, decimal Amount);
 /// <summary>
-/// One SKU in one region whose stock needs attention: below the regional minimum, not selling, or
-/// more than can be sold before its shelf life runs out at the recent sales pace.
+/// One SKU in one region not selling, or stocked beyond its shelf life at the recent sales pace.
+/// MinimumStock is a legacy compatibility field, always zero; no minimum-stock alert is generated.
 /// </summary>
 public sealed record DashboardStockCover(Guid ProductId, string Sku, string Name, Guid RegionId, string RegionCode,
     decimal Available, decimal SoldLast30Days, decimal? DaysOfSupply, int ShelfLifeDays, decimal MinimumStock, string Flag);
