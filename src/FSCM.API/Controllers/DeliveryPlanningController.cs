@@ -15,6 +15,14 @@ public sealed class DeliveryPlanningController(DeliveryPlanningStore plans, IDel
     public Task<IReadOnlyCollection<DeliveryPlanningBatch>> Batches(CancellationToken ct) =>
         plans.ListBatchesAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), User.FindFirstValue(ClaimTypes.Role)!, ct);
 
+    [HttpGet("{orderId:guid}/trace")]
+    public async Task<ActionResult<DeliveryPlanningTrace>> Trace(Guid orderId, [FromQuery] Guid? runId, CancellationToken ct)
+    {
+        var trace = await plans.ReadPlanningTraceAsync(orderId, runId, Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!),
+            User.FindFirstValue(ClaimTypes.Role)!, ct);
+        return trace is null ? NoContent() : Ok(trace);
+    }
+
     [HttpPost("run")]
     public async Task<object> Run(CancellationToken ct)
     {

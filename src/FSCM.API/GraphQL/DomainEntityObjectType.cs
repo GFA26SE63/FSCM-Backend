@@ -1,5 +1,7 @@
 using HotChocolate.Types;
 using HotChocolate.Data;
+using HotChocolate.Data.Filters;
+using HotChocolate.Data.Sorting;
 using FSCM.Domain.Entities;
 using FSCM.Application.Features.Storage;
 
@@ -38,6 +40,7 @@ public sealed class DomainEntityObjectType<TEntity> : ObjectType<TEntity>
         foreach (var property in typeof(TEntity).GetProperties().Where(property =>
                      property.Name.Contains("Hash", StringComparison.Ordinal) ||
                      property.Name.EndsWith("OperationKey", StringComparison.Ordinal) ||
+                     (typeof(TEntity) == typeof(AllocationRun) && property.Name == nameof(AllocationRun.AlgorithmSettings)) ||
                      (typeof(TEntity) == typeof(Allocation) &&
                          property.Name is nameof(Allocation.BillingPricePartsJson) or nameof(Allocation.BillingWaveLineId)) ||
                      (typeof(TEntity) == typeof(Shipment) && property.Name == nameof(Shipment.DeliveryOutcomeJson))))
@@ -45,4 +48,18 @@ public sealed class DomainEntityObjectType<TEntity> : ObjectType<TEntity>
             descriptor.Field(property).Ignore();
         }
     }
+}
+
+// Raw snapshots are available only from the staff trace endpoint. Exclude them from generic
+// query predicates and sorting as well as from field selection.
+public sealed class AllocationRunFilterInput : FilterInputType<AllocationRun>
+{
+    protected override void Configure(IFilterInputTypeDescriptor<AllocationRun> descriptor) =>
+        descriptor.Ignore(run => run.AlgorithmSettings);
+}
+
+public sealed class AllocationRunSortInput : SortInputType<AllocationRun>
+{
+    protected override void Configure(ISortInputTypeDescriptor<AllocationRun> descriptor) =>
+        descriptor.Ignore(run => run.AlgorithmSettings);
 }

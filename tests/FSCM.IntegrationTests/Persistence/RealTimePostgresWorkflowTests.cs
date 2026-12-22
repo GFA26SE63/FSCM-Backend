@@ -220,6 +220,20 @@ public sealed class RealTimePostgresWorkflowTests
         Assert.Contains(batch.Orders, row => row.OrderId == poOrder.Id && row.Status == OrderStatuses.AwaitingAllocationApproval);
         Assert.Contains(batch.Orders, row => row.OrderId == poOrder.Id && row.RequestCode == poOrder.OrderCode);
         Assert.Contains(batch.Orders, row => row.OrderId == nextPo.Id && row.Status == OrderStatuses.OutOfStock);
+        var plannedRunId = batch.Orders.Single(row => row.OrderId == poOrder.Id).RunId;
+        var originalTrace = await Call<IPurchaseOrderBatches, AllocationAttemptTrace>(s =>
+            s.TraceAsync(plannedRunId, default));
+        Assert.Equal(slot, originalTrace.CutoffAt);
+        Assert.Null(originalTrace.ApprovedAt);
+        Assert.Equal(plannedRunId, Assert.Single(originalTrace.Attempts).RunId);
+        Assert.Equal(2, originalTrace.BatchOrders.Length);
+        Assert.Contains(originalTrace.BatchOrders, member => member.RunId == plannedRunId &&
+            member.Status == AllocationRunStatuses.Succeeded);
+        Assert.Contains(originalTrace.BatchOrders, member => member.RequestCode == nextPo.OrderCode &&
+            member.Status == AllocationRunStatuses.OutOfStock);
+        Assert.NotNull(originalTrace.Audit);
+        Assert.NotNull(originalTrace.Audit.Allocations);
+        Assert.Equal(60m, originalTrace.Audit.Allocations.Sum(item => item.Quantity));
         Assert.DoesNotContain(slot.ToOffset(TimeSpan.FromHours(7)).ToString("HH:mm"),
             await Call<IPurchaseOrderBatches, string[]>(service => service.GetCutoffTimesAsync(default)));
         Assert.Equal(1, await Call<IPurchaseOrderBatches, int>(service => service.ApproveAsync(slot, op, default)));
@@ -234,6 +248,11 @@ public sealed class RealTimePostgresWorkflowTests
         Assert.StartsWith("SO-", acceptedPo.OrderCode);
         Assert.Equal("PO-" + poOrder.OrderCode[3..], acceptedPo.PurchaseOrderCode);
         Assert.Equal("SO-" + poOrder.OrderCode[3..], acceptedPo.OrderCode);
+        var afterAcceptance = await Call<IPurchaseOrderBatches, AllocationAttemptTrace>(s =>
+            s.TraceAsync(plannedRunId, default));
+        Assert.Equal(poOrder.OrderCode, afterAcceptance.RequestCode);
+        Assert.NotNull(afterAcceptance.ApprovedAt);
+        Assert.Equal(JsonSerializer.Serialize(originalTrace.Audit), JsonSerializer.Serialize(afterAcceptance.Audit));
         Assert.Equal(60, await Reserved());
         await Call<QuoteService, SalesOrderQuoteResult>(service => service.AcceptAsync(quote.Id,
             quote.Version, OrderPaymentMethods.Prepaid, retailerUser, SystemRoles.Retailer, default));
@@ -324,6 +343,13 @@ public sealed class RealTimePostgresWorkflowTests
         }
         var main = await Create(60); var late = await Create(12); var rejected = await Create(12); var expired = await Create(12);
         Assert.NotNull(main.AllocationAudit);
+        var realtimeTrace = await Call<IPurchaseOrderBatches, AllocationAttemptTrace>(s =>
+            s.TraceAsync(main.AllocationRunId!.Value, default));
+        Assert.Null(realtimeTrace.CutoffAt);
+        Assert.Empty(realtimeTrace.BatchOrders);
+        Assert.Equal(main.OrderCode, realtimeTrace.RequestCode);
+        Assert.NotNull(realtimeTrace.Audit);
+        Assert.Equal(60m, Assert.Single(realtimeTrace.Audit.Lines).OrderedQuantity);
         Assert.Equal(30000m, main.AllocationAudit.Weights.MaximumDistanceMeters);
         Assert.Equal(.7m, main.AllocationAudit.Weights.ShelfLife);
         Assert.Equal(System.Text.Json.JsonValueKind.String, System.Text.Json.JsonSerializer.SerializeToElement(main.AllocationAudit)

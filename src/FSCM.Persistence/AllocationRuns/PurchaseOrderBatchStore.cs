@@ -46,7 +46,7 @@ public sealed class PurchaseOrderBatchStore(AppDbContext db, TimeProvider clock,
         var rows = await (from run in db.AllocationRunRecords.AsNoTracking()
             join order in db.SalesOrderRecords on run.SalesOrderId equals order.Id
             where run.BatchCutoffAt.HasValue && cutoffs.Contains(run.BatchCutoffAt.Value)
-            select new { Cutoff = run.BatchCutoffAt!.Value, run.ApprovedAt, run.FailureReason, run.Status,
+            select new { Cutoff = run.BatchCutoffAt!.Value, RunId = run.Id, run.ApprovedAt, run.FailureReason, run.Status,
                 OrderStatus = order.Status, order.Id, order.OrderCode, order.RetailerNameSnapshot, order.FinalAmount })
             .ToArrayAsync(ct);
         return rows.GroupBy(row => row.Cutoff).OrderByDescending(group => group.Key)
@@ -57,7 +57,39 @@ public sealed class PurchaseOrderBatchStore(AppDbContext db, TimeProvider clock,
                 group.OrderBy(row => row.OrderCode).Select(row => new PurchaseOrderBatchLine(row.Id,
                     OrderRequestCodes.Create(row.OrderCode), row.RetailerNameSnapshot,
                     row.Status == AllocationRunStatuses.Succeeded ? row.OrderStatus : row.Status,
-                    row.FailureReason, row.FinalAmount)).ToArray())).ToArray();
+                    row.FailureReason, row.FinalAmount, row.RunId)).ToArray())).ToArray();
+    }
+
+    public async Task<AllocationAttemptTrace> TraceAsync(Guid runId, CancellationToken ct)
+    {
+        // Query this attempt directly. A retry may have changed the current order and its allocations.
+        var row = await (from run in db.AllocationRunRecords.AsNoTracking()
+            join order in db.SalesOrderRecords on run.SalesOrderId equals order.Id
+            where run.Id == runId
+            select new { run.RunCode, run.SalesOrderId, run.AttemptNumber, run.BatchCutoffAt,
+                run.StartedAt, run.CompletedAt, run.ApprovedAt, run.Status, run.FailureReason,
+                run.AlgorithmSettings, order.OrderCode, order.RetailerNameSnapshot, order.ServerReceivedAt })
+            .SingleOrDefaultAsync(ct)
+            ?? throw AllocationRunOperationException.NotFound("Không tìm thấy lần phân bổ này.");
+
+        var attempts = await db.AllocationRunRecords.AsNoTracking()
+            .Where(run => run.SalesOrderId == row.SalesOrderId)
+            .OrderByDescending(run => run.AttemptNumber)
+            .Select(run => new AllocationAttempt(run.Id, run.RunCode, run.AttemptNumber,
+                run.BatchCutoffAt, run.StartedAt, run.Status)).ToArrayAsync(ct);
+        var batchOrders = row.BatchCutoffAt is DateTimeOffset cutoff
+            ? await (from run in db.AllocationRunRecords.AsNoTracking()
+                join order in db.SalesOrderRecords on run.SalesOrderId equals order.Id
+                where run.BatchCutoffAt == cutoff
+                orderby run.StartedAt, run.Id
+                select new AllocationBatchMember(run.Id, OrderRequestCodes.Create(order.OrderCode),
+                    run.StartedAt, run.Status)).ToArrayAsync(ct)
+            : [];
+        return new AllocationAttemptTrace(runId, row.RunCode, row.SalesOrderId,
+            row.BatchCutoffAt.HasValue ? OrderRequestCodes.Create(row.OrderCode) : row.OrderCode,
+            row.RetailerNameSnapshot, row.ServerReceivedAt, row.AttemptNumber, row.BatchCutoffAt,
+            row.StartedAt, row.CompletedAt, row.ApprovedAt, row.Status, row.FailureReason,
+            attempts, batchOrders, AllocationRunAudit.Read(row.AlgorithmSettings));
     }
 
     public async Task<int> ApproveAsync(DateTimeOffset cutoff, Guid actor, CancellationToken ct)

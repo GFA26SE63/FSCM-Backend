@@ -133,13 +133,22 @@ public sealed partial class DeliveryPlanningStore
                         await SupplyAsync(item.Order, forecast, token, item.Plan),
                         item.Order.RequestedDeliveryDate > Today ? item.Order.RequestedDeliveryDate : Today, manual));
                 }
-                var proposals = DeliveryQueuePlanner.Propose(inputs, protectedClaims, await policy.WeightsAsync(token));
-                var runId = manualRun ? Guid.NewGuid() : (Guid?)null;
+                var weights = await policy.WeightsAsync(token);
+                var proposals = DeliveryQueuePlanner.Propose(inputs, protectedClaims, weights);
+                var runId = Guid.NewGuid();
+                var traces = new List<DeliveryTraceInput>();
+                var byOrder = inputs.ToDictionary(input => input.SalesOrderId);
+                var priorityRank = 0;
                 foreach (var proposal in proposals)
                 {
+                    priorityRank++;
                     var item = due.Single(x => x.Order.Id == proposal.SalesOrderId);
                     var old = pending[item.Order.Id];
-                    if (await ApplyProposal(item.Plan, item.Order, old.Waves, old.Lines, proposal.Deliveries, token, manualRun)) changed++;
+                    if (await ApplyProposal(item.Plan, item.Order, old.Waves, old.Lines, proposal.Deliveries, token, manualRun))
+                    {
+                        changed++;
+                        traces.Add(new(item.Plan, byOrder[item.Order.Id], priorityRank, proposal));
+                    }
                     if (manualRun)
                         db.AuditLogRecords.Add(new() { Id = Guid.NewGuid(), UserAccountId = actor,
                             EntityName = "DeliveryPlan", EntityId = item.Plan.Id, Action = "AdminAllocatedNow",
@@ -148,6 +157,7 @@ public sealed partial class DeliveryPlanningStore
                             Reason = "Admin phân bổ toàn bộ SO đang chờ theo thứ tự đơn đến trước; vẫn cần duyệt lịch và retailer xác nhận.",
                             CreatedAt = clock.GetUtcNow() });
                 }
+                await SavePlanningTraces(traces, runId, actor, proposals.Count, weights, token);
                 await db.SaveChangesAsync(token);
             }, ct);
         }
