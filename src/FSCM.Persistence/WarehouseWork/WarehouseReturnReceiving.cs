@@ -139,6 +139,15 @@ public sealed partial class WarehouseWorkService
         var current = cartons[index];
         var quantity = request.Disposition == MissingReturn ? 0 : request.Quantity ?? current.Quantity;
         var quarantine = request.QuarantineQuantity ?? 0;
+        if (receivingReasons is not null)
+        {
+            var options = await receivingReasons.OptionsAsync(ct);
+            var hasQuarantine = request.Disposition == QuarantinedReturn || quarantine > 0;
+            if ((hasQuarantine && (!options.QuarantineReasons.Any(x => x.Label == note) ||
+                                  !options.QuarantineLocations.Any(x => x.Label == location))) ||
+                (request.Disposition == MissingReturn && !options.DiscrepancyReasons.Any(x => x.Label == note)))
+                throw PickingOperationException.Validation("Chọn lý do và vị trí đang dùng trong cấu hình xử lý hàng.");
+        }
         if (current.Posted || quantity < 0 || decimal.Truncate(quantity) != quantity || quantity > current.Quantity ||
             (request.Disposition != MissingReturn && quantity == 0) || quarantine < 0 ||
             decimal.Truncate(quarantine) != quarantine || quarantine > quantity ||
@@ -171,6 +180,9 @@ public sealed partial class WarehouseWorkService
             throw PickingOperationException.Validation("Cần lý do khi số thùng thực nhận thấp hơn dự kiến.");
         if (request.DiscrepancyReason?.Length > 500)
             throw PickingOperationException.Validation("Lý do chênh lệch tối đa 500 ký tự.");
+        if (received < receipt.ExpectedQuantity && receivingReasons is not null &&
+            !(await receivingReasons.OptionsAsync(ct)).DiscrepancyReasons.Any(x => x.Label == request.DiscrepancyReason?.Trim()))
+            throw PickingOperationException.Validation("Chọn lý do chênh lệch đang dùng trong cấu hình xử lý hàng.");
         if (request.RetryAt.HasValue && (receipt.SourceKind != ClaimReturn || received >= receipt.ExpectedQuantity ||
             request.RetryAt <= clock.GetUtcNow()))
             throw PickingOperationException.Validation("Lịch thu hồi lại cần ở tương lai và phiếu còn thiếu hàng.");
@@ -295,6 +307,12 @@ public sealed partial class WarehouseWorkService
         if (cartons[index].Disposition != QuarantinedReturn || receipt.Version != request.ExpectedVersion ||
             string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Length > 500)
             throw PickingOperationException.Validation("Chọn tem cách ly và ghi kết quả kiểm lại hoặc lý do tiêu hủy, tối đa 500 ký tự.");
+        if (request.ReleaseToStock && receivingReasons is not null &&
+            !(await receivingReasons.OptionsAsync(ct)).QuarantineReasons.Any(row => row.Enabled && row.Label == request.Reason.Trim()))
+            throw PickingOperationException.Validation("Chọn lý do kiểm lại trong danh mục đang dùng.");
+        if (!request.ReleaseToStock && inventoryReasons is not null &&
+            !(await inventoryReasons.DisposalReasonsAsync(ct)).Contains(request.Reason.Trim()))
+            throw PickingOperationException.Validation("Chọn lý do hủy hàng trong danh mục đang dùng.");
         var label = await db.BatchQrLabelRecords.SingleAsync(row => row.Id == cartons[index].LabelId, ct);
         if (label.Status != QuarantinedReturn || label.CurrentWarehouseId != receipt.WarehouseId)
             throw PickingOperationException.Conflict("Tem không còn ở trạng thái cách ly.");

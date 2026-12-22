@@ -1,5 +1,7 @@
 using System.Security.Claims;
 using FSCM.API.Contracts.Shipments;
+using FSCM.API.Infrastructure;
+using System.Text.Json;
 using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Authorization;
 using FSCM.Persistence.WarehouseWork;
@@ -13,6 +15,35 @@ namespace FSCM.API.Controllers;
 [Route("api/v1/shipments")]
 public sealed class ShipmentsController(ShipmentService service) : ControllerBase
 {
+    [ActionName(nameof(Get))]
+    [HttpGet("{id:guid}/receipt-options")]
+    public Task<ReceiptInspectionOptions> ReceiptOptions(Guid id, CancellationToken ct) =>
+        service.ReceiptOptionsAsync(id, GetActorUserId(), GetActorRole(), ct);
+
+    [ActionName(nameof(ConfirmReceipt))]
+    [HttpPost("{id:guid}/pod")]
+    [RequestSizeLimit(53 * 1024 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 53 * 1024 * 1024)]
+    public async Task<ShipmentResult> ConfirmPod(Guid id, [FromForm] ConfirmPodForm form,
+        [FromHeader(Name = "Idempotency-Key")] string? operationKey, CancellationToken ct)
+    {
+        ConfirmShipmentReceiptRequest request;
+        try { request = JsonSerializer.Deserialize<ConfirmShipmentReceiptRequest>(form.Data, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+            ?? throw new JsonException(); }
+        catch (JsonException) { throw ShipmentOperationException.Validation("Kết quả kiểm hàng POD không hợp lệ."); }
+        if (request.Inspection is null || request.Outcome is not null || form.Files.Count > 5)
+            throw ShipmentOperationException.Validation("Cần kết quả kiểm hàng POD và tối đa 5 ảnh.");
+        var uploads = new List<DisposableImageUpload>();
+        try
+        {
+            foreach (var file in form.Files) uploads.Add(await file.ToImageUploadAsync(ct));
+            return await service.ConfirmReceiptAsync(id, new(request.QrCodes ?? [],
+                (request.Lines ?? []).Select(l => new ConfirmShipmentReceiptLineData(l.OrderLineId, l.BatchId, l.ReceivedQuantity, l.DamagedQuantity)).ToArray(),
+                request.ExpectedVersion, request.Note, request.Inspection), operationKey ?? "", GetActorUserId(), GetActorRole(), ct,
+                uploads.Select(u => u.Upload).ToArray());
+        }
+        finally { foreach (var upload in uploads) await upload.DisposeAsync(); }
+    }
     [HttpGet]
     public Task<IReadOnlyCollection<ShipmentResult>> List(
         [FromQuery] Guid? orderId,
@@ -116,7 +147,7 @@ public sealed class ShipmentsController(ShipmentService service) : ControllerBas
                     (request.Lines ?? []).Select(line => new ConfirmShipmentReceiptLineData(
                         line.OrderLineId, line.BatchId, line.ReceivedQuantity, line.DamagedQuantity)).ToArray(),
                     request.ExpectedVersion,
-                    request.Note),
+                    request.Note, request.Inspection),
                 operationKey ?? string.Empty, GetActorUserId(), GetActorRole(), cancellationToken);
 
     [HttpPost("{id:guid}/receipt/correct")]

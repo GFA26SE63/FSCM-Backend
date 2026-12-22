@@ -3,8 +3,9 @@ using FSCM.Application.Features.Orders;
 namespace FSCM.Application.Features.Loyalty;
 
 /// <summary>
-/// F70: an order earns its points once, when it has actually been delivered and paid for and
-/// nothing about it is in dispute.
+/// Receipt-billed executions earn once their invoice exists and its obligation is paid.
+/// Legacy orders retain their completion gate. Open claims and completion grace periods
+/// remain completion concerns; approved value reductions are handled by AdjustAsync.
 ///
 /// This is written as one evaluation rather than three triggers on purpose. Three different events
 /// can be the last condition to fall into place - the final warehouse part being received, the
@@ -52,22 +53,9 @@ public sealed class LoyaltyAccrualService(ILoyaltyAccrualStore store, TimeProvid
 
         var points = PointsFor(view.ApprovedFinalAmount, view.Program.SpendAmountPerPoint);
 
-        // The gate is the order's own status, not a second copy of the three conditions behind
-        // it (CH-14). OrderCompletionService decides when an order is settled; checking the same
-        // facts again here is how the two would eventually disagree about the same order.
-        //
-        // The facts are still read, but only to say *why* the order is waiting: a retailer looking
-        // at "Chờ cộng" on their card deserves a reason, not a blank.
-        if (view.OrderStatus != OrderStatuses.Completed)
+        var (block, why) = Assess(view);
+        if (block != LoyaltyAccrualBlock.None)
         {
-            var (block, why) =
-                !ReceivedStatuses.Contains(view.OrderStatus)
-                    ? (LoyaltyAccrualBlock.NotFullyReceived, "Đơn chưa nhận đủ mọi phần giao.")
-                    : !view.PaymentSettled
-                        ? (LoyaltyAccrualBlock.NotFullyPaid, "Đơn chưa thanh toán đủ giá trị thực.")
-                        : view.HasOpenComplaint
-                            ? (LoyaltyAccrualBlock.ComplaintOpen, "Đơn còn khiếu nại đang xử lý.")
-                            : (LoyaltyAccrualBlock.NotCompleted, "Đơn chưa được chốt hoàn tất.");
             return await HoldAsync(view, points, block, why, actorUserId, cancellationToken);
         }
 
@@ -92,11 +80,34 @@ public sealed class LoyaltyAccrualService(ILoyaltyAccrualStore store, TimeProvid
 
         var after = await store.AppendAsync(balance.Id, view.Program.Id, salesOrderId, actorUserId,
             LoyaltyTransactionTypes.Earned, points, true,
-            $"Cộng {points} điểm theo tổng giá cuối đã duyệt của đơn.", now, cancellationToken, view.Program.SpendAmountPerPoint);
+            view.UsesReceiptInvoice ? $"Cộng {points} điểm theo giá trị thực nhận đã lập hóa đơn và thanh toán đủ."
+                : $"Cộng {points} điểm theo tổng giá cuối đã duyệt của đơn.", now, cancellationToken, view.Program.SpendAmountPerPoint);
         await store.SaveChangesAsync(cancellationToken);
 
         return new(salesOrderId, true, points, after, LoyaltyAccrualBlock.None,
             $"Đã cộng {points} điểm.");
+    }
+
+    /// <summary>Read-only assessment also used for the current reason on the loyalty card.</summary>
+    public static (LoyaltyAccrualBlock Block, string Explanation) Assess(LoyaltyAccrualView view)
+    {
+        if (view.UsesReceiptInvoice)
+        {
+            if (!view.HasReceiptInvoice)
+                return (LoyaltyAccrualBlock.NotFullyReceived, "Chờ chốt các phần giao và lập hóa đơn cho đợt giao.");
+            if (!view.PaymentSettled)
+                return (LoyaltyAccrualBlock.NotFullyPaid, "Hóa đơn chưa được thanh toán đủ.");
+            return (LoyaltyAccrualBlock.None, "Hóa đơn đã thanh toán đủ, đang chờ ghi nhận cộng điểm.");
+        }
+        if (view.OrderStatus == OrderStatuses.Completed)
+            return (LoyaltyAccrualBlock.None, "Đơn đã đủ điều kiện cộng điểm.");
+        if (!ReceivedStatuses.Contains(view.OrderStatus))
+            return (LoyaltyAccrualBlock.NotFullyReceived, "Đơn chưa nhận đủ mọi phần giao.");
+        if (!view.PaymentSettled)
+            return (LoyaltyAccrualBlock.NotFullyPaid, "Đơn chưa thanh toán đủ giá trị thực.");
+        return view.HasOpenComplaint
+            ? (LoyaltyAccrualBlock.ComplaintOpen, "Đơn còn khiếu nại đang xử lý.")
+            : (LoyaltyAccrualBlock.NotCompleted, "Đơn chưa được chốt hoàn tất.");
     }
 
     /// <summary>

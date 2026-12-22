@@ -50,10 +50,16 @@ public sealed class LoyaltyAccrualStore(AppDbContext dbContext) : ILoyaltyAccrua
         LoyaltyProgram? program = null;
         if (earning is null)
         {
+            // Capture eligibility on the SO; value and rounding belong to each DO.
+            var entitlementOrder = order.ParentSalesOrderId is { } rootId
+                ? await dbContext.SalesOrderRecords.AsNoTracking().SingleAsync(o => o.Id == rootId, cancellationToken)
+                : order;
+            if (entitlementOrder.RetailerId != order.RetailerId)
+                throw LoyaltyOperationException.Conflict("Đơn giao hàng không khớp nhà bán lẻ của đơn gốc.");
             var capturedJson = await dbContext.AuditLogRecords.AsNoTracking()
-                .Where(a => a.EntityName == nameof(SalesOrder) && a.EntityId == order.Id && a.Action == "OrderCaptured")
+                .Where(a => a.EntityName == nameof(SalesOrder) && a.EntityId == entitlementOrder.Id && a.Action == "OrderCaptured")
                 .OrderBy(a => a.CreatedAt).ThenBy(a => a.Id).Select(a => a.NewValues).FirstOrDefaultAsync(cancellationToken);
-            var captured = OrderLoyaltyEligibility.Read(capturedJson, order.RetailerId, order.ServerReceivedAt);
+            var captured = OrderLoyaltyEligibility.Read(capturedJson, order.RetailerId, entitlementOrder.ServerReceivedAt);
             if (captured is not null)
             {
                 // Expiry, pause, audience edits and rate edits after receipt do not change this entitlement.
@@ -87,6 +93,9 @@ public sealed class LoyaltyAccrualStore(AppDbContext dbContext) : ILoyaltyAccrua
                     LoyaltyTransactionTypes.EarnedAdjusted)
                 .Sum(item => item.Points))
         {
+            UsesReceiptInvoice = order.ParentSalesOrderId.HasValue && await dbContext.Set<DeliveryBillingAgreement>()
+                .AnyAsync(a => a.SalesOrderId == order.ParentSalesOrderId.Value, cancellationToken),
+            HasReceiptInvoice = await dbContext.Set<DeliveryInvoice>().AnyAsync(i => i.ExecutionOrderId == order.Id, cancellationToken),
             PendingPointsForOrder = ledger.Where(item => item.TransactionType is LoyaltyTransactionTypes.PendingEarn or
                 LoyaltyTransactionTypes.PendingEarnCancelled).Sum(item => item.Points),
             PendingProgramId = ledger.LastOrDefault(item => item.TransactionType == LoyaltyTransactionTypes.PendingEarn)?.LoyaltyProgramId

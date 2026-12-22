@@ -19,7 +19,7 @@ public sealed class WarehouseDocumentPrintService(WarehouseWorkService service, 
         static string At(DateTimeOffset? t) => t?.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm:ss") ?? "—";
         var d = work.Document;
         var transfer = d.Reason == "Transfer" && d.Kind == "Receipt";
-        var html = new System.Text.StringBuilder("<!doctype html><html lang='vi'><meta charset='utf-8'><title>Phiếu nhập kho</title><style>body{font:14px Arial;padding:24px;color:#111}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #aaa;padding:8px;text-align:left;overflow-wrap:anywhere}td{max-width:260px}@media print{button{display:none}}</style><button onclick='window.print()'>In / Lưu PDF</button><h1>PHIẾU NHẬP KHO</h1>");
+        var html = HtmlPrintDocument.Begin("Phiếu nhập kho", "PHIẾU NHẬP KHO");
         html.Append($"<p>Số phiếu: <b>{E(d.Code)}</b></p><p>Kho nhận: {E(info.Warehouse)} · Người lập: {E(info.Creator)}</p><p>Ngày lập: {At(d.CreatedAt)} · Ngày hoàn tất: {At(d.PostedAt)} (UTC+7)</p><p>Trạng thái: {E(d.Status == "Open" ? "Đang xử lý — chưa hoàn tất" : d.Status == "Posted" ? "Đã ghi sổ" : d.Status)}</p><p>{E(d.Note)}</p>");
         html.Append("<h2>Hàng nhập thực tế</h2><table><tr><th>SKU / sản phẩm</th><th>Batch / nguồn</th><th>NSX / HSD</th><th>Đơn vị tính</th><th>Số lượng đạt</th></tr>");
         foreach (var l in work.Lines)
@@ -76,7 +76,7 @@ public sealed class WarehouseDocumentPrintService(WarehouseWorkService service, 
         static string E(string? s) => WebUtility.HtmlEncode(s ?? "—");
         static string At(DateTimeOffset? t) => t?.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm:ss") ?? "—";
         var d = work.Document;
-        var html = new System.Text.StringBuilder("<!doctype html><html lang='vi'><meta charset='utf-8'><title>Phiếu xuất kho</title><style>body{font:14px Arial;padding:24px;color:#111}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #aaa;padding:8px;text-align:left;overflow-wrap:anywhere}td{max-width:260px}@media print{button{display:none}}</style><button onclick='window.print()'>In / Lưu PDF</button><h1>PHIẾU XUẤT KHO</h1>");
+        var html = HtmlPrintDocument.Begin("Phiếu xuất kho", "PHIẾU XUẤT KHO");
         html.Append($"<p>Số phiếu: <b>{E(d.Code)}</b></p><p>Kho xuất: {E(info.Warehouse)} · Người lập: {E(info.Creator)}</p><p>Ngày lập: {At(d.CreatedAt)} · Ngày xuất kho: {At(d.PostedAt)} (UTC+7)</p><p>Trạng thái: {E(d.Status == "Posted" ? "Đã ghi sổ" : d.Status)}</p><p>{E(d.Note)}</p>");
         html.Append("<h2>Chi tiết hàng xuất kho</h2><table><tr><th>Đơn hàng</th><th>SKU / sản phẩm</th><th>Batch / Lô</th><th>NSX / HSD</th><th>Số carton</th></tr>");
         foreach (var l in work.Lines)

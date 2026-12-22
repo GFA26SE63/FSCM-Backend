@@ -61,11 +61,16 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
                 product.Name, batch.BatchCode, scanned ?? fallback.QrCode, item.ExpectedQuantity,
                 item.ReceivedQuantity + item.DamagedQuantity, 0, 0, receipt.ConfirmedAt), item.BatchId, allocation.AllocatedQuantity }).ToArrayAsync(ct);
         var receiptIds = rows.Select(row => row.ReceiptId).Distinct().ToArray();
+        var podCartons = (await (from item in ReadItems()
+            join claim in db.ReceiptDiscrepancyRecords on item.ReceiptDiscrepancyId equals claim.Id
+            where receiptIds.Contains(claim.ReceiptConfirmationId) && db.AuditLogRecords.Any(a =>
+                a.EntityName == nameof(ReceiptDiscrepancy) && a.EntityId == claim.Id && a.Action == PodClaimOrigin.AuditAction)
+            select item.CartonCodes).ToArrayAsync(ct)).SelectMany(codes => codes ?? []).ToHashSet(StringComparer.Ordinal);
         var scannedLabels = (await (from link in db.ReceiptConfirmationQrLabelRecords
             join label in db.BatchQrLabelRecords on link.BatchQrLabelId equals label.Id
             where receiptIds.Contains(link.ReceiptConfirmationId) && label.Status != "Split"
             select new { link.ReceiptConfirmationId, label.BatchId, label.QrCode, label.Quantity }).ToArrayAsync(ct))
-            .ToLookup(row => (row.ReceiptConfirmationId, row.BatchId));
+            .Where(row => !podCartons.Contains(row.QrCode)).ToLookup(row => (row.ReceiptConfirmationId, row.BatchId));
         var cutoff = now.AddDays(-windowDays);
         var targets = rows.Where(row => row.Target.ClaimDeadline >= cutoff)
             .Select(row =>
@@ -364,6 +369,9 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
         }
         var rows = await q.OrderByDescending(x => x.d.ReportedAt).ToArrayAsync(ct);
         var ids = rows.Select(x => x.d.Id).ToArray();
+        var podOrigins = (await db.AuditLogRecords.AsNoTracking().Where(a => a.EntityName == nameof(ReceiptDiscrepancy) &&
+            a.Action == PodClaimOrigin.AuditAction && ids.Contains(a.EntityId)).ToArrayAsync(ct))
+            .ToDictionary(a => a.EntityId, a => PodClaimOrigin.Read(a.NewValues));
         var documents = await db.ReturnHandlingDocumentRecords.AsNoTracking().Where(x => ids.Contains(x.ReceiptDiscrepancyId)).ToArrayAsync(ct);
         var returns = await db.Set<WarehouseReturnReceipt>().AsNoTracking()
             .Where(row => row.SourceKind == "Claim" && ids.Contains(row.SourceId))
@@ -384,6 +392,10 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             .GroupBy(a => a.EntityId).ToDictionary(g => g.Key, g => g.First().Reason);
         return rows.Select(x => ToResult(x.d, x.o.OrderCode, x.r.Code, x.r.Name, x.p?.Sku ?? "", x.p?.Name ?? "", x.i, x.i.CartonCodes?.FirstOrDefault() ?? x.l?.QrCode, x.i.EvidenceBlobUrl,
             x.d.Status == "UnderReview" ? requests.GetValueOrDefault(x.d.Id) : null) with {
+                Origin = podOrigins.ContainsKey(x.d.Id) ? "POD" : "AfterReceipt",
+                LabelCode = podOrigins.ContainsKey(x.d.Id) && x.i.IssueType == "Shortage" ? null : x.i.CartonCodes?.FirstOrDefault() ?? x.l?.QrCode,
+                GoodsCustody = podOrigins.GetValueOrDefault(x.d.Id)?.GoodsCustody,
+                RootSalesOrderId = podOrigins.GetValueOrDefault(x.d.Id)?.RootSalesOrderId,
                 OrderPaymentMethod = x.o.PaymentMethod,
                 ShipmentCode = x.ShipmentCode,
                 CartonCodes = x.i.CartonCodes ?? [],
@@ -416,6 +428,12 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
                          join b in db.BatchRecords on i.BatchId equals b.Id join p in db.ProductRecords on b.ProductId equals p.Id
                          where d.Id == id select new { d, o, r, i, p }).SingleOrDefaultAsync(ct)
             ?? throw ComplaintOperationException.NotFound("Complaint was not found.");
+        var fromPod = await db.AuditLogRecords.AnyAsync(a => a.EntityName == nameof(ReceiptDiscrepancy) &&
+            a.EntityId == id && a.Action == PodClaimOrigin.AuditAction, ct);
+        if (fromPod && data.Approved && (replacement || data.SettlementMethod is not (null or "None")))
+            throw ComplaintOperationException.Validation("Hàng từ POD chưa tính tiền: không cấn trừ, hoàn tiền hoặc xuất đổi miễn phí. Lập lịch DO giao tiếp trên đơn gốc nếu cần.");
+        if (fromPod && !data.ExpectedVersion.HasValue)
+            throw ComplaintOperationException.Validation("Cần phiên bản hiện tại của hồ sơ POD.");
         if (row.d.Status == "Cancelled")
             throw ComplaintOperationException.Conflict("Khiếu nại đã được Retailer hủy.");
         if (row.d.Status is "Approved" or "Rejected" or "Resolved")
@@ -433,10 +451,10 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
         if (row.d.RequestType != "Complaint" && !data.ExpectedVersion.HasValue)
             throw ComplaintOperationException.Validation("Cần phiên bản hiện tại của yêu cầu.");
         var approvedQuantity = data.ApprovedQuantity ?? row.d.RequestedQuantity;
-        var settlement = replacement ? "None" : data.SettlementMethod ?? row.d.SettlementMethod;
+        var settlement = replacement || fromPod ? "None" : data.SettlementMethod ?? row.d.SettlementMethod;
         if (data.Approved && (approvedQuantity <= 0 || decimal.Truncate(approvedQuantity) != approvedQuantity || approvedQuantity > row.d.RequestedQuantity))
             throw ComplaintOperationException.Validation("Số thùng được duyệt phải nguyên, lớn hơn 0 và không vượt số yêu cầu.");
-        if (data.Approved && !replacement && settlement != RequiredSettlement(row.o.PaymentMethod))
+        if (data.Approved && !replacement && !fromPod && settlement != RequiredSettlement(row.o.PaymentMethod))
             throw ComplaintOperationException.Validation("Phương án bồi hoàn không đúng với phương thức thanh toán của đơn.");
         if (data.WaivePhysicalHandling && string.IsNullOrWhiteSpace(data.WaiverReason))
             throw ComplaintOperationException.Validation("Miễn xử lý hàng thực tế phải có lý do.");
@@ -444,7 +462,7 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             throw ComplaintOperationException.Validation("Ghi chú tối đa 2000 ký tự, lý do miễn xử lý tối đa 1000 ký tự.");
         // Changing a collection-only request to compensation must reserve the financial budget too.
         var approvedAdjustment = 0m;
-        if (data.Approved)
+        if (data.Approved && !fromPod)
         {
             var other = await ClaimBudgets(id).Where(item => item.AllocationId == row.i.AllocationId).ToArrayAsync(ct);
             var redelivery = await db.ShipmentRecords.AnyAsync(part => part.Id == row.i.ShipmentId && part.RetryOfShipmentId != null, ct);
@@ -689,6 +707,9 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
     public Task<ComplaintEvidence?> FindEvidenceAsync(Guid complaintId, Guid evidenceId, CancellationToken ct) =>
         db.ComplaintEvidenceRecords.AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == evidenceId && x.ReceiptDiscrepancyId == complaintId, ct);
+
+    public Task<bool> IsEvidenceBlobReferencedAsync(string blobKey, CancellationToken ct) =>
+        db.ComplaintEvidenceRecords.AnyAsync(x => x.BlobKey == blobKey, ct);
 
     private static ComplaintResult ToResult(ReceiptDiscrepancy d, string order, string retailerCode, string retailerName, string sku, string product, ReceiptDiscrepancyItem i, string? label, string? evidence, string? evidenceRequest = null) =>
         new ComplaintResult(d.Id, BusinessDocumentNumbers.DisplayCode(d.Code, "KN", d.Id), order, retailerCode, retailerName, sku, product, i.ExpectedQuantity, i.ActualReceivedQuantity, i.IssueType, d.Status is "Submitted" or "UnderReview" ? "Open" : d.Status, label, i.Note ?? d.Note, evidence, d.ReportedAt, d.Status is "Approved" or "Rejected" or "Resolved" ? d.Note : null, i.ShipmentId, i.AllocationPlanPriceId, i.FinalUnitPrice, i.AdjustmentAmount, d.SalesOrderId, i.AllocationId, d.ResolutionType == "FinancialAdjustment",

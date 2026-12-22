@@ -13,6 +13,7 @@ using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.WarehouseConfiguration;
+using FSCM.Application.Features.Storage;
 
 namespace FSCM.Application.Features.Shipments;
 
@@ -31,7 +32,8 @@ public sealed partial class ShipmentService(
     TimeProvider timeProvider,
     OrderNotificationService? notifications = null,
     AllocationDeliveryGuard? deliveryGuard = null,
-    IWarehouseConfigurationStore? configurationStore = null)
+    IWarehouseConfigurationStore? configurationStore = null,
+    ImageUploadService? images = null)
 {
     private static readonly TimeSpan VietnamOffset = TimeSpan.FromHours(7);
 
@@ -758,16 +760,36 @@ public sealed partial class ShipmentService(
         string operationKey,
         Guid retailerUserId,
         string actorRole,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<ImageUpload>? photos = null)
     {
         operationKey = NormalizeOperationKey(operationKey);
         var note = NormalizeNote(data.Note);
-        var qrCodes = NormalizeQrCodes(data.QrCodes);
+        var qrCodes = data.Inspection is not null && data.QrCodes.Count == 0 ? [] : NormalizeQrCodes(data.QrCodes);
         // Set inside the transaction, read after it: this receipt may be the one that completes
         // the order, and that is when its points become possible.
         Guid? fullyReceivedOrderId = null;
         var lines = NormalizeReceiptLines(data.Lines);
-        var requestHash = HashReceipt(id, qrCodes, lines, note);
+        var inspection = data.Inspection;
+        if (inspection is not null && (inspection.DamagedQrCodes is null || inspection.Reason is null ||
+            inspection.DamagedQrCodes.Any(string.IsNullOrWhiteSpace)))
+            throw ShipmentOperationException.Validation("Thông tin kiểm hàng POD chưa hợp lệ.");
+        var photoUploads = photos?.ToArray() ?? [];
+        if (inspection is null && photoUploads.Length > 0)
+            throw ShipmentOperationException.Validation("Ảnh cần đi kèm kết quả kiểm hàng POD.");
+        if (photoUploads.Length > 5 || photoUploads.Any(p => p.SizeBytes <= 0 || p.SizeBytes > ImageValidation.MaxBytes || !p.Content.CanSeek))
+            throw ShipmentOperationException.Validation("Chọn tối đa 5 ảnh hợp lệ, mỗi ảnh không quá 10 MB.");
+        var photoDigests = new List<string>();
+        foreach (var photo in photoUploads)
+        {
+            photo.Content.Position = 0;
+            photoDigests.Add(Convert.ToHexString(await SHA256.HashDataAsync(photo.Content, cancellationToken)));
+            photo.Content.Position = 0;
+        }
+        var inspectionText = inspection is null ? null : System.Text.Json.JsonSerializer.Serialize(new {
+            Codes = inspection.DamagedQrCodes.Select(c => c.Trim().ToUpperInvariant()).Order(StringComparer.Ordinal),
+            inspection.GoodsCustody, Reason = inspection.Reason.Trim(), Photos = photoDigests });
+        var requestHash = HashReceipt(id, qrCodes, lines, inspectionText is null ? note : $"{note}|POD:{inspectionText}");
 
         var prior = await store.FindByReceiptOperationKeyAsync(operationKey, cancellationToken);
         if (prior is not null)
@@ -786,6 +808,9 @@ public sealed partial class ShipmentService(
                 ?? throw ShipmentOperationException.NotFound("Shipment was not found.");
             if (!await store.CanViewOrderAsync(view.Order.Id, retailerUserId, actorRole, transactionCancellationToken))
                 throw ShipmentOperationException.Forbidden("You cannot confirm this shipment receipt.");
+            // Another identical request may have committed while this request waited for the part lock.
+            if (view.Receipt is { } existing && existing.Receipt.OperationKey == operationKey &&
+                existing.Receipt.RequestHash == requestHash) return;
             if (view.Shipment.Status != ShipmentStatuses.Delivering)
                 throw ShipmentOperationException.Conflict("Only a dispatched shipment can be received.");
             if (view.Receipt is not null)
@@ -861,6 +886,16 @@ public sealed partial class ShipmentService(
             var now = timeProvider.GetUtcNow();
             var hasException = missingLabels.Length > 0 || receiptLines.Any(line =>
                 line.ReceivedQuantity < expected[(line.OrderLineId, line.BatchId)] || line.DamagedQuantity > 0);
+            var usesReceiptInvoice = await store.UsesReceiptInvoiceAsync(view.Order.Id, transactionCancellationToken);
+            if (hasException && inspection is null && usesReceiptInvoice && !view.Shipment.ReplacementCaseId.HasValue &&
+                !view.Shipment.RetryOfShipmentId.HasValue && string.IsNullOrEmpty(view.Shipment.DeliveryOutcomeJson))
+                throw ShipmentOperationException.Validation("Ghi kết quả thiếu/hỏng trong phần Kiểm hàng POD trước khi xác nhận nhận hàng.");
+            if (inspection is not null)
+            {
+                if (!usesReceiptInvoice)
+                    throw ShipmentOperationException.Conflict("Màn kiểm hàng POD chỉ áp dụng cho đợt giao tính hóa đơn theo thực nhận.");
+                PodInspectionRules.Validate(inspection, receiptLines, labels, scannedSet, hasException, photoUploads.Length);
+            }
             if (hasException && (view.Shipment.ReplacementCaseId.HasValue || view.Shipment.RetryOfShipmentId.HasValue))
                 throw ShipmentOperationException.Conflict("Hãy ghi kết quả giao không thành công cho chuyến đổi hoặc giao bù có chênh lệch.");
             var receipt = new ReceiptConfirmation
@@ -890,6 +925,15 @@ public sealed partial class ShipmentService(
                     ReceivedQuantity = line.ReceivedQuantity, DamagedQuantity = line.DamagedQuantity,
                     MissingQuantity = issued - line.ReceivedQuantity, ScannedAt = now
                 });
+            }
+            if (hasException && inspection is not null)
+            {
+                if (photoUploads.Length > 0 && images is null) throw ShipmentOperationException.Conflict("Dịch vụ lưu ảnh chưa sẵn sàng.");
+                var storedPhotos = new List<StoredImage>();
+                foreach (var photo in photoUploads)
+                    storedPhotos.Add(await images!.ValidateAndUploadAsync(ImageCategory.ClaimEvidence, photo, transactionCancellationToken));
+                await store.AddPodClaimsAsync(view, receipt, receiptLines, labels, inspection, storedPhotos,
+                    retailerUserId, now, transactionCancellationToken);
             }
             for (var index = 0; index < scannedLabels.Length; index++)
             {

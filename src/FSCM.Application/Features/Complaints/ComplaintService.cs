@@ -19,6 +19,8 @@ public sealed class ComplaintService(
     RefundService? refunds = null)
 {
     private const ImageCategory Category = ImageCategory.ClaimEvidence;
+    public Task<IReadOnlyCollection<ComplaintOrderOption>> ListEligibleOrdersAsync(Guid actor, CancellationToken ct) =>
+        store.ListEligibleOrdersAsync(actor, timeProvider.GetUtcNow(), ct);
 
     // Complaint is still open for more evidence until it is decided/resolved.
     private static readonly string[] ClosedStatuses = ["Approved", "Rejected", "Resolved", "Cancelled"];
@@ -205,7 +207,7 @@ public sealed class ComplaintService(
             throw ImageStorageException.Validation("Khiếu nại đã có kết quả, không thể xóa ảnh.");
         var blobKey = await store.RemoveEvidenceAsync(complaintId, evidenceId, actor, timeProvider.GetUtcNow(), ct)
             ?? throw ImageStorageException.NotFound("Không tìm thấy ảnh bằng chứng.");
-        try { await images.DeleteAsync(Category, blobKey, ct); }
+        try { if (!await store.IsEvidenceBlobReferencedAsync(blobKey, ct)) await images.DeleteAsync(Category, blobKey, ct); }
         catch (Exception) { /* The record is gone; an orphaned blob is harmless and can be cleaned up later. */ }
     }
 

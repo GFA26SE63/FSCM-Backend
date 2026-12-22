@@ -70,6 +70,11 @@ public sealed record ShipmentIssueRow(
 
 public interface IShipmentStore
 {
+    Task<bool> UsesReceiptInvoiceAsync(Guid orderId, CancellationToken ct) => Task.FromResult(false);
+    Task AddPodClaimsAsync(ShipmentView view, ReceiptConfirmation receipt,
+        IReadOnlyCollection<ConfirmShipmentReceiptLineData> lines, IReadOnlyCollection<ShipmentLabelView> labels,
+        PodInspectionData inspection, IReadOnlyCollection<FSCM.Application.Features.Storage.StoredImage> photos,
+        Guid actor, DateTimeOffset now, CancellationToken ct) => Task.CompletedTask;
     Task<BusyTransportResult> ListBusyTransportAsync(CancellationToken ct, Guid actorId, string scopeProfile);
     Task<bool> IsDocumentControlledPickingAsync(Guid pickingListId, CancellationToken ct) => Task.FromResult(false);
     Task<bool> HasWarehouseReturnAsync(Guid shipmentId, CancellationToken ct) => Task.FromResult(false);
