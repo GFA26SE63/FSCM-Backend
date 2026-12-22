@@ -2,7 +2,6 @@ using FSCM.Application.Features.Dashboard;
 using FSCM.Application.Features.Reports;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Inventory;
-using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
@@ -404,12 +403,7 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                 cards.Add(new("expired", "Hàng hết hạn", inventory.Sum(w => w.Expired), "carton", "Tồn vật lý chưa xử lý", "danger"));
                 cards.Add(new("shipmentsReady", "Shipment chờ xuất", await shipments.CountAsync(s => s.Status == "Ready", ct), "count", "Tại các kho trong bộ lọc · kiểm tra readiness trước xuất"));
 
-            // Stock cover per SKU and region: regional minimum, recent sales pace and shelf life.
-            var minimumRaw = await db.SystemConfigurationRecords.AsNoTracking()
-                .Where(c => c.ConfigKey == BusinessConfigurationKeys.RegionalMinimumStockCartons && c.IsActive)
-                .OrderByDescending(c => c.EffectiveFrom).Select(c => c.ConfigValue).FirstOrDefaultAsync(ct);
-            var minimum = decimal.TryParse(minimumRaw?.Trim('"'), System.Globalization.NumberStyles.Number,
-                System.Globalization.CultureInfo.InvariantCulture, out var configured) && configured >= 0 ? configured : 35m;
+            // Stock cover uses sales pace and shelf life, without a fixed minimum-stock alert.
             var salesSince = now.AddDays(-30);
             var sold = await db.InventoryTransactionRecords.AsNoTracking()
                 .Where(t => t.TransactionType == InventoryTransactionTypes.SalesIssue && allowedWarehouses.Contains(t.WarehouseId) &&
@@ -434,19 +428,15 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                 var daily = soldQty / 30m;
                 decimal? cover = daily > 0 ? Math.Round(available / daily, 1) : null;
                 var shelfDays = (int)Math.Ceiling(product.ShelfLifeHours / 24m);
-                var flag = available < minimum ? "BelowMinimum"
-                    : soldQty <= 0 ? "NoSales"
+                var flag = soldQty <= 0 ? "NoSales"
                     : cover > shelfDays ? "Overstock" : null;
                 if (flag is null) continue;
                 coverRows.Add(new(product.Id, product.Sku, product.Name, regionId, regionCodes.GetValueOrDefault(regionId, ""),
-                    available, soldQty, cover, shelfDays, minimum, flag));
+                    available, soldQty, cover, shelfDays, 0m, flag));
             }
-            stockCover = coverRows.OrderBy(r => r.Flag == "BelowMinimum" ? 0 : r.Flag == "Overstock" ? 1 : 2)
-                .ThenBy(r => r.Flag == "BelowMinimum" ? r.Available : -(r.DaysOfSupply ?? decimal.MaxValue))
+            stockCover = coverRows.OrderBy(r => r.Flag == "Overstock" ? 0 : 1)
+                .ThenByDescending(r => r.DaysOfSupply ?? decimal.MaxValue)
                 .ThenBy(r => r.Sku, StringComparer.Ordinal).Take(20).ToArray();
-            // Not shown on the Portal tiles; the mobile warehouse home uses it for its low-stock banner.
-            cards.Add(new("lowStock", "SKU dưới ngưỡng tồn khu vực", coverRows.Count(r => r.Flag == "BelowMinimum"), "count",
-                $"Ngưỡng tối thiểu {minimum:0.#} thùng / SKU / khu vực", coverRows.Any(r => r.Flag == "BelowMinimum") ? "danger" : "neutral"));
                 cards.Add(new("shipmentExceptions", "Shipment ngoại lệ", await shipments.CountAsync(s => s.Status == "Exception", ct), "count", "Cần kiểm tra trước khi tiếp tục", "danger"));
             var pickRows = await picks.OrderByDescending(p => p.Status == "Exception").ThenBy(p => p.CreatedAt).Take(WorkItemLimit).Select(p => new { p.Id, p.PickingCode, p.Status, p.CreatedAt }).ToArrayAsync(ct);
             work.AddRange(pickRows.Select(p => new DashboardWorkItem("picking", p.Id, p.PickingCode, "Phiếu soạn còn mở", p.Status,
