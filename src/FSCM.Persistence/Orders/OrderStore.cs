@@ -286,9 +286,9 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
             .ThenByDescending(item => item.StartedAt)
             .ToArrayAsync(cancellationToken);
 
-        var billing = await DeliveryWaves.DeliveryBillingReader.ReadAsync(dbContext,
+        var billing = await DeliveryWaves.DeliveryBillingReader.ReadSummariesAsync(dbContext,
             orders.Where(x => x.IsDemandOrder && actorRole != SystemRoles.WarehouseKeeper).Select(x => x.Id).ToArray(),
-            DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).DateTime), false, cancellationToken);
+            DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).DateTime), cancellationToken);
         var results = orders.Select(order =>
         {
             var run = runs.FirstOrDefault(item => item.SalesOrderId == order.Id);
@@ -304,7 +304,8 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
                 shipments.Where(item => item.SalesOrderId == order.Id).Select(item => item.View).ToArray(),
                 new Dictionary<Guid, string>(), new Dictionary<Guid, string>(), new Dictionary<Guid, int>())
             { AllocationContext = allocation, FulfillmentStatus = billing.GetValueOrDefault(order.Id)?.FulfillmentStatus,
-                PaymentStatus = billing.GetValueOrDefault(order.Id)?.PaymentStatus };
+                PaymentStatus = billing.GetValueOrDefault(order.Id)?.PaymentStatus,
+                DeliveryAmount = billing.GetValueOrDefault(order.Id)?.DeliveryAmount };
         }).ToArray();
 
         return (results, totalCount);

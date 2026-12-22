@@ -1,5 +1,8 @@
 namespace FSCM.Application.Features.DeliveryWaves;
 
+public sealed record BillingSummary(Guid Id, string FulfillmentStatus, string PaymentStatus,
+    string? PurchaseOrderCode, decimal QuotedAmount, string QuoteStatus, decimal? DeliveryAmount = null);
+
 public sealed record DeliveryBillingView(string? PurchaseOrderCode, string SalesOrderCode,
     string FulfillmentStatus, string PaymentStatus, string QuoteStatus, decimal QuotedAmount,
     decimal InvoicedAmount, decimal PaidAmount, decimal OutstandingAmount, decimal CreditAmount,

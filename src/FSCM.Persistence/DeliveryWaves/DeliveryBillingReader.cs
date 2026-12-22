@@ -8,9 +8,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace FSCM.Persistence.DeliveryWaves;
 
-public sealed record BillingSummary(Guid Id, string FulfillmentStatus, string PaymentStatus,
-    string? PurchaseOrderCode, decimal QuotedAmount, string QuoteStatus);
-
 public sealed partial class DeliveryPlanningStore
 {
     public async Task<DeliveryBillingView?> BillingAsync(Guid id, Guid actor, string role, CancellationToken ct) =>
@@ -29,14 +26,58 @@ public sealed partial class DeliveryPlanningStore
     {
         if (ids.Length > 100) throw OrderOperationException.Conflict("Mỗi lần xem tối đa 100 đơn.");
         var allowed = await DeliveryBillingReader.Visible(db, actor, role).Where(o => ids.Contains(o.Id)).Select(o => o.Id).ToArrayAsync(ct);
-        var views = await DeliveryBillingReader.ReadAsync(db, allowed, Today, false, ct);
-        return views.Select(x => new BillingSummary(x.Key, x.Value.FulfillmentStatus, x.Value.PaymentStatus,
-            x.Value.PurchaseOrderCode, x.Value.QuotedAmount, x.Value.QuoteStatus)).ToArray();
+        return (await DeliveryBillingReader.ReadSummariesAsync(db, allowed, Today, ct)).Values.ToArray();
     }
 }
 
 internal static class DeliveryBillingReader
 {
+    internal static async Task<Dictionary<Guid, BillingSummary>> ReadSummariesAsync(
+        AppDbContext db, Guid[] ids, DateOnly today, CancellationToken ct)
+    {
+        var views = await ReadAsync(db, ids, today, false, ct);
+        var result = views.ToDictionary(x => x.Key, x => new BillingSummary(x.Key,
+            x.Value.FulfillmentStatus, x.Value.PaymentStatus, x.Value.PurchaseOrderCode,
+            x.Value.QuotedAmount, x.Value.QuoteStatus));
+        if (ids.Length == 0) return result;
+
+        // Legacy SOs have no billing agreement/invoice. Read their existing DO ledgers;
+        // never manufacture an invoice or write the aggregate back onto the root SO.
+        var closed = await db.SalesOrderRecords.AsNoTracking().Where(o => ids.Contains(o.Id) && o.IsDemandOrder &&
+            (o.Status == OrderStatuses.Delivered || o.Status == OrderStatuses.Completed))
+            .Select(o => new { o.Id, o.Status })
+            .ToArrayAsync(ct);
+        var closedIds = closed.Select(o => o.Id).ToArray();
+        if (closedIds.Length == 0) return result;
+        var deliveries = await (from o in db.SalesOrderRecords.AsNoTracking()
+            where o.ParentSalesOrderId.HasValue && closedIds.Contains(o.ParentSalesOrderId.Value) &&
+                o.Status != OrderStatuses.Withdrawn && o.Status != OrderStatuses.QuoteRejected && o.Status != OrderStatuses.QuoteExpired
+            join payment in db.PaymentRecords on o.Id equals payment.SalesOrderId into payments
+            from p in payments.DefaultIfEmpty()
+            select new { Root = o.ParentSalesOrderId!.Value,
+                Amount = p != null ? (decimal?)p.AdjustedAmount : o.FinalPricePendingAllocation ? null : (decimal?)o.FinalAmount,
+                Confirmed = p != null ? p.ConfirmedAmount : 0m,
+                Due = p != null ? p.DueDate : null,
+                Refunded = p != null ? db.ManualRefundRecords.Where(r => r.PaymentId == p.Id && r.Status == RefundStatuses.Refunded)
+                    .Sum(r => (decimal?)r.Amount) ?? 0m : 0m }).ToArrayAsync(ct);
+        foreach (var root in closed)
+        {
+            var rows = deliveries.Where(d => d.Root == root.Id).ToArray();
+            // Missing prices are unknown, not a zero-valued completed order.
+            if (rows.Length == 0 || rows.Any(d => !d.Amount.HasValue)) continue;
+            var paid = rows.Sum(d => Math.Min(d.Amount!.Value, d.Confirmed));
+            var amount = rows.Sum(d => d.Amount!.Value);
+            var status = rows.Any(d => d.Confirmed - d.Amount!.Value - d.Refunded > 0) ? "RefundPending" :
+                rows.Any(d => d.Amount > d.Confirmed && d.Due < today) ? "Overdue" :
+                paid >= amount ? "Paid" : paid > 0 ? "PartiallyPaid" : "Unpaid";
+            result[root.Id] = result.TryGetValue(root.Id, out var current)
+                ? current with { DeliveryAmount = amount, PaymentStatus = status }
+                : new BillingSummary(root.Id, root.Status,
+                    status, null, 0, "NotApplicable", amount);
+        }
+        return result;
+    }
+
     // Apply commercial status before cursor paging. Technical states remain available
     // for operations on legacy orders and individual executions.
     internal static IQueryable<SalesOrder> Filter(AppDbContext db, IQueryable<SalesOrder> orders, string? filter)
