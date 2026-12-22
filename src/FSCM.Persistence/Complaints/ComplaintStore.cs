@@ -191,15 +191,6 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
         if (data.ActualQuantity < 0) throw ComplaintOperationException.Validation("Actual quantity cannot be negative.");
         if (data.RequestType != "Complaint" && string.IsNullOrWhiteSpace(data.Note))
             throw ComplaintOperationException.Validation("Vui lòng ghi rõ lý do trả/thu hồi hàng.");
-        var issueType = data.RequestType == "Return" ? "Return" : data.RequestType == "DamagedCollection" ? "Damaged" : string.IsNullOrWhiteSpace(data.IssueType)
-            ? "Shortage"
-            : data.IssueType.Trim() switch
-            {
-                "Shortage" => "Shortage",
-                "Damaged" => "Damaged",
-                _ => throw ComplaintOperationException.Validation(
-                    "Issue type must be Shortage or Damaged.")
-            };
         var retailer = await db.RetailerRecords.SingleOrDefaultAsync(x => x.UserAccountId == actor && x.Status == "Active", ct)
             ?? throw ComplaintOperationException.Forbidden("The account is not linked to an active retailer.");
         var order = await db.SalesOrderRecords.SingleOrDefaultAsync(x => x.OrderCode == data.OrderCode && x.RetailerId == retailer.Id, ct)
@@ -208,6 +199,8 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             throw ComplaintOperationException.Conflict("Đơn công nợ đã thanh toán đủ và đã đóng quyền gửi khiếu nại.");
         if (data.SettlementMethod != RequiredSettlement(order.PaymentMethod))
             throw ComplaintOperationException.Validation("Phương án bồi hoàn không đúng với phương thức thanh toán của đơn.");
+        var (reason, handling) = (await ReadReasonsAsync(ct)).Select(data);
+        var issueType = reason.IssueType;
         var line = await (from l in db.SalesOrderLineRecords join p in db.ProductRecords on l.ProductId equals p.Id
                           where l.SalesOrderId == order.Id && p.Sku == data.Sku select new { Line = l, Product = p }).SingleOrDefaultAsync(ct)
             ?? throw ComplaintOperationException.NotFound("The SKU was not found in this order.");
@@ -331,6 +324,8 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             SalesOrderId = order.Id, ReceiptConfirmationId = receipt.Id,
             ReportedByRetailerUserId = actor, Status = "Submitted", Note = data.Note, ReportedAt = now,
             RequestType = data.RequestType, SettlementMethod = data.SettlementMethod, RequestedQuantity = affected,
+            ReasonCode = reason.Code, ReasonName = reason.Name,
+            RequestedHandling = handling.Code, RequestedHandlingName = handling.Name,
             RequiresCollection = needsCollection, RequestId = data.RequestId, RequestHash = hash };
         db.ReceiptDiscrepancyRecords.Add(discrepancy);
         db.ReceiptDiscrepancyItemRecords.Add(new ReceiptDiscrepancyItem { Id = Guid.NewGuid(), ReceiptDiscrepancyId = discrepancy.Id,
@@ -716,6 +711,8 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             d.ResolutionType, d.Status, evidenceRequest) with {
                 FinancialAdjustmentApplied = d.FinancialAdjustmentApplied,
                 RequestType = d.RequestType, SettlementMethod = d.SettlementMethod, ApprovedSettlementMethod = d.ApprovedSettlementMethod,
+                ReasonCode = d.ReasonCode, ReasonName = d.ReasonName,
+                RequestedHandling = d.RequestedHandling, RequestedHandlingName = d.RequestedHandlingName,
                 RequestedQuantity = d.RequestedQuantity, ApprovedQuantity = d.ApprovedQuantity, HandledQuantity = d.HandledQuantity,
                 RequiresCollection = d.RequiresCollection, PhysicalHandlingCompleted = d.PhysicalHandlingCompleted,
                 WarehouseReceiptRequired = d.WarehouseReceiptRequired,
@@ -729,6 +726,7 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             Action = action,
             OldValues = System.Text.Json.JsonSerializer.Serialize(new { Status = oldStatus }),
             NewValues = System.Text.Json.JsonSerializer.Serialize(new { d.Status, d.ResolutionType, d.RequestType,
+                d.ReasonCode, d.ReasonName, d.RequestedHandling, d.RequestedHandlingName,
                 d.SettlementMethod, d.ApprovedSettlementMethod, d.RequestedQuantity, d.ApprovedQuantity,
                 d.HandledQuantity, d.PhysicalHandlingCompleted, d.Version }),
             Reason = reason, CreatedAt = now

@@ -10,7 +10,10 @@ public sealed record CreateComplaintData(string OrderCode, string Sku, string La
     Guid? ShipmentId = null, Guid? AllocationPlanPriceId = null, Guid? AllocationId = null,
     string? IssueType = null, string RequestType = "Complaint", string SettlementMethod = "DebtOffset",
     decimal? AffectedQuantity = null, bool RequiresCollection = false, Guid? RequestId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? CartonCodes = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? CartonCodes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasonCode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RequestedHandling = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ReasonVersion = null);
 public sealed record ResolveComplaintData(string Result, bool Approved = true,
     decimal? ApprovedQuantity = null, string? SettlementMethod = null, int? ExpectedVersion = null,
     bool WaivePhysicalHandling = false, string? WaiverReason = null, string? ResolutionType = null);
@@ -46,6 +49,10 @@ public sealed record ComplaintResult(Guid Id, string Code, string OrderCode, str
     public string? GoodsCustody { get; init; }
     public Guid? RootSalesOrderId { get; init; }
     public string RequestType { get; init; } = "Complaint";
+    public string? ReasonCode { get; init; }
+    public string? ReasonName { get; init; }
+    public string? RequestedHandling { get; init; }
+    public string? RequestedHandlingName { get; init; }
     public string? ShipmentCode { get; init; }
     public IReadOnlyCollection<string> CartonCodes { get; init; } = [];
     public string SettlementMethod { get; init; } = "DebtOffset";

@@ -7,4 +7,6 @@ public sealed class ComplaintOperationException(string code, string message) : E
     public static ComplaintOperationException NotFound(string message) => new("not_found", message);
     public static ComplaintOperationException Forbidden(string message) => new("forbidden", message);
     public static ComplaintOperationException Conflict(string message) => new("conflict", message);
+    public static ComplaintOperationException ReasonsChanged() => new("complaint_reasons_changed",
+        "Danh sách lý do đã thay đổi. Vui lòng tải lại và chọn lại hình thức xử lý.");
 }

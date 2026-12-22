@@ -25,6 +25,10 @@ public sealed class ReceiptDiscrepancyConfiguration : IEntityTypeConfiguration<R
         builder.Property(entity => entity.ReviewedAt).HasColumnType("timestamp with time zone").IsRequired(false);
         builder.Property(entity => entity.ResolvedAt).HasColumnType("timestamp with time zone").IsRequired(false);
         builder.Property(x => x.RequestType).HasMaxLength(30).HasDefaultValue("Complaint");
+        builder.Property(x => x.ReasonCode).HasMaxLength(64);
+        builder.Property(x => x.ReasonName).HasMaxLength(150);
+        builder.Property(x => x.RequestedHandling).HasMaxLength(32);
+        builder.Property(x => x.RequestedHandlingName).HasMaxLength(150);
         builder.Property(x => x.SettlementMethod).HasMaxLength(20).HasDefaultValue("DebtOffset");
         builder.Property(x => x.ApprovedSettlementMethod).HasMaxLength(20);
         builder.Property(x => x.RequestedQuantity).HasPrecision(18,3);

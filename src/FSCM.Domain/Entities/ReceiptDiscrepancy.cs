@@ -17,6 +17,10 @@ public sealed class ReceiptDiscrepancy
     public DateTimeOffset? ReviewedAt { get; set; }
     public DateTimeOffset? ResolvedAt { get; set; }
     public string RequestType { get; set; } = "Complaint";
+    public string? ReasonCode { get; set; }
+    public string? ReasonName { get; set; }
+    public string? RequestedHandling { get; set; }
+    public string? RequestedHandlingName { get; set; }
     public string SettlementMethod { get; set; } = "DebtOffset";
     public string? ApprovedSettlementMethod { get; set; }
     public decimal RequestedQuantity { get; set; }

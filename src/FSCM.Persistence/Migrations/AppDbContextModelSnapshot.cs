@@ -4552,6 +4552,14 @@ namespace FSCM.Persistence.Migrations
                     b.Property<bool>("PhysicalHandlingCompleted")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("ReasonCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("ReasonName")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
                     b.Property<Guid>("ReceiptConfirmationId")
                         .HasColumnType("uuid");
 
@@ -4581,6 +4589,14 @@ namespace FSCM.Persistence.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)")
                         .HasDefaultValue("Complaint");
+
+                    b.Property<string>("RequestedHandling")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("RequestedHandlingName")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
 
                     b.Property<decimal>("RequestedQuantity")
                         .HasPrecision(18, 3)

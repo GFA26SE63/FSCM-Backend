@@ -4,6 +4,8 @@ namespace FSCM.Application.Features.Complaints;
 
 public interface IComplaintStore
 {
+    Task<ComplaintReasonTree> ReadReasonsAsync(CancellationToken ct);
+    Task<ComplaintReasonTree> SaveReasonsAsync(ComplaintReasonTree tree, Guid actor, DateTimeOffset now, CancellationToken ct);
     Task<IReadOnlyCollection<ComplaintOrderOption>> ListEligibleOrdersAsync(Guid actor, DateTimeOffset now, CancellationToken ct)
         => Task.FromResult<IReadOnlyCollection<ComplaintOrderOption>>([]);
     Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken ct) => operation(ct);

@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using FSCM.API.Contracts.WarehouseConfiguration;
+using FSCM.Application.Features.Complaints;
 using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
@@ -13,6 +14,22 @@ namespace FSCM.API.Controllers;
 [Route("api/v1/configurations")]
 public sealed class BusinessConfigurationsController(WarehouseConfigurationService service) : ControllerBase
 {
+    // Use the configuration screen's grants, separate from the retailer's read-only list.
+    [ActionName(nameof(History))]
+    [HttpGet("/api/v1/complaints/reasons/config")]
+    public Task<ComplaintReasonTree> ComplaintReasons([FromServices] ComplaintService complaints, CancellationToken ct) =>
+        complaints.ReadReasonsAsync(ct);
+
+    [ActionName(nameof(Update))]
+    [HttpPut("/api/v1/complaints/reasons/config")]
+    public Task<ComplaintReasonTree> UpdateComplaintReasons(ComplaintReasonTree tree,
+        [FromServices] ComplaintService complaints, CancellationToken ct)
+    {
+        if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var actor))
+            throw ComplaintOperationException.Validation("Authenticated user identifier is invalid.");
+        return complaints.SaveReasonsAsync(tree, actor, ct);
+    }
+
     [HttpGet]
     public async Task<IReadOnlyCollection<ConfigurationResult>> List(CancellationToken cancellationToken)
     {

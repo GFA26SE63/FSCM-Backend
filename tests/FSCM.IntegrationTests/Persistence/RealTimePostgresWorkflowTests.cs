@@ -927,12 +927,31 @@ public sealed class RealTimePostgresWorkflowTests
                 Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser, missingSelection, default)));
             Assert.Equal("validation_error", error.Code);
         }
-        var createdReturn = await Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser, returnRequest, default));
-        var replayReturn = await Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser, returnRequest, default));
+        var originalReasons = await Call<ComplaintService, ComplaintReasonTree>(s => s.ReadReasonsAsync(default));
+        var custom = new ComplaintReason("wrong-size", "Sai quy cách", "Return", "Return", true,
+            [new("Replacement", "Đổi đúng quy cách")]);
+        var published = await Call<ComplaintService, ComplaintReasonTree>(s => s.SaveReasonsAsync(
+            originalReasons with { Reasons = [.. originalReasons.Reasons, custom] }, op, default));
+        var customRequest = returnRequest with { IssueType = "Return", ReasonCode = custom.Code,
+            RequestedHandling = "Replacement", ReasonVersion = published.Version };
+        await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s =>
+            s.CreateAsync(retailerUser, customRequest with { RequestedHandling = "DebtOffset" }, default)));
+        var createdReturn = await Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser, customRequest, default));
+        // Retiring a branch must preserve both the original preference and idempotent retries.
+        await Call<ComplaintService, ComplaintReasonTree>(s => s.SaveReasonsAsync(
+            originalReasons with { Version = published.Version }, op, default));
+        var stale = await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s =>
+            s.CreateAsync(retailerUser, customRequest with { RequestId = Guid.NewGuid() }, default)));
+        Assert.Equal("complaint_reasons_changed", stale.Code);
+        var replayReturn = await Call<ComplaintService, ReceiptDiscrepancy>(s => s.CreateAsync(retailerUser, customRequest, default));
         Assert.Equal(createdReturn.Id, replayReturn.Id);
         var persistedReturn = await Call<ComplaintService, ComplaintResult>(s =>
             s.GetAsync(createdReturn.Id, retailerUser, SystemRoles.Retailer, default));
         Assert.Equal(returnTarget.ShipmentCode, persistedReturn.ShipmentCode);
+        Assert.Equal(custom.Code, persistedReturn.ReasonCode);
+        Assert.Equal("Sai quy cách", persistedReturn.ReasonName);
+        Assert.Equal("Đổi đúng quy cách", persistedReturn.RequestedHandlingName);
+        Assert.Null(persistedReturn.ResolutionType);
         Assert.Equal(requestedCartons, persistedReturn.CartonCodes);
         var mixedComplaints = await Call<ComplaintService, IReadOnlyCollection<ComplaintResult>>(s =>
             s.ListAsync(retailerUser, SystemRoles.Retailer, default));
@@ -962,13 +981,15 @@ public sealed class RealTimePostgresWorkflowTests
         await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s =>
             s.CreateAsync(retailerUser, returnRequest with { RequestId = Guid.NewGuid() }, default)));
         await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s =>
-            s.CreateAsync(retailerUser, returnRequest with { Note = "changed request" }, default)));
+            s.CreateAsync(retailerUser, customRequest with { Note = "changed request" }, default)));
         var returnView = await Call<ComplaintService, ComplaintResult>(s => s.GetAsync(createdReturn.Id, retailerUser, SystemRoles.Retailer, default));
         Assert.Equal(OrderPaymentMethods.Credit, returnView.OrderPaymentMethod);
         var returnApproval = new ResolveComplaintData("Approved return", true, 2, "DebtOffset", returnView.Version);
         await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ComplaintResult>(s =>
             s.ResolveAsync(createdReturn.Id, op, returnApproval with { SettlementMethod = "CashRefund" }, default)));
         var approvedReturn = await Call<ComplaintService, ComplaintResult>(s => s.ResolveAsync(createdReturn.Id, op, returnApproval, default));
+        Assert.Equal("Replacement", approvedReturn.RequestedHandling);
+        Assert.Equal("FinancialAdjustment", approvedReturn.ResolutionType);
         Assert.False(approvedReturn.FinancialAdjustmentApplied);
         Assert.Null(approvedReturn.RefundId);
         Assert.Equal(2, approvedReturn.Documents.Count);
