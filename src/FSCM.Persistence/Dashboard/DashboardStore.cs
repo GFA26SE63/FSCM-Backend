@@ -234,7 +234,12 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                 .Select(b => { var rows = openCredit.Where(p => Bucket(p.DueDate) == b.Item1).ToArray();
                     return new DashboardAgingBucket(b.Item1, b.Item2, rows.Length, rows.Sum(p => p.Amount)); }).ToArray();
 
-            cards.Add(new("allocationIssues", "Phân bổ cần xử lý", await orders.CountAsync(o => o.Status == OrderStatuses.AllocationFailed || o.Status == OrderStatuses.AllocationConflict || o.Status == OrderStatuses.Allocating && o.UpdatedAt < now.AddMinutes(-2), ct), "count", "Lỗi, xung đột hoặc quá 2 phút", "danger"));
+            // Demand SOs retain Allocating while their delivery schedule awaits review/confirmation.
+            // Only executable orders run stock allocation. Keep the counter, queue and health in sync.
+            var allocationIssues = orders.Where(o => !o.IsDemandOrder &&
+                (o.Status == OrderStatuses.AllocationFailed || o.Status == OrderStatuses.AllocationConflict ||
+                 o.Status == OrderStatuses.Allocating && o.UpdatedAt < now.AddMinutes(-2)));
+            cards.Add(new("allocationIssues", "Phân bổ cần xử lý", await allocationIssues.CountAsync(ct), "count", "Lỗi, xung đột hoặc quá 2 phút", "danger"));
             cards.Add(new("quotesPending", "Báo giá chờ phản hồi", await orders.CountAsync(o => o.Status == OrderStatuses.Quoted, ct), "count", "Đang chờ Retailer xác nhận PO"));
             var requests = db.ReceiptDiscrepancyRecords.AsNoTracking().Where(c => orderIds.Contains(c.SalesOrderId) &&
                 c.ResolvedAt == null && c.Status != "Rejected" && c.Status != "Cancelled");
@@ -277,11 +282,15 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
             cards.Add(new("complaintRate", "Tỷ lệ khiếu nại", Percent(reportedInPeriod, deliveredInPeriod), "percent",
                 $"{reportedInPeriod} yêu cầu / {deliveredInPeriod} đơn giao trong kỳ", reportedInPeriod > 0 ? "warn" : "success"));
 
-            var failures = await orders.Where(o => o.Status == OrderStatuses.AllocationFailed || o.Status == OrderStatuses.AllocationConflict ||
-                    o.Status == OrderStatuses.Allocating && o.UpdatedAt < now.AddMinutes(-2))
+            var failures = await allocationIssues
                 .OrderBy(o => o.UpdatedAt).Take(WorkItemLimit).Select(o => new { o.Id, o.OrderCode, o.Status, o.RejectionReason, o.UpdatedAt }).ToArrayAsync(ct);
             work.AddRange(failures.Select(o => new DashboardWorkItem("allocation", o.Id, o.OrderCode, "Phân bổ cần xử lý", o.Status,
-                o.RejectionReason ?? "Đang phân bổ quá 2 phút", o.UpdatedAt, 1, manager ? null : $"/orders/{o.Id}")));
+                string.IsNullOrWhiteSpace(o.RejectionReason) ? o.Status switch
+                {
+                    OrderStatuses.AllocationFailed => "Phân bổ thất bại; cần kiểm tra và thử lại.",
+                    OrderStatuses.AllocationConflict => "Xung đột tồn kho khi phân bổ; cần kiểm tra và thử lại.",
+                    _ => "Đang phân bổ quá 2 phút"
+                } : o.RejectionReason, o.UpdatedAt, 1, manager ? null : $"/orders/{o.Id}")));
             var complaints = await requests.OrderBy(c => c.ReportedAt).Take(WorkItemLimit)
                 .Select(c => new { c.Id, c.Code, c.ReportedAt, c.SalesOrderId, c.Status, c.RequestType }).ToArrayAsync(ct);
             work.AddRange(complaints.Select(c =>
@@ -308,7 +317,7 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
                 health = new(sweep?.StartedAt, sweep?.Status,
                     await db.OutboxMessageRecords.CountAsync(m => m.Status == "Pending", ct),
                     await db.OutboxMessageRecords.CountAsync(m => m.Status == "Failed", ct),
-                    await orders.CountAsync(o => o.Status == OrderStatuses.Allocating && o.UpdatedAt < now.AddMinutes(-2), ct));
+                    await allocationIssues.CountAsync(o => o.Status == OrderStatuses.Allocating, ct));
             }
             if (manager || global)
             {

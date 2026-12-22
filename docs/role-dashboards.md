@@ -19,6 +19,7 @@ An inherited region label does not grant sibling warehouses/groups. Empty assign
 - Date/group/region filters control period sales and money. Warehouse filters control stock and warehouse work only; the response explicitly states this distinction. Current inventory, debts and work queues are snapshots rather than period movement reports.
 - Team includes active Sales with no completed orders. Retailer self-orders and revenue outside the active roster are shown separately, never attributed to a Sales rep. KPI comes from the existing versioned KPI report configuration.
 - Queues are bounded to 30 prioritized items; expiry risks to 15, SKU ranking to 10, manager customers to 30. Counters cover the full filtered set. No profitability or inventory valuation is inferred without a cost source.
+- Allocation issues include only executable orders (`IsDemandOrder = false`), including legacy orders and DOs. Demand SOs waiting for planning, staff approval or retailer confirmation are not allocation jobs, even if their technical order status remains `Allocating`. The card and work queue share the same filtered query: `AllocationFailed`, `AllocationConflict`, or `Allocating` with `UpdatedAt` more than two minutes old. Admin's abandoned-allocation count uses the timed-out subset. Missing failure/conflict reasons use status-specific wording; only timed-out allocation uses “Đang phân bổ quá 2 phút”. Existing role and resource scopes still apply. This read model does not update SOs or delivery plans.
 
 ## Verification
 
