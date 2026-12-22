@@ -3,7 +3,8 @@ using FSCM.Application.Features.Orders;
 
 namespace FSCM.Application.Features.Loyalty;
 
-public sealed class LoyaltyCardService(ILoyaltyCardStore store, IOrderCompletionStore completionStore, TimeProvider timeProvider)
+public sealed class LoyaltyCardService(ILoyaltyCardStore store, IOrderCompletionStore completionStore, TimeProvider timeProvider,
+    ILoyaltyAccrualStore? accrualStore = null)
 {
     public async Task<LoyaltyCardResult> GetAsync(Guid actorUserId, string actorRole,
         Guid? requestedRetailerId, CancellationToken cancellationToken)
@@ -54,6 +55,13 @@ public sealed class LoyaltyCardService(ILoyaltyCardStore store, IOrderCompletion
             else
             {
                 // Queries are sequential because the stores share one scoped DbContext.
+                var accrual = accrualStore is null ? null : await accrualStore.FindAsync(orderId, ct);
+                if (accrual is { UsesReceiptInvoice: true })
+                {
+                    reasons[orderId] = accrual.Program is null ? "Đơn không có chương trình tích điểm đủ điều kiện."
+                        : LoyaltyAccrualService.Assess(accrual).Explanation;
+                    continue;
+                }
                 var view = await completionStore.FindAsync(orderId, ct);
                 reasons[orderId] = view is null ? "Không tìm thấy đơn nguồn."
                     : view.Status == OrderStatuses.Completed ? "Đơn đã hoàn tất; chưa ghi nhận cộng điểm."

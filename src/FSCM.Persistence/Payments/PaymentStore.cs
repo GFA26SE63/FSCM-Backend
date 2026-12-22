@@ -1,6 +1,7 @@
 using FSCM.Application.Features.Payments;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Refunds;
+using FSCM.Application.Features.Complaints;
 using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.Persistence.DbContexts;
@@ -158,7 +159,8 @@ public sealed class PaymentStore(AppDbContext dbContext) : IPaymentStore
                  .Where(refund => refund.PaymentId == payment.Id && refund.Status == RefundStatuses.Refunded)
                  .Sum(refund => (decimal?)refund.Amount) ?? 0,
              dbContext.ReceiptDiscrepancyRecords.Any(dispute =>
-                 dispute.SalesOrderId == order.Id && dispute.ResolvedAt == null))
+                 dispute.SalesOrderId == order.Id && dispute.ResolvedAt == null && !dbContext.AuditLogRecords.Any(a =>
+                     a.EntityName == nameof(ReceiptDiscrepancy) && a.EntityId == dispute.Id && a.Action == PodClaimOrigin.AuditAction)))
          { InvoiceCode = dbContext.Set<DeliveryInvoice>().Where(i => i.PaymentId == payment.Id)
               .Select(i => i.InvoiceCode).SingleOrDefault() })
         .ToArrayAsync(ct);
@@ -256,7 +258,8 @@ public sealed class PaymentStore(AppDbContext dbContext) : IPaymentStore
             .Where(item => item.PaymentId == payment.Id && item.Status == RefundStatuses.Refunded)
             .SumAsync(item => (decimal?)item.Amount, cancellationToken) ?? 0;
         var hasOpenDispute = await dbContext.ReceiptDiscrepancyRecords.AsNoTracking()
-            .AnyAsync(item => item.SalesOrderId == payment.SalesOrderId && item.ResolvedAt == null,
+            .AnyAsync(item => item.SalesOrderId == payment.SalesOrderId && item.ResolvedAt == null && !dbContext.AuditLogRecords.Any(a =>
+                a.EntityName == nameof(ReceiptDiscrepancy) && a.EntityId == item.Id && a.Action == PodClaimOrigin.AuditAction),
                 cancellationToken);
         return new(payment, order, retailer, pendingRefundAmount, refundedAmount, hasOpenDispute)
         {

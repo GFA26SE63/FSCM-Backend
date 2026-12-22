@@ -4,6 +4,7 @@ using FSCM.Application.Features.Complaints;
 using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Application.Features.QrLabels;
 using FSCM.Application.Features.Shipments;
+using FSCM.Application.Features.Storage;
 using FSCM.Application.Features.TransitTables;
 using FSCM.Application;
 using FSCM.Application.Features.DeliveryWaves;
@@ -52,6 +53,8 @@ public sealed class DeliveryWavePostgresTests
         var forecast = new ForecastFactory();
         var services = new ServiceCollection().AddLogging().AddSingleton<IConfiguration>(config);
         services.AddApplicationServices().AddPersistenceServices(config).AddInfrastructureServices(config);
+        var podPhotos = new PodPhotoStorage();
+        services.RemoveAll<IImageStorage>(); services.AddSingleton<IImageStorage>(podPhotos);
         services.RemoveAll<IFactoryGateway>(); services.AddSingleton<IFactoryGateway>(forecast);
         services.AddScoped<WorkflowDatabaseFixture>();
         await using var provider = services.BuildServiceProvider();
@@ -230,10 +233,18 @@ public sealed class DeliveryWavePostgresTests
             var received = sent.Lines.Select(l => new ConfirmShipmentReceiptLineData(l.OrderLineId, l.BatchId, l.Quantity, 0)).ToArray();
             // A damaged carton is part of the scan, but not the invoice or any return allowance.
             received[0] = received[0] with { DamagedQuantity = 1 };
+            var receiptOptions = await Call<ShipmentService, ReceiptInspectionOptions>(s =>
+                s.ReceiptOptionsAsync(part.Id, retailerUser, SystemRoles.Retailer, default));
+            Assert.True(receiptOptions.UsesReceiptInvoice);
+            var damagedCode = receiptOptions.Cartons.First(c => c.BatchId == received[0].BatchId).QrCode;
+            var inspection = new PodInspectionData([damagedCode], "Driver", "Một thùng bị hỏng bao bì khi giao.");
+            await using var photoStream = new MemoryStream([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00]);
+            var photo = new ImageUpload(photoStream, "pod-damaged.jpg", "image/jpeg", photoStream.Length);
             var receiptKey = Guid.NewGuid().ToString();
             for (var replayIndex = 0; replayIndex < 2; replayIndex++)
                 await Call<ShipmentService, ShipmentResult>(s => s.ConfirmReceiptAsync(part.Id,
-                    new(codes.ToArray(), received, sent.Version, "POD"), receiptKey, retailerUser, SystemRoles.Retailer, default));
+                    new(codes.ToArray(), received, sent.Version, "POD", inspection), receiptKey, retailerUser, SystemRoles.Retailer, default, [photo]));
+            Assert.Equal(1, podPhotos.UploadCount);
             var after = await Call<DeliveryPlanningStore, DeliveryBillingView?>(s =>
                 s.BillingAsync(root.Id, retailerUser, SystemRoles.Retailer, default));
             Assert.Equal("PartiallyDelivered", after!.FulfillmentStatus);
@@ -407,6 +418,20 @@ public sealed class DeliveryWavePostgresTests
         var remainder = replanned.Waves.Where(w => w.Status != "Cancelled" && w.ExecutionOrderId is null).SelectMany(w => w.Lines).ToArray();
         Assert.Equal(54, remainder.Sum(x => x.Quantity));
         if (!recoverAfterDeadline) Assert.All(remainder, line => Assert.Equal("Unscheduled", line.SourceKind));
+    }
+
+    private sealed class PodPhotoStorage : IImageStorage
+    {
+        public bool IsConfigured => true;
+        public int UploadCount { get; private set; }
+        public Task<StoredImage> UploadAsync(ImageCategory category, ImageUpload upload, CancellationToken ct)
+        {
+            Assert.Equal(ImageCategory.ClaimEvidence, category);
+            UploadCount++;
+            return Task.FromResult(new StoredImage("claim/pod-damaged.jpg", upload.FileName, upload.ContentType, upload.SizeBytes));
+        }
+        public Task DeleteAsync(ImageCategory category, string blobKey, CancellationToken ct) => throw new NotSupportedException();
+        public string GetReadUrl(ImageCategory category, string blobKey) => throw new NotSupportedException();
     }
 
     private sealed class ForecastFactory : IFactoryGateway

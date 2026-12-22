@@ -21,6 +21,12 @@ public sealed class ComplaintsController(ComplaintService service) : ControllerB
     public Task<IReadOnlyCollection<ComplaintTarget>> Targets(Guid orderId, CancellationToken ct) =>
         service.ListTargetsAsync(ActorId(), orderId, ct);
 
+    // Same private retailer scope and dynamic operation grant as receipt targets.
+    [ActionName(nameof(Targets))]
+    [HttpGet("orders/eligible")]
+    public Task<IReadOnlyCollection<ComplaintOrderOption>> EligibleOrders(CancellationToken ct) =>
+        service.ListEligibleOrdersAsync(ActorId(), ct);
+
     [Authorize]
     [HttpPost]
     public async Task<IActionResult> Create(CreateComplaintRequest request, CancellationToken ct)

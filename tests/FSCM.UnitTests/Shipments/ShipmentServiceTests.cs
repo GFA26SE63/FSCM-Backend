@@ -15,6 +15,38 @@ namespace FSCM.UnitTests.Shipments;
 
 public sealed class ShipmentServiceTests
 {
+    [Fact]
+    public async Task Pod_shortage_without_fake_scanned_carton_creates_claim_once_and_rejects_changed_replay()
+    {
+        var fixture = new Fixture();
+        fixture.Store.ReceiptInvoice = true;
+        var (shipment, line, batch, _) = fixture.AddDeliveringShipment(2);
+        fixture.Store.Labels.Clear();
+        for (var n = 1; n <= 2; n++) fixture.Store.Labels.Add(new(new BatchQrLabel
+        {
+            Id = Guid.NewGuid(), BatchId = batch, CurrentWarehouseId = fixture.WarehouseA,
+            QrCode = $"CID-{n}", Quantity = 1, Status = QrLabelStatuses.InTransit
+        }, batch));
+        var request = new ConfirmShipmentReceiptData(["CID-1"], [new(line.OrderLineId, batch, 1, 0)],
+            shipment.Version, "POD", new([], null, "Thiếu một thùng"));
+        var result = await fixture.Service.ConfirmReceiptAsync(shipment.Id, request, "pod-shortage",
+            fixture.RetailerUserId, SystemRoles.Retailer, default);
+        Assert.Equal(ShipmentStatuses.Exception, result.Status);
+        Assert.Equal(1, result.Receipt!.Lines.Single().MissingQuantity);
+        Assert.Equal(1, fixture.Store.PodClaimsCalls);
+        await fixture.Service.ConfirmReceiptAsync(shipment.Id, request, "pod-shortage",
+            fixture.RetailerUserId, SystemRoles.Retailer, default);
+        Assert.Equal(1, fixture.Store.PodClaimsCalls);
+        Assert.Single(fixture.Store.Receipts);
+        fixture.Store.SkipReceiptKeyLookup = true; // Simulate a pre-lock lookup that ran before the other commit.
+        await fixture.Service.ConfirmReceiptAsync(shipment.Id, request, "pod-shortage",
+            fixture.RetailerUserId, SystemRoles.Retailer, default);
+        Assert.Equal(1, fixture.Store.PodClaimsCalls);
+        await Assert.ThrowsAsync<ShipmentOperationException>(() => fixture.Service.ConfirmReceiptAsync(shipment.Id,
+            request with { Inspection = new([], null, "Đổi lý do") }, "pod-shortage",
+            fixture.RetailerUserId, SystemRoles.Retailer, default));
+    }
+
     private static readonly DateTimeOffset Now = new(2026, 10, 20, 9, 0, 0, TimeSpan.Zero);
 
     [Fact]
@@ -1190,6 +1222,18 @@ public sealed class ShipmentServiceTests
 
     private sealed class FakeStore(SalesOrder order) : IShipmentStore
     {
+        public bool ReceiptInvoice { get; set; }
+        public bool SkipReceiptKeyLookup { get; set; }
+        public int PodClaimsCalls { get; private set; }
+        public Task<bool> UsesReceiptInvoiceAsync(Guid orderId, CancellationToken ct) => Task.FromResult(ReceiptInvoice);
+        public Task AddPodClaimsAsync(ShipmentView view, ReceiptConfirmation receipt,
+            IReadOnlyCollection<ConfirmShipmentReceiptLineData> lines, IReadOnlyCollection<ShipmentLabelView> labels,
+            PodInspectionData inspection, IReadOnlyCollection<FSCM.Application.Features.Storage.StoredImage> photos,
+            Guid actor, DateTimeOffset now, CancellationToken ct)
+        {
+            PodClaimsCalls++;
+            return Task.CompletedTask;
+        }
         public bool TransportBusy { get; set; }
         public Guid? DeniedWarehouseId { get; set; }
         public Task<BusyTransportResult> ListBusyTransportAsync(CancellationToken ct, Guid actorId, string scopeProfile) =>
@@ -1234,7 +1278,7 @@ public sealed class ShipmentServiceTests
             Task.FromResult(Shipments.SingleOrDefault(item => item.Id == id) is { } shipment ? ToView(shipment) : null);
 
         public Task<ShipmentView?> FindByReceiptOperationKeyAsync(string operationKey, CancellationToken cancellationToken) =>
-            Task.FromResult(Receipts.SingleOrDefault(item => item.OperationKey == operationKey) is { ShipmentId: { } shipmentId }
+            Task.FromResult(!SkipReceiptKeyLookup && Receipts.SingleOrDefault(item => item.OperationKey == operationKey) is { ShipmentId: { } shipmentId }
                 ? ToView(Shipments.Single(item => item.Id == shipmentId)) : null);
 
         public Task<SalesOrder?> FindOrderForUpdateAsync(Guid orderId, CancellationToken cancellationToken) =>

@@ -154,6 +154,17 @@ public sealed class RealTimePostgresWorkflowTests
             route.DistanceMeters = 25000; // Must use cached road distance and the configured radius, not 20 km/default coordinates.
             await db.SaveChangesAsync();
         });
+        // Return inspection selects active configured labels, just like the receiving UI.
+        foreach (var (key, labels) in new (string, string[])[]
+        {
+            (ReceivingReasonSettings.QuarantineReasonKey, ["Damaged packaging", "Packaging damaged", "Bao bì hỏng", "Kiểm lại đạt"]),
+            (ReceivingReasonSettings.QuarantineLocationKey, ["RETURN-QA", "EXCHANGE-QA", "KHU-CACH-LY"]),
+            (ReceivingReasonSettings.DiscrepancyReasonKey,
+                ["Only one carton inspected", "One carton still at retailer", "Only one arrived", "Could not collect", "No goods at second attempt"])
+        })
+            await Call<WarehouseConfigurationService, ConfigurationResult>(s => s.UpdateConfigurationAsync(
+                key, JsonSerializer.Serialize(labels), op, default));
+
         var availability = await Call<OrderAvailabilityService, OrderAvailabilityResult>(s =>
             s.CheckAsync(retailer, [product], sales, SystemRoles.Sales, default));
         var availableProduct = Assert.Single(availability.Items);

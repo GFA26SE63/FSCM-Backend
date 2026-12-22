@@ -3,6 +3,8 @@ using System.Text.Json.Serialization;
 
 namespace FSCM.Application.Features.Complaints;
 
+public sealed record ComplaintOrderOption(Guid Id, string OrderCode, string Status, string? PaymentMethod);
+
 public sealed record CreateComplaintData(string OrderCode, string Sku, string LabelCode,
     decimal ActualQuantity, string? Note, string? EvidenceUrl,
     Guid? ShipmentId = null, Guid? AllocationPlanPriceId = null, Guid? AllocationId = null,
@@ -40,6 +42,9 @@ public sealed record ComplaintResult(Guid Id, string Code, string OrderCode, str
     bool FinancialAdjustmentApplied = false, string? ResolutionType = null,
     string ReviewStatus = "", string? EvidenceRequestReason = null)
 {
+    public string Origin { get; init; } = "AfterReceipt";
+    public string? GoodsCustody { get; init; }
+    public Guid? RootSalesOrderId { get; init; }
     public string RequestType { get; init; } = "Complaint";
     public string? ShipmentCode { get; init; }
     public IReadOnlyCollection<string> CartonCodes { get; init; } = [];

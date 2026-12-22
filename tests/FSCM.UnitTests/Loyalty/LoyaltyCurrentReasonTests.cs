@@ -76,6 +76,29 @@ public sealed class LoyaltyCurrentReasonTests
         Assert.Equal(note, card.Ledger.First().Note);
     }
 
+    [Theory]
+    [InlineData(false, true, "lập hóa đơn")]
+    [InlineData(true, false, "chưa được thanh toán đủ")]
+    [InlineData(true, true, "đang chờ ghi nhận cộng điểm")]
+    public async Task Receipt_invoice_card_reason_does_not_wait_for_completion_or_open_claim(
+        bool invoice, bool paid, string expected)
+    {
+        var id = Guid.NewGuid();
+        var entry = new LoyaltyLedgerEntry(Guid.NewGuid(), "PendingEarn", 7, 0, "Lý do cũ",
+            Now, id, "DO-TEST", null, null);
+        var cardStore = new CardStore(new(new Retailer { Id = Guid.NewGuid(), Code = "RET-1", Name = "Điểm bán" },
+            null, null, [entry]));
+        var points = new FakeLoyaltyAccrualStore();
+        points.Views[id] = new(id, cardStore.Data.Retailer.Id, OrderStatuses.Delivered, 780, paid, true,
+            new(Guid.NewGuid(), 100), null, false, true)
+            { UsesReceiptInvoice = true, HasReceiptInvoice = invoice };
+        var service = new LoyaltyCardService(cardStore, new FakeOrderCompletionStore(), new Clock(), points);
+        var card = await service.GetAsync(Guid.NewGuid(), "Admin", cardStore.Data.Retailer.Id, default);
+        Assert.Contains(expected, Assert.Single(card.Ledger).CurrentReason);
+        Assert.Equal("Lý do cũ", Assert.Single(card.Ledger).Note);
+        Assert.Empty(points.Rows);
+    }
+
     private sealed class Clock : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => Now;

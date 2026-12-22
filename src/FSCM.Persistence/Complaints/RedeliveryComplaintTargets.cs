@@ -73,6 +73,7 @@ public sealed partial class ComplaintStore
         from d in db.ReceiptDiscrepancyRecords
         join i in ReadItems() on d.Id equals i.ReceiptDiscrepancyId
         where (!excludeId.HasValue || d.Id != excludeId) && d.Status != "Rejected" && d.Status != "Cancelled"
+            && !db.AuditLogRecords.Any(a => a.EntityName == nameof(ReceiptDiscrepancy) && a.EntityId == d.Id && a.Action == PodClaimOrigin.AuditAction)
         select new ClaimBudget
         {
             AllocationId = i.AllocationId, ShipmentId = i.ShipmentId, BatchId = i.BatchId, LabelId = i.BatchQrLabelId,
