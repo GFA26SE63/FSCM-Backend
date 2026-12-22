@@ -271,10 +271,15 @@ public sealed class DashboardStore(AppDbContext db) : IDashboardStore
             var shipped = receivedParts.Sum(s => s.TotalQuantity);
             cards.Add(new("fillRate", "Tỷ lệ giao đủ hàng", Percent(receivedParts.Sum(s => s.ReceivedQuantity), shipped), "percent",
                 shipped == 0 ? "Chưa có phần giao được nhận trong kỳ" : $"{receivedParts.Sum(s => s.ReceivedQuantity):#,0}/{shipped:#,0} thùng retailer xác nhận nhận"));
-            var timed = receivedParts.Where(s => s.Eta.HasValue).ToArray();
-            var onTime = timed.Count(s => s.ReceivedAt <= s.Eta);
-            cards.Add(new("onTimeRate", "Tỷ lệ giao đúng hạn", Percent(onTime, timed.Length), "percent",
-                timed.Length == 0 ? "Chưa có phần giao có ETA trong kỳ" : $"{onTime}/{timed.Length} phần giao nhận trước ETA",
+            var timelinessScope = db.ShipmentRecords.AsNoTracking().Where(s => manager
+                ? orderIds.Contains(s.SalesOrderId) : allowedWarehouses.Contains(s.WarehouseId));
+            if (global && query.SalesGroupId.HasValue)
+                timelinessScope = timelinessScope.Where(s => orderIds.Contains(s.SalesOrderId));
+            var timed = await ShipmentTimeliness.Read(db, timelinessScope, start, end).ToArrayAsync(ct);
+            var onTime = timed.Count(s => s.IsOnTime);
+            cards.Add(new("onTimeRate", "Tỷ lệ giao đúng hạn", ShipmentTimeliness.Rate(onTime, timed.Length), "percent",
+                timed.Length == 0 ? "Chưa có phần giao gốc nhận trong kỳ có ETA" :
+                    $"{onTime}/{timed.Length} phần giao gốc nhận trước hoặc đúng ETA · không gồm giao bù/giao lại",
                 onTime < timed.Length ? "warn" : "success"));
             cards.Add(new("shipmentsLate", "Đang giao quá ETA", await (from s in orderShipments.Where(s => s.Status == "Delivering")
                 join eta in orderEta on s.SalesOrderId equals eta.Id where eta.Eta < now select s.Id).CountAsync(ct),

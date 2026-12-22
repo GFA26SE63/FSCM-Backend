@@ -54,7 +54,9 @@ public sealed partial class BusinessReportStore
             join wh in db.WarehouseRecords.AsNoTracking() on sh.WarehouseId equals wh.Id
             join eta in orderEtas on sh.SalesOrderId equals eta.SalesOrderId into etaRows
             from eta in etaRows.DefaultIfEmpty()
-            where !q.RegionId.HasValue || wh.RegionId == q.RegionId.Value
+            where !q.RegionId.HasValue || (isSalesManager
+                ? db.SalesGroupRecords.Any(g => g.Id == o.SalesGroupId && g.RegionId == q.RegionId.Value)
+                : wh.RegionId == q.RegionId.Value)
             select new
             {
                 sh.Id,
@@ -85,10 +87,15 @@ public sealed partial class BusinessReportStore
         if (groupSet != null) rawShipments = rawShipments.Where(s => groupSet.Contains(s.SalesGroupId)).ToArray();
         if (whSet != null) rawShipments = rawShipments.Where(s => whSet.Contains(s.WarehouseId)).ToArray();
 
+        var visibleShipmentIds = rawShipments.Select(s => s.Id).ToArray();
+        var timeliness = await ShipmentTimeliness.Read(db,
+                db.ShipmentRecords.AsNoTracking().Where(s => visibleShipmentIds.Contains(s.Id)), start, end)
+            .ToDictionaryAsync(s => s.ShipmentId, s => s.IsOnTime, ct);
+
         var searchTerm = q.Search?.Trim().ToLowerInvariant();
         var shipmentsMapped = rawShipments.Select(s =>
         {
-            bool? onTime = s.ReceivedAt.HasValue && s.Eta.HasValue ? s.ReceivedAt.Value <= s.Eta.Value : null;
+            bool? onTime = timeliness.TryGetValue(s.Id, out var timely) ? timely : null;
             decimal? transitHours = s.DispatchedAt.HasValue && s.ReceivedAt.HasValue
                 ? Math.Round((decimal)(s.ReceivedAt.Value - s.DispatchedAt.Value).TotalHours, 1) : null;
             return new FulfillmentShipmentItem(
@@ -345,8 +352,8 @@ public sealed partial class BusinessReportStore
                 {
                     var sent = g.Sum(x => x.TotalQuantity);
                     var recv = g.Sum(x => x.ReceivedQuantity);
-                    var timed = g.Where(x => x.ReceivedAt.HasValue && x.Eta.HasValue).ToArray();
-                    var onTime = timed.Count(x => x.ReceivedAt!.Value <= x.Eta!.Value);
+                    var timed = g.Where(x => timeliness.ContainsKey(x.Id)).ToArray();
+                    var onTime = timed.Count(x => timeliness[x.Id]);
                     return new FulfillmentDriverItem(
                         g.Key.DriverId, g.Key.Code, g.Key.Name, g.Key.Plate, g.Key.WarehouseCode,
                         g.Count(),
@@ -355,7 +362,7 @@ public sealed partial class BusinessReportStore
                         onTime,
                         sent, recv,
                         sent <= 0 ? 0m : Math.Round(recv / sent * 100m, 1),
-                        timed.Length == 0 ? 0m : Math.Round((decimal)onTime / timed.Length * 100m, 1));
+                        ShipmentTimeliness.Rate(onTime, timed.Length));
                 })
                 .Where(d => string.IsNullOrWhiteSpace(searchTerm) ||
                     d.DriverCode.ToLowerInvariant().Contains(searchTerm) ||
@@ -371,7 +378,7 @@ public sealed partial class BusinessReportStore
             deliveredShipments.Length,
             shipmentsMapped.Count(s => s.Status == ShipmentStatuses.Exception),
             totalSentQty <= 0 ? 0m : Math.Round(totalRecvQty / totalSentQty * 100m, 1),
-            timedDelivered.Length == 0 ? 0m : Math.Round((decimal)timedDelivered.Count(s => s.IsOnTime == true) / timedDelivered.Length * 100m, 1),
+            ShipmentTimeliness.Rate(timedDelivered.Count(s => s.IsOnTime == true), timedDelivered.Length),
             Math.Max(0m, totalSentQty - totalRecvQty),
             receiptCount,
             receiptCartons,
@@ -382,6 +389,9 @@ public sealed partial class BusinessReportStore
 
         string[] notes =
         [
+            ShipmentTimeliness.Definition,
+            $"{timedDelivered.Count(s => s.IsOnTime == true)}/{timedDelivered.Length} phần giao đủ điều kiện tính đúng hạn. " +
+                "Danh sách vận hành và số chuyến đã giao vẫn bao gồm giao bù/giao lại; dấu — ở cột đúng hạn là không thuộc mẫu tính hoặc thiếu ETA.",
             "OTIF (On-Time In-Full) tính dựa trên ngày nhận thực tế của Retailer (ReceivedAt) so với ETA của đơn hàng và tỷ lệ thùng xác nhận nhận / xuất.",
             isSalesManager
                 ? "Phạm vi Quản lý kinh doanh hiển thị tiến độ giao hàng và năng suất tài xế phục vụ các đơn thuộc nhóm bán hàng quản lý."
