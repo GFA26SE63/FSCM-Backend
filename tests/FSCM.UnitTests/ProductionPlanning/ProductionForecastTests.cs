@@ -13,6 +13,72 @@ public sealed class ProductionForecastTests
         Guid.NewGuid(), "MILK", "Milk", Guid.NewGuid(), "WH-A", "Warehouse A", 3, 31.001m);
 
     [Fact]
+    public void A_range_includes_both_ends_and_one_finished_reference_month_for_each_touched_month()
+    {
+        var start = Today.AddDays(1);
+        var plan = ProductionForecast.Period(new("range", start, EndDate: start.AddDays(365)), Today);
+        Assert.Equal((start, start.AddDays(365)), (plan.StartDate, plan.EndDate));
+        var months = ProductionForecast.Months(plan);
+        Assert.Equal(13, months.Length);
+        Assert.Equal(new DateOnly(2027, 12, 1), months[0]);
+        Assert.Equal(new DateOnly(2028, 12, 1), months[^1]);
+        Assert.Equal((new DateOnly(2026, 11, 1), new DateOnly(2027, 11, 30)), (plan.HistoryStart, plan.HistoryEnd));
+    }
+
+    [Fact]
+    public void Rejects_missing_reversed_started_or_overlong_ranges_and_unfinished_reference_months()
+    {
+        var valid = new GenerateProductionPlan("range", Today.AddDays(1), EndDate: January);
+        GenerateProductionPlan[] invalid = [
+            valid with { EndDate = null },
+            valid with { StartDate = Today },
+            valid with { StartDate = January.AddDays(1) },
+            valid with { EndDate = valid.StartDate.AddDays(366) },
+            valid with { HistoryStart = new(2027, 11, 1) },
+            valid with { HistoryStart = new(2027, 10, 2) },
+            valid with { StartDate = DateOnly.MaxValue, EndDate = DateOnly.MaxValue }
+        ];
+        foreach (var request in invalid)
+            Assert.Equal("validation_error", Assert.Throws<InventoryOperationException>(() =>
+                ProductionForecast.Period(request, Today)).Code);
+    }
+
+    [Fact]
+    public void Legacy_range_prorates_each_month_before_rounding_and_keeps_original_order_totals()
+    {
+        var plan = ProductionForecast.Period(new("range", new(2028, 1, 30), new(2027, 4, 1), new(2028, 2, 3)), Today);
+        var first = Demand with { Month = plan.HistoryStart };
+        var second = first with { Month = plan.HistoryStart.AddMonths(1), OrderedCartons = 58 };
+        var lines = ProductionForecast.Build(plan, [first, second], [plan.StartDate, February.AddDays(1)]);
+        Assert.Equal(2, lines.Length);
+        Assert.Equal((January, first.Month, 31.001m, 3),
+            (lines[0].Month, lines[0].HistoryMonth, lines[0].OrderedCartons, lines[0].SuggestedCartons));
+        Assert.Equal(3, lines[0].DailyCartons[30]);
+        Assert.Equal(3, lines[0].DailyCartons.Sum());
+        Assert.Equal((February, second.Month, 58m, 6),
+            (lines[1].Month, lines[1].HistoryMonth, lines[1].OrderedCartons, lines[1].SuggestedCartons));
+        Assert.Equal(29, lines[1].DailyCartons.Length);
+        Assert.Equal(new[] { 3, 0, 3 }, lines[1].DailyCartons[..3]);
+        Assert.Equal(6, lines[1].DailyCartons.Sum());
+    }
+
+    [Fact]
+    public void A_single_future_day_in_the_current_month_can_be_edited_until_it_starts()
+    {
+        var day = Today.AddDays(1);
+        var plan = ProductionForecast.Period(new("range", day, EndDate: day), Today);
+        var line = Assert.Single(ProductionForecast.Build(plan, [Demand]));
+        var change = new ProductionChange(line.Month, line.ProductId, line.WarehouseId, 5);
+        ProductionForecast.Adjust([line], [change], Today, new HashSet<DateOnly>(), plan: plan);
+        Assert.Equal(5, line.DailyCartons[day.Day - 1]);
+        Assert.Equal(5, line.DailyCartons.Sum());
+        Assert.Equal("conflict", Assert.Throws<InventoryOperationException>(() =>
+            ProductionForecast.Adjust([line], [change], day, new HashSet<DateOnly>(), plan: plan)).Code);
+        Assert.Throws<InventoryOperationException>(() => ProductionForecast.Adjust([line],
+            [change with { PlannedCartons = 10_000 }], Today, new HashSet<DateOnly>(), plan: plan));
+    }
+
+    [Fact]
     public void Legacy_forecast_skips_holidays_without_losing_cartons()
     {
         var plan = ProductionForecast.Period(new("month", January), Today);

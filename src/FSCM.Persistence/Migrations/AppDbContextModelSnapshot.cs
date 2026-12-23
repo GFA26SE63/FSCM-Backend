@@ -3879,16 +3879,16 @@ namespace FSCM.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("StartDate", "Period", "Revision")
+                    b.HasIndex("StartDate", "EndDate", "Period", "Revision")
                         .IsUnique();
 
-                    b.HasIndex("StartDate", "Period", "Status")
+                    b.HasIndex("StartDate", "EndDate", "Period", "Status")
                         .IsUnique()
                         .HasFilter("\"Status\" IN ('Pending', 'Published')");
 
                     b.ToTable("PRODUCTION_PLAN", null, t =>
                         {
-                            t.HasCheckConstraint("CK_PRODUCTION_PLAN_Period", "\"Period\" IN ('month', 'year')");
+                            t.HasCheckConstraint("CK_PRODUCTION_PLAN_Period", "\"Period\" IN ('month', 'year', 'range')");
 
                             t.HasCheckConstraint("CK_PRODUCTION_PLAN_Status", "\"Status\" IN ('Pending', 'Published', 'Superseded', 'Rejected')");
                         });

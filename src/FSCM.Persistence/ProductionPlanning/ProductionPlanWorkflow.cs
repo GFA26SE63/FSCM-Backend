@@ -85,8 +85,11 @@ public sealed partial class ProductionPlanService
                 if (plan.Status == ProductionPlan.Published) line.PreviousCartons = null;
             }
             var holidays = await ReadHolidaysAsync(plan.StartDate, plan.EndDate, ct);
-            ProductionForecast.Adjust(lines, request.Changes, Today, await OverridesAsync(plan, ct),
-                plan.AlgorithmVersion == 2 ? null : holidays);
+            var overridden = await OverridesAsync(plan, ct);
+            if (plan.Period == "range" && overridden.Count != 0)
+                throw InventoryOperationException.Conflict("Một số ngày đã có lịch mới. Lập lại khoảng ngày cần thay đổi.");
+            ProductionForecast.Adjust(lines, request.Changes, Today, overridden,
+                plan.AlgorithmVersion == 2 ? null : holidays, plan);
             var revision = new ProductionPlan {
                 AlgorithmVersion = plan.AlgorithmVersion, ForecastAsOf = plan.ForecastAsOf, PolicyJson = plan.PolicyJson,
                 Id = revisionId, Period = plan.Period, StartDate = plan.StartDate, EndDate = plan.EndDate,
@@ -138,7 +141,7 @@ public sealed partial class ProductionPlanService
                 plan.Status = ProductionPlan.Rejected;
             }
             plan.ReviewedAt = clock.GetUtcNow();
-            if (rejection is null) plan.PublishedAt = plan.ReviewedAt;
+            if (rejection is null) plan.PublishedAt = await PublicationTimeAsync(plan, plan.ReviewedAt.Value, ct);
             plan.ReviewedByUserId = actor.Id;
             plan.ReviewedBy = actor.Name;
             await db.SaveChangesAsync(ct);
@@ -175,7 +178,7 @@ public sealed partial class ProductionPlanService
         plan.Revision = 1 + (await SamePeriod(plan).MaxAsync(x => (int?)x.Revision, ct) ?? 0);
         plan.Status = actor?.Role == SystemRoles.Operator || plan.Blocked || plan.Warnings.Length > 0
             ? ProductionPlan.Pending : ProductionPlan.Published;
-        if (plan.Status == ProductionPlan.Published) plan.PublishedAt = plan.CreatedAt;
+        if (plan.Status == ProductionPlan.Published) plan.PublishedAt = await PublicationTimeAsync(plan, plan.CreatedAt, ct);
         plan.CreatedByUserId = actor?.Id;
         plan.CreatedBy = actor?.Name ?? "Hệ thống";
         plan.SkuCount = lines.Select(x => x.ProductId).Distinct().Count();
@@ -188,8 +191,18 @@ public sealed partial class ProductionPlanService
         await db.SaveChangesAsync(ct);
     }
 
+    private async Task<DateTimeOffset> PublicationTimeAsync(ProductionPlan plan, DateTimeOffset now, CancellationToken ct)
+    {
+        if (plan.Period != "range") return now;
+        // PostgreSQL timestamps have microsecond resolution. Preserve publication
+        // order even if two writers read the same clock value under the write lock.
+        var previous = await Plans.Where(x => x.Period == "range" && x.Status == ProductionPlan.Published &&
+            x.StartDate <= plan.EndDate && x.EndDate >= plan.StartDate).MaxAsync(x => x.PublishedAt, ct);
+        return previous is { } last && now < last.AddMicroseconds(1) ? last.AddMicroseconds(1) : now;
+    }
+
     private IQueryable<ProductionPlan> SamePeriod(ProductionPlan plan) =>
-        Plans.Where(x => x.Period == plan.Period && x.StartDate == plan.StartDate);
+        Plans.Where(x => x.Period == plan.Period && x.StartDate == plan.StartDate && x.EndDate == plan.EndDate);
 
     private Task<int> SupersedeAsync(ProductionPlan plan, string status, CancellationToken ct) =>
         SamePeriod(plan).Where(x => x.Status == status)

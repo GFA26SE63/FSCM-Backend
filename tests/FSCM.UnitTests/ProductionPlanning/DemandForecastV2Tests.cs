@@ -22,6 +22,22 @@ public sealed class DemandForecastV2Tests
         Assert.Single(result.Candidates, x => x.Method == method);
 
     [Fact]
+    public void A_partial_month_scales_each_candidate_but_keeps_training_and_monthly_evidence()
+    {
+        var plan = ProductionForecast.Period(new("range", Target.AddDays(20), EndDate: Target.AddMonths(1)),
+            Cutoff.AddDays(1));
+        var original = Predict(Months(31, 31, 31, 31, 31, 31));
+        var forecast = ProductionForecast.Prorate(plan, Target, original);
+        Assert.Equal(11m, forecast.Forecast);
+        Assert.Equal(31m, forecast.MonthlyForecast);
+        Assert.Equal(31m, forecast.Average6);
+        Assert.Equal(original.Method, forecast.Method);
+        Assert.Contains("11/31", forecast.Formula);
+        Assert.All(forecast.Candidates, option => Assert.Equal(11m, option.Forecast));
+        Assert.All(original.Candidates, option => Assert.Equal(31m, option.Forecast));
+    }
+
+    [Fact]
     public void Cold_start_has_no_artificial_zeros_and_trailing_or_internal_gaps_count_as_zero()
     {
         var empty = Predict();

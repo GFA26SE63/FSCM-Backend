@@ -11,20 +11,14 @@ public sealed partial class ProductionPlanService
     // Freeze the effective factory quantities separately, before replacing any publication.
     private async Task CapturePublicationAsync(ProductionPlan plan, ProductionPlanLine[] lines, CancellationToken ct)
     {
-        var end = plan.EndDate.AddDays(1);
-        var versions = await EffectiveMonthsAsync(plan.StartDate, end, end, ct);
-        if (versions.Count == 0) return;
-
-        var ids = versions.Values.Distinct().ToArray();
-        var quantities = await Lines.AsNoTracking()
-            .Where(x => ids.Contains(x.PlanId) && x.Month >= plan.StartDate && x.Month < end)
-            .Select(x => new { x.PlanId, x.Month, x.ProductId, x.WarehouseId, x.PlannedCartons })
-            .ToDictionaryAsync(x => (x.PlanId, x.Month, x.ProductId, x.WarehouseId), x => x.PlannedCartons, ct);
+        var calendar = await CalendarAsync(plan.StartDate, plan.EndDate, ct);
+        var months = calendar.Keys.Select(MonthOf).ToHashSet();
+        var quantities = await EffectiveQuantitiesAsync(calendar, ct);
         foreach (var line in lines)
         {
-            // A publication covers the entire month, including absent pairs with zero production.
-            line.PublishedCartons = versions.TryGetValue(line.Month, out var version)
-                ? quantities.GetValueOrDefault((version, line.Month, line.ProductId, line.WarehouseId))
+            // Compare like dates only, including published zeroes for absent pairs.
+            line.PublishedCartons = months.Contains(line.Month)
+                ? quantities.GetValueOrDefault((line.Month, line.ProductId, line.WarehouseId)).Quantity
                 : null;
         }
     }
@@ -33,9 +27,12 @@ public sealed partial class ProductionPlanService
     // explanation attached to a historical run. Never read live orders for this comparison.
     private async Task CompareAsync(ProductionPlan plan, Dictionary<ProductionPlanLine, Evidence> evidence, CancellationToken ct)
     {
+        var first = MonthOf(plan.StartDate);
         var previous = await Plans.AsNoTracking()
             .Where(p => (p.Status == ProductionPlan.Pending || p.Status == ProductionPlan.Published) &&
-                p.StartDate <= plan.EndDate && p.EndDate >= plan.StartDate)
+                p.StartDate <= plan.EndDate && p.EndDate >= plan.StartDate &&
+                ((plan.Period != "range" && p.Period != "range") ||
+                 (p.Period == plan.Period && p.StartDate == plan.StartDate && p.EndDate == plan.EndDate)))
             .OrderByDescending(p => p.Period == plan.Period)
             .ThenByDescending(p => p.Revision)
             .Select(p => new { p.Id, p.StartDate, p.EndDate, p.Period, p.Revision })
@@ -43,10 +40,10 @@ public sealed partial class ProductionPlanService
         if (previous.Length == 0) return;
 
         var versions = evidence.Keys.Select(l => l.Month).Distinct().ToDictionary(m => m,
-            m => previous.FirstOrDefault(p => p.StartDate <= m && m <= p.EndDate));
+            m => previous.FirstOrDefault(p => p.StartDate < m.AddMonths(1) && m <= p.EndDate));
         var ids = versions.Values.Where(x => x != null).Select(x => x!.Id).Distinct().ToArray();
         var lines = await Lines.AsNoTracking()
-            .Where(l => ids.Contains(l.PlanId) && l.Month >= plan.StartDate && l.Month <= plan.EndDate)
+            .Where(l => ids.Contains(l.PlanId) && l.Month >= first && l.Month <= plan.EndDate)
             .Select(l => new ProductionPlanLine
             {
                 PlanId = l.PlanId, Month = l.Month, ProductId = l.ProductId, WarehouseId = l.WarehouseId,

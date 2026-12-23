@@ -48,6 +48,27 @@ public sealed class ProductionSchedulerTests
     }
 
     [Fact]
+    public void A_range_shares_only_selected_working_days_and_can_ship_after_month_end()
+    {
+        var plan = ProductionForecast.Period(new("range", new(2027, 2, 25), EndDate: new(2027, 2, 28)), February);
+        var options = Capacity(2);
+        options.DaysOff = [DayOfWeek.Saturday];
+        options.Holidays = [new(2027, 2, 26)];
+        var first = Row(3, transit: 3);
+        var second = Row(2, sku: 2);
+        var results = ProductionScheduler.Arrange([first, second], options, Factory(1, 2), Supply, plan);
+        Assert.False(results[first].Blocked);
+        Assert.True(results[second].Blocked);
+        Assert.Equal(1, results[second].UnassignedCartons);
+        foreach (var (row, schedule) in results)
+        {
+            Assert.Equal(2, schedule.WorkingDays);
+            Assert.Equal(row.PlannedCartons, row.DailyCartons[24] + row.DailyCartons[27]);
+            CheckTotals(row, schedule);
+        }
+    }
+
+    [Fact]
     public void Only_working_days_with_time_to_reach_the_warehouse_receive_cartons()
     {
         var row = Row(41, transit: 3);
