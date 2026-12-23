@@ -126,6 +126,8 @@ public sealed class WarehousePalletTests
         var supplementHeld = Assert.Single(await supplementService.ListDocumentQuarantineAsync(supplementId,
             f.Actor, SystemRoles.WarehouseKeeper, default));
         Assert.Equal("CID-REPLACEMENT", supplementHeld.CartonCode);
+        var supplementWork = await supplementService.GetAsync(supplementId, f.Actor, SystemRoles.WarehouseKeeper, default);
+        Assert.Equal(receipt, supplementWork.OriginalFactoryReceiptId);
         Assert.Equal("Q02", supplementHeld.Location);
         Assert.False(await db.BatchQrLabelRecords.AnyAsync(row => row.QrCode == "CID-REPLACEMENT"));
         Assert.Equal(1, await db.InventoryBalanceRecords.Where(row => row.BatchId == label.BatchId).Select(row => row.PhysicalQuantity).SingleAsync());
