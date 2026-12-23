@@ -29,7 +29,22 @@ public sealed record WarehouseWorkResult(WarehouseDocument Document,
     // Only filled on open issue/picking/transfer-receipt documents while the admin demo fast-scan switch is on.
     IReadOnlyCollection<string>? DemoCartonIds = null,
     IReadOnlyCollection<PickingShortage>? PickingShortages = null,
-    IReadOnlyCollection<TransferReceiptSupplement>? TransferSupplements = null);
+    IReadOnlyCollection<TransferReceiptSupplement>? TransferSupplements = null)
+{
+    public Guid? OriginalFactoryReceiptId
+    {
+        get
+        {
+            const string prefix = "factory-supplement:";
+            var key = Document.OperationKey;
+            if (Document is not { Kind: "Receipt", Reason: "Factory" } ||
+                !key.StartsWith(prefix, StringComparison.Ordinal) || key.Length <= prefix.Length + 32 ||
+                key[prefix.Length + 32] != ':')
+                return null;
+            return Guid.TryParseExact(key.AsSpan(prefix.Length, 32), "N", out var originalId) ? originalId : null;
+        }
+    }
+}
 
 /// <summary>Document orchestration shares the allocation/picking stock ledger and QR event history.</summary>
 public sealed partial class WarehouseWorkService(AppDbContext db, InventoryService inventory,
