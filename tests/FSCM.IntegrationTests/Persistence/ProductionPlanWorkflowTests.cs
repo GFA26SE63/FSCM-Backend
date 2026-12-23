@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using FSCM.API.Workers;
+using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.ProductionPlanning;
 using FSCM.Application.Features.WarehouseConfiguration;
 using FSCM.Domain.Authorization;
@@ -554,6 +555,213 @@ public sealed class ProductionPlanWorkflowTests
             var newer = await Run(planner, $"{Path}/{revised.Run.Id}/adjust", Change(jan, 39));
             await Run(admin, $"{Path}/{newer.Run.Id}/approve", new { });
             Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync($"{Path}/{waiting.Run.Id}/approve", new { })).StatusCode);
+
+            var day = new DateOnly(2027, 12, 20);
+            Assert.Equal(HttpStatusCode.BadRequest, (await planner.PostAsJsonAsync(Path,
+                new { period = "range", startDate = day })).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await planner.PostAsJsonAsync(Path,
+                new { period = "range", startDate = day, endDate = day.AddDays(-1) })).StatusCode);
+            var single = await Run(planner, Path,
+                new { period = "range", startDate = day, endDate = day, historyStart = "2027-10-01" });
+            Assert.Equal(day, single.Run.EndDate);
+            Assert.Equal(new DateOnly(2027, 10, 1), single.Run.HistoryStart);
+            var oneDay = Assert.Single(single.Lines);
+            Assert.Equal(4, oneDay.PlannedCartons);
+            Assert.Equal(oneDay.PlannedCartons, oneDay.DailyCartons[day.Day - 1]);
+        }
+        finally { await db.Database.EnsureDeletedAsync(); }
+    }
+
+    [PostgresWorkflowFact]
+    public async Task V2_range_starting_tomorrow_prorates_each_month_and_recalculates_across_the_year_boundary()
+    {
+        await using var db = new AppDbContext(TestDatabase());
+        Assert.False(await db.Database.CanConnectAsync());
+        try
+        {
+            await db.Database.MigrateAsync();
+            var clock = new TestClock();
+            var source = new SampleHistory();
+            using var http = new HttpClient(new StandardsHandler(source)) { BaseAddress = new Uri("http://factory.test/") };
+            var service = new ProductionPlanService(db, source, clock, new FactoryHttpGateway(http),
+                Microsoft.Extensions.Options.Options.Create(new ProductionPlanningOptions { DailyLineCapacity = new() { ["A"] = 5 } }));
+            var planner = new ProductionPlanner(Guid.NewGuid(), "An", SystemRoles.Operator);
+            var admin = new ProductionPlanner(Guid.NewGuid(), "Quản trị", SystemRoles.Admin);
+            var dec = new DateOnly(2027, 12, 1);
+            var jan = dec.AddMonths(1);
+            var start = dec.AddDays(12);
+            var end = jan.AddDays(5);
+            var request = new GenerateProductionPlan("range", start, EndDate: end);
+            var draft = await service.GenerateAsync(request, planner, default);
+            Assert.Equal(start, draft.Run.StartDate);
+            Assert.Equal(end, draft.Run.EndDate);
+            Assert.Equal(dec.AddMonths(-2), draft.Run.HistoryStart);
+            Assert.Equal(dec.AddDays(-1), draft.Run.HistoryEnd);
+            Assert.Equal(new[] { dec, jan }, draft.Lines.Select(x => x.Month));
+            Assert.Equal(new[] { 19, 6 }, draft.Lines.Select(x => x.SuggestedCartons));
+            Assert.All(draft.Lines, line => Assert.Equal(31m, line.OrderedCartons));
+            Assert.All(draft.Lines[0].DailyCartons.Take(12), n => Assert.Equal(0, n));
+            Assert.All(draft.Lines[1].DailyCartons.Skip(6), n => Assert.Equal(0, n));
+            Assert.Empty((await service.ActiveScheduleAsync(default)).Lines);
+
+            var pair = draft.Lines[0];
+            var edit = await service.AdjustAsync(draft.Run.Id,
+                new([new(dec, pair.ProductId, pair.WarehouseId, 21)], "Bổ sung hai thùng"), planner, default);
+            Assert.Equal(new[] { 21, 4 }, edit.Lines.Select(x => x.PlannedCartons));
+            var analysis = await service.AnalysisAsync(edit.Run.Id, pair.ProductId, default);
+            Assert.Equal(2m, analysis.Lines[1].Supply.OpeningStock);
+            Assert.Equal(24, analysis.History.Length);
+            var approved = await service.ReviewAsync(edit.Run.Id, admin, null, default);
+            Assert.Equal(new[] { dec, jan }, approved.Run.ActiveMonths);
+            var feed = await service.ActiveScheduleAsync(default);
+            Assert.Equal(approved.Run.ActiveMonths, feed.Months);
+            Assert.NotNull(feed.PartialMonths);
+            Assert.Equal(Enumerable.Range(0, 19).Select(start.AddDays), feed.PartialMonths[dec]);
+            Assert.Equal(Enumerable.Range(0, 6).Select(jan.AddDays), feed.PartialMonths[jan]);
+            var delta = await service.ScheduleChangesAsync(new(null, []), default);
+            Assert.NotNull(delta?.PartialMonths);
+            Assert.Equal(feed.PartialMonths[jan], delta.PartialMonths[jan]);
+            Assert.Equal(approved.Run.PlannedCartons, feed.Lines.Sum(x => x.CartonCount));
+            Assert.All(feed.Lines, row => Assert.InRange(row.Date, start, end));
+            Assert.Equal(feed.Lines, await service.ScheduleAsync(start, end, default));
+
+            clock.Now = clock.Now.AddMinutes(5);
+            var rerun = await service.GenerateAsync(request, planner, default);
+            Assert.Equal(approved.Run.Revision + 1, rerun.Run.Revision);
+            Assert.Equal(new[] { 19, 6 }, rerun.Lines.Select(x => x.PlannedCartons));
+            Assert.Equal(new int?[] { 21, 4 }, rerun.Lines.Select(x => x.PublishedCartons));
+            Assert.Equal(feed.Lines, (await service.ActiveScheduleAsync(default)).Lines);
+            clock.Now = clock.Now.AddDays(1);
+            var stale = await Assert.ThrowsAsync<InventoryOperationException>(() =>
+                service.ReviewAsync(rerun.Run.Id, admin, null, default));
+            Assert.Equal("conflict", stale.Code);
+        }
+        finally { await db.Database.EnsureDeletedAsync(); }
+    }
+
+    [PostgresWorkflowFact]
+    public async Task Ranges_override_only_selected_days_and_the_effective_total_feeds_the_next_month()
+    {
+        await using var db = new AppDbContext(TestDatabase());
+        Assert.False(await db.Database.CanConnectAsync());
+        try
+        {
+            await db.Database.MigrateAsync();
+            var clock = new TestClock();
+            var source = new SampleHistory();
+            var legacy = new ProductionPlanService(db, source, clock,
+                settings: Microsoft.Extensions.Options.Options.Create(new ProductionPlanningOptions { Enabled = false }));
+            var planner = new ProductionPlanner(Guid.NewGuid(), "An", SystemRoles.Operator);
+            var admin = new ProductionPlanner(Guid.NewGuid(), "Quản trị", SystemRoles.Admin);
+            var jan = new DateOnly(2028, 1, 1);
+            var start = jan.AddDays(9);
+            var end = start.AddDays(9);
+            var month = await legacy.GenerateAsync(new("month", jan), admin, default);
+            var baseline = await legacy.ActiveScheduleAsync(default);
+            Assert.Equal(31, baseline.Lines.Length);
+
+            clock.Now = clock.Now.AddMinutes(1);
+            source.Cartons = 62;
+            var range = await legacy.GenerateAsync(new("range", start, EndDate: end), admin, default);
+            var line = Assert.Single(range.Lines);
+            Assert.Equal(10, line.PublishedCartons);
+            Assert.Equal(20, line.PlannedCartons);
+            var merged = await legacy.ActiveScheduleAsync(default);
+            Assert.Equal(31, merged.Lines.Length);
+            Assert.Equal(41, merged.Lines.Sum(x => x.CartonCount));
+            var savedMonth = await legacy.GetAsync(month.Run.Id, default);
+            Assert.Equal(31, savedMonth.Run.PlannedCartons);
+            Assert.Equal(41L, savedMonth.Run.EffectiveCartons);
+            Assert.Equal(baseline.Lines.Select(x => x.ScheduleId), merged.Lines.Select(x => x.ScheduleId));
+            Assert.All(merged.Lines, row =>
+                Assert.Equal(row.Date >= start && row.Date <= end ? 2 : 1, row.CartonCount));
+
+            // The February forecast must see 41 effective cartons in January, including the override once.
+            source.Cartons = 31;
+            var v2 = new ProductionPlanService(db, source, clock);
+            var feb = await v2.GenerateAsync(new("month", jan.AddMonths(1)), planner, default);
+            Assert.Equal(21, Assert.Single(feb.Lines).SuggestedCartons);
+            var year = await v2.GenerateAsync(new("year", jan), planner, default);
+            Assert.Equal(21, year.Lines.Single(x => x.Month == jan.AddMonths(1)).SuggestedCartons);
+
+            // A different end date creates a new period. Publishing zero withdraws only that day.
+            clock.Now = clock.Now.AddMinutes(1);
+            var single = await legacy.GenerateAsync(new("range", start, EndDate: start), planner, default);
+            Assert.Equal(1, single.Run.Revision);
+            Assert.Equal(2, Assert.Single(single.Lines).PublishedCartons);
+            var zero = await legacy.AdjustAsync(single.Run.Id,
+                new([new(jan, line.ProductId, line.WarehouseId, 0)], "Nghỉ sản xuất"), planner, default);
+            var snapshot = await legacy.ScheduleChangesAsync(new(null, []), default);
+            Assert.NotNull(snapshot);
+            await legacy.ReviewAsync(zero.Run.Id, admin, null, default);
+            var delta = await legacy.ScheduleChangesAsync(new(snapshot.Publication, snapshot.Months), default);
+            Assert.NotNull(delta);
+            Assert.Equal(merged.Lines.Where(x => x.Date != start), delta.Changed[jan]);
+            Assert.False(delta.PartialMonths?.ContainsKey(jan) == true);
+            Assert.Equal(start, Assert.Single((await legacy.GetAsync(range.Run.Id, default)).Run.OverriddenDates!));
+            Assert.Empty(await legacy.ScheduleAsync(start, start, default));
+            var stale = await Assert.ThrowsAsync<InventoryOperationException>(() =>
+                v2.ReviewAsync(feb.Run.Id, admin, null, default));
+            Assert.Equal("conflict", stale.Code);
+            var staleYear = await Assert.ThrowsAsync<InventoryOperationException>(() =>
+                v2.ReviewAsync(year.Run.Id, admin, null, default));
+            Assert.Equal("conflict", staleYear.Code);
+
+            // With no monthly publication the annual calendar supplies only the uncovered dates.
+            clock.Now = clock.Now.AddYears(1);
+            var nextJan = jan.AddYears(1);
+            source.Cartons = 62;
+            await legacy.GenerateAsync(new("range", start.AddYears(1), EndDate: end.AddYears(1)), admin, default);
+            source.Cartons = 31;
+            var nextYear = await v2.GenerateAsync(new("year", nextJan), planner, default);
+            var daily = nextYear.Lines.Single(x => x.Month == nextJan).DailyCartons;
+            var effective = daily.Take(9).Sum() + 20 + daily.Skip(19).Sum();
+            Assert.Equal(62 - effective, nextYear.Lines.Single(x => x.Month == nextJan.AddMonths(1)).SuggestedCartons);
+            await v2.ReviewAsync(nextYear.Run.Id, admin, null, default);
+            var january = await v2.ScheduleAsync(nextJan, nextJan.AddDays(30), default);
+            Assert.Equal(effective, january.Sum(x => x.CartonCount));
+        }
+        finally { await db.Database.EnsureDeletedAsync(); }
+    }
+
+    [PostgresWorkflowFact]
+    public async Task A_prior_dispatch_in_the_same_month_keeps_its_ready_date_and_invalidates_stale_proposals()
+    {
+        await using var db = new AppDbContext(TestDatabase());
+        Assert.False(await db.Database.CanConnectAsync());
+        try
+        {
+            await db.Database.MigrateAsync();
+            var clock = new TestClock();
+            var source = new SampleHistory();
+            var admin = new ProductionPlanner(Guid.NewGuid(), "Quản trị", SystemRoles.Admin);
+            var planner = new ProductionPlanner(Guid.NewGuid(), "An", SystemRoles.Operator);
+            var legacy = new ProductionPlanService(db, source, clock,
+                settings: Microsoft.Extensions.Options.Options.Create(new ProductionPlanningOptions { Enabled = false }));
+            var day = new DateOnly(2027, 12, 13);
+            var first = await legacy.GenerateAsync(new("range", day, EndDate: day), admin, default);
+            var pair = Assert.Single(first.Lines);
+            AdjustProductionPlan Change(int n) => new([new(pair.Month, pair.ProductId, pair.WarehouseId, n)], "Đổi số thùng");
+            var supply = await legacy.AdjustAsync(first.Run.Id, Change(4), admin, default);
+
+            // The four cartons arrive on the 14th even if new shipments take two days.
+            var v2 = new ProductionPlanService(db, source, clock,
+                settings: Microsoft.Extensions.Options.Options.Create(new ProductionPlanningOptions { TransitDays = 2 }));
+            var request = new GenerateProductionPlan("range", day.AddDays(1), EndDate: day.AddDays(3));
+            var next = await v2.GenerateAsync(request, planner, default);
+            Assert.Equal(0, Assert.Single(next.Lines).SuggestedCartons);
+            var analysis = await v2.AnalysisAsync(next.Run.Id, pair.ProductId, default);
+            var ledger = Assert.Single(analysis.Lines).Supply;
+            Assert.Equal(3m, ledger.Forecast);
+            Assert.Equal(4m, ledger.InboundCartons);
+            Assert.Equal(1m, ledger.ClosingStock);
+
+            await legacy.AdjustAsync(supply.Run.Id, Change(1), admin, default);
+            var stale = await Assert.ThrowsAsync<InventoryOperationException>(() =>
+                v2.ReviewAsync(next.Run.Id, admin, null, default));
+            Assert.Equal("conflict", stale.Code);
+            var rerun = await v2.GenerateAsync(request, planner, default);
+            Assert.Equal(2, Assert.Single(rerun.Lines).SuggestedCartons);
         }
         finally { await db.Database.EnsureDeletedAsync(); }
     }

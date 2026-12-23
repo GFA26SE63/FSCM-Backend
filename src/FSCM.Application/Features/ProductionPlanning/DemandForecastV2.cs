@@ -9,7 +9,8 @@ public sealed record ForecastResult(
     int HistoryMonths, int ActiveMonths, int HorizonMonths,
     decimal Average6, decimal Average12, decimal Average24, decimal? TrendPercent,
     decimal LastClosedCartons, DateOnly? SeasonalMonth, decimal? SeasonalCartons, string? Season,
-    int ValidationMonths, decimal? WapePercent, string Confidence, ForecastCandidate[] Candidates);
+    int ValidationMonths, decimal? WapePercent, string Confidence, ForecastCandidate[] Candidates,
+    decimal? MonthlyForecast = null);
 
 /// <summary>One SKU at one warehouse. No stock, production constraints or rounding to cartons here.</summary>
 public static class DemandForecastV2
@@ -101,7 +102,7 @@ public static class DemandForecastV2
 
     private static int Distance(DateOnly from, DateOnly to) => (to.Year - from.Year) * 12 + to.Month - from.Month;
     private static decimal Round(decimal x) => decimal.Round(x, 6, MidpointRounding.AwayFromZero);
-    private static string Qty(decimal x) => Round(x).ToString("0.######", CultureInfo.InvariantCulture).Replace('.', ',');
+    internal static string Qty(decimal x) => Round(x).ToString("0.######", CultureInfo.InvariantCulture).Replace('.', ',');
 
     private sealed record EstimateSet(
         Dictionary<string, decimal> Options, int Active, decimal Mean6, decimal Mean12, decimal Mean24,

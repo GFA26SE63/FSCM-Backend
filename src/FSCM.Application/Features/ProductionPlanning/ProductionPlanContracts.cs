@@ -15,7 +15,8 @@ public interface IProductionDemandReader
         Guid? productId = null, Guid? warehouseId = null);
 }
 
-public sealed record GenerateProductionPlan(string Period, DateOnly StartDate, DateOnly? HistoryStart = null);
+public sealed record GenerateProductionPlan(string Period, DateOnly StartDate, DateOnly? HistoryStart = null,
+    DateOnly? EndDate = null);
 public sealed record ProductionChange(DateOnly Month, Guid ProductId, Guid WarehouseId, int PlannedCartons);
 public sealed record AdjustProductionPlan(ProductionChange[] Changes, string Reason);
 public sealed record RejectProductionPlan(string Reason);
@@ -26,7 +27,7 @@ public sealed record ProductionPlanSummary(Guid Id, string Period, DateOnly Star
     string CreatedBy, string? ReviewedBy, DateTimeOffset? ReviewedAt, string? Reason, string? RejectionReason,
     int SkuCount, int WarehouseCount, long PlannedCartons, DateOnly[] ActiveMonths,
     int AlgorithmVersion = 1, DateOnly? ForecastAsOf = null, string[]? Warnings = null, bool Blocked = false,
-    DateTimeOffset? PublishedAt = null);
+    DateTimeOffset? PublishedAt = null, DateOnly[]? OverriddenDates = null, long? EffectiveCartons = null);
 
 public sealed record ProductionPlanItem(DateOnly Month, DateOnly HistoryMonth, Guid ProductId, string Sku,
     string ProductName, Guid WarehouseId, string WarehouseCode, string WarehouseName, int OrderCount,
@@ -40,7 +41,8 @@ public sealed record FactoryScheduleItem(DateOnly Date, Guid ProductId, string S
     Guid WarehouseId, string WarehouseCode, string WarehouseName, int CartonCount,
     Guid ScheduleId, Guid DistributionId, DateOnly PlannedDispatchDate, DateOnly ReadyAtWarehouseDate);
 
-public sealed record FactoryScheduleFeed(DateOnly[] Months, FactoryScheduleItem[] Lines);
+public sealed record FactoryScheduleFeed(DateOnly[] Months, FactoryScheduleItem[] Lines,
+    Dictionary<DateOnly, DateOnly[]>? PartialMonths = null);
 
 public sealed record FactoryLine(string Code, Guid[] ProductIds);
 public sealed record FactoryStandards(Guid[] PackedProducts, FactoryLine[] Lines);

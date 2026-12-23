@@ -8,7 +8,8 @@ namespace FSCM.Persistence.ProductionPlanning;
 
 public sealed record ScheduleCursor(string? Publication, Dictionary<DateOnly, string> Months);
 public sealed record ScheduleDelta(string Publication, Dictionary<DateOnly, string> Months,
-    Dictionary<DateOnly, FactoryScheduleItem[]> Changed, DateOnly[] Removed);
+    Dictionary<DateOnly, FactoryScheduleItem[]> Changed, DateOnly[] Removed,
+    Dictionary<DateOnly, DateOnly[]>? PartialMonths = null);
 
 public sealed partial class ProductionPlanService
 {
@@ -34,6 +35,7 @@ public sealed partial class ProductionPlanService
             versions.Add(month, digest);
             if (cursor.Months.GetValueOrDefault(month) != digest) changed.Add(month, rows);
         }
-        return new(publication, versions, changed, cursor.Months.Keys.Except(snapshot.Months).ToArray());
+        return new(publication, versions, changed, cursor.Months.Keys.Except(snapshot.Months).ToArray(),
+            snapshot.PartialMonths);
     }
 }

@@ -9,7 +9,7 @@ public sealed class ProductionPlanConfiguration : IEntityTypeConfiguration<Produ
     public void Configure(EntityTypeBuilder<ProductionPlan> builder)
     {
         builder.ToTable("PRODUCTION_PLAN", t => {
-            t.HasCheckConstraint("CK_PRODUCTION_PLAN_Period", "\"Period\" IN ('month', 'year')");
+            t.HasCheckConstraint("CK_PRODUCTION_PLAN_Period", "\"Period\" IN ('month', 'year', 'range')");
             t.HasCheckConstraint("CK_PRODUCTION_PLAN_Status", "\"Status\" IN ('Pending', 'Published', 'Superseded', 'Rejected')");
         });
         builder.HasKey(x => x.Id);
@@ -19,8 +19,8 @@ public sealed class ProductionPlanConfiguration : IEntityTypeConfiguration<Produ
         builder.Property(x => x.Status).IsConcurrencyToken();
         builder.Property(x => x.Reason).HasMaxLength(500);
         builder.Property(x => x.RejectionReason).HasMaxLength(500);
-        builder.HasIndex(x => new { x.StartDate, x.Period, x.Revision }).IsUnique();
-        builder.HasIndex(x => new { x.StartDate, x.Period, x.Status }).IsUnique()
+        builder.HasIndex(x => new { x.StartDate, x.EndDate, x.Period, x.Revision }).IsUnique();
+        builder.HasIndex(x => new { x.StartDate, x.EndDate, x.Period, x.Status }).IsUnique()
             .HasFilter("\"Status\" IN ('Pending', 'Published')");
     }
 }
