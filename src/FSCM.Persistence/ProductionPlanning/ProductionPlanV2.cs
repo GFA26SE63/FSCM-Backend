@@ -16,7 +16,7 @@ public sealed partial class ProductionPlanService
         ProductionPlanComparison? Comparison = null);
     private sealed record Policy(ProductionPlanningOptions Options, FactoryStandards? Standards,
         Dictionary<DateOnly, Guid> MonthVersions, ProductionSupplySnapshot Inventory,
-        ProductionSupplyRequest[]? PriorMonths = null);
+        ProductionSupplyRequest[]? PriorMonths = null, Dictionary<DateOnly, Guid>? DayVersions = null);
 
     public async Task<ProductionSkuAnalysis> AnalysisAsync(Guid id, Guid productId, CancellationToken ct)
     {
@@ -58,7 +58,7 @@ public sealed partial class ProductionPlanService
         var cutoff = end.AddDays(-1);
         plan.AlgorithmVersion = 2;
         plan.ForecastAsOf = cutoff;
-        var overrides = await PublishedMonths(plan, today, ct);
+        var (overrides, days) = await PublishedInputsAsync(plan, today, ct);
         var inventory = await new ProductionSupplyReader(db, factory, clock).ReadAsync(today, plan.EndDate, ct);
         FactoryStandards? standards = null;
         if (factory is not null)
@@ -84,7 +84,8 @@ public sealed partial class ProductionPlanService
             ShelfLife = inventory.ShelfLife.Where(x => products.Contains(x.Key)).ToDictionary()
         });
         var prior = new List<ProductionSupplyRequest>();
-        var bridge = PriorPeriods(plan, today, overrides);
+        var bridge = PriorPeriods(plan, today, overrides, days);
+        var targets = ProductionForecast.Months(plan);
         var predictions = new Dictionary<ProductionPlanLine, Prediction>();
         foreach (var pair in sales.GroupBy(x => (x.ProductId, x.WarehouseId)))
         {
@@ -96,12 +97,12 @@ public sealed partial class ProductionPlanService
                 var f = DemandForecastV2.Predict(month, cutoff, history);
                 prior.Add(new(month, info.ProductId, info.WarehouseId, f.Forecast, options.SafetyDays, transit, f.Average6));
             }
-            for (var m = 0; m < (plan.Period == "year" ? 12 : 1); m++)
+            for (var m = 0; m < targets.Length; m++)
             {
-                var month = plan.StartDate.AddMonths(m);
+                var month = targets[m];
                 var reference = plan.HistoryStart.AddMonths(m);
                 var source = byKey.GetValueOrDefault((reference, info.ProductId, info.WarehouseId));
-                var prediction = DemandForecastV2.Predict(month, cutoff, history);
+                var prediction = ProductionForecast.Prorate(plan, month, DemandForecastV2.Predict(month, cutoff, history));
                 var line = new ProductionPlanLine
                 {
                     PlanId = plan.Id, Month = month, HistoryMonth = reference,
@@ -113,7 +114,7 @@ public sealed partial class ProductionPlanService
                 predictions.Add(line, new(prediction, m == 0 ? history : null));
             }
         }
-        policy = policy with { PriorMonths = prior.ToArray() };
+        policy = policy with { PriorMonths = prior.ToArray(), DayVersions = days };
         plan.PolicyJson = JsonSerializer.Serialize(policy);
         await CalculateAsync(plan, policy, predictions, ct);
         return predictions.Keys.ToArray();
@@ -166,12 +167,12 @@ public sealed partial class ProductionPlanService
                 line.TransitDays = published?.TransitDays ?? line.TransitDays;
                 line.DailyCartons = published?.DailyCartons ?? new int[DateTime.DaysInMonth(line.Month.Year, line.Month.Month)];
             }
-            else if (line.Month <= today || p.Fixed)
+            else if ((line.Month <= today && plan.StartDate <= today) || p.Fixed)
                 fixedQty = line.PlannedCartons;
             requests.Add(new(line.Month, line.ProductId, line.WarehouseId, p.Result.Forecast,
-                policy.Options.SafetyDays, line.TransitDays, p.Result.Average6, fixedQty));
+                policy.Options.SafetyDays, line.TransitDays, p.Result.Average6, fixedQty, plan.StartDate, plan.EndDate));
         }
-        var net = ProductionSupply.Net(policy.Inventory, requests);
+        var net = await ProjectSupplyAsync(plan, policy, requests, predictions.Keys, ct);
         var evidence = new Dictionary<ProductionPlanLine, Evidence>();
         foreach (var (line, p) in predictions)
         {
@@ -185,7 +186,7 @@ public sealed partial class ProductionPlanService
             var schedule = monthly.TryGetValue(key, out var original) && original.AnalysisJson is not null
                 ? ReadEvidence(original).Schedule : new ScheduleResult(0, line.TransitDays, [], []);
             evidence.Add(line, new(p.Result, calculation, schedule, p.History,
-                policy.MonthVersions.ContainsKey(line.Month), line.Month == plan.StartDate
+                policy.MonthVersions.ContainsKey(line.Month), line.Month == MonthOf(plan.StartDate)
                     ? projected.GetValueOrDefault((line.ProductId, line.WarehouseId), policy.Inventory.Today)
                     : line.Month));
         }
@@ -193,10 +194,57 @@ public sealed partial class ProductionPlanService
         Schedule(plan, policy, evidence);
     }
 
+    // Process overridden months in order. Later forecasts must use the actual
+    // daily mix, including published zeroes, without changing the annual baseline.
+    private async Task<Dictionary<(DateOnly Month, Guid ProductId, Guid WarehouseId), ProductionSupplyBreakdown>>
+        ProjectSupplyAsync(ProductionPlan plan, Policy policy, List<ProductionSupplyRequest> requests,
+            IEnumerable<ProductionPlanLine> lines, CancellationToken ct)
+    {
+        var inventory = await WithPriorDispatchesAsync(plan, policy, ct);
+        var net = ProductionSupply.Net(inventory, requests);
+        if (plan.Period != "year" || policy.DayVersions is not { Count: > 0 }) return net;
+
+        var overrides = policy.DayVersions.Where(x => x.Key >= plan.StartDate).ToDictionary();
+        if (overrides.Count == 0) return net;
+        var published = await EffectiveQuantitiesAsync(overrides, ct);
+        var indices = requests.Select((r, i) => (r, i))
+            .ToDictionary(x => (x.r.Month, x.r.ProductId, x.r.WarehouseId), x => x.i);
+        foreach (var month in overrides.Keys.Select(MonthOf).Distinct().Order())
+        {
+            var rows = lines.Where(l => l.Month == month).ToArray();
+            if (!policy.MonthVersions.ContainsKey(month))
+            {
+                // Do a trial allocation on copies. The scheduler shares capacity
+                // across all SKUs of a month and can move cartons between days.
+                rows = rows.Select(l => new ProductionPlanLine
+                {
+                    Month = month, ProductId = l.ProductId, WarehouseId = l.WarehouseId,
+                    Sku = l.Sku, WarehouseCode = l.WarehouseCode, TransitDays = l.TransitDays,
+                    PlannedCartons = net[(month, l.ProductId, l.WarehouseId)].FixedProduction ??
+                        net[(month, l.ProductId, l.WarehouseId)].SuggestedCartons
+                }).ToArray();
+                ProductionScheduler.Arrange(rows, policy.Options, policy.Standards,
+                    l => net[(month, l.ProductId, l.WarehouseId)], plan);
+            }
+            foreach (var row in rows)
+            {
+                var key = (month, row.ProductId, row.WarehouseId);
+                var baseline = row.DailyCartons.Where((_, i) => !overrides.ContainsKey(month.AddDays(i))).Sum();
+                var index = indices[key];
+                requests[index] = requests[index] with
+                {
+                    EffectiveProduction = baseline + published.GetValueOrDefault(key).Quantity
+                };
+            }
+            net = ProductionSupply.Net(inventory, requests);
+        }
+        return net;
+    }
+
     private static void Schedule(ProductionPlan plan, Policy policy, Dictionary<ProductionPlanLine, Evidence> evidence)
     {
         var open = evidence.Keys.Where(line => !policy.MonthVersions.ContainsKey(line.Month));
-        var result = ProductionScheduler.Arrange(open, policy.Options, policy.Standards, line => evidence[line].Supply);
+        var result = ProductionScheduler.Arrange(open, policy.Options, policy.Standards, line => evidence[line].Supply, plan);
         var warnings = new HashSet<string>(policy.Inventory.Warnings);
         plan.Blocked = false;
         var weak = 0;
@@ -213,7 +261,7 @@ public sealed partial class ProductionPlanService
         }
         if (weak > 0) warnings.Add($"{weak} dòng có dự báo độ tin cậy thấp. Cần kiểm tra lịch sử mua trước khi duyệt.");
         if (evidence.Keys.All(l => l.PlannedCartons == 0)) warnings.Add("Toàn bộ kỳ có sản lượng bằng 0. Cần xác nhận trước khi thay lịch.");
-        if (plan.Period == "year" && plan.Reason is not null)
+        if (MonthOf(plan.StartDate) != MonthOf(plan.EndDate) && plan.Reason is not null)
             warnings.Add("Đã tính lại tồn dự kiến và nhu cầu các tháng sau theo sản lượng điều chỉnh. Kiểm tra các dòng thay đổi trước khi duyệt.");
         plan.Warnings = warnings.Order(StringComparer.Ordinal).ToArray();
     }
@@ -222,14 +270,16 @@ public sealed partial class ProductionPlanService
         IReadOnlySet<(DateOnly Month, Guid ProductId, Guid WarehouseId)> manual, DateOnly[] holidays, CancellationToken ct)
     {
         var policy = JsonSerializer.Deserialize<Policy>(plan.PolicyJson!)!;
-        var versions = await PublishedMonths(plan, policy.Inventory.Today, ct);
+        var (versions, days) = await PublishedInputsAsync(plan, policy.Inventory.Today, ct);
         // Never edit a proposal against superseded opening balances.
         CheckVersions(policy.MonthVersions, versions, plan.StartDate);
+        CheckVersions(policy.DayVersions ?? [], days, plan.StartDate);
         // Keep the calendar of months that have already started when revising an annual plan.
-        var nextMonth = new DateOnly(Today.Year, Today.Month, 1).AddMonths(1);
-        var calendar = policy.Options.Holidays.Where(day => day < nextMonth)
-            .Concat(holidays.Where(day => day >= nextMonth)).ToArray();
-        policy = policy with { MonthVersions = versions, Options = policy.Options with { Holidays = calendar } };
+        var refreshFrom = plan.StartDate > Today ? plan.StartDate : ProductionForecast.Next("month", Today);
+        var calendar = policy.Options.Holidays.Where(day => day < refreshFrom)
+            .Concat(holidays.Where(day => day >= refreshFrom)).ToArray();
+        policy = policy with { MonthVersions = versions, DayVersions = days,
+            Options = policy.Options with { Holidays = calendar } };
         plan.PolicyJson = JsonSerializer.Serialize(policy);
         var predictions = lines.ToDictionary(x => x, x =>
         {
@@ -245,7 +295,8 @@ public sealed partial class ProductionPlanService
     {
         if (plan.AlgorithmVersion != 2) return;
         var saved = JsonSerializer.Deserialize<Policy>(plan.PolicyJson!)!;
-        var current = await PublishedMonths(plan, saved.Inventory.Today, ct);
+        var (current, days) = await PublishedInputsAsync(plan, saved.Inventory.Today, ct);
         CheckVersions(saved.MonthVersions, current, plan.EndDate.AddDays(1));
+        CheckVersions(saved.DayVersions ?? [], days, plan.EndDate.AddDays(1));
     }
 }

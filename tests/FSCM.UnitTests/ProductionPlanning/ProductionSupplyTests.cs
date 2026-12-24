@@ -17,6 +17,47 @@ public sealed class ProductionSupplyTests
         ProductionSupplyRequest request) => Assert.Single(ProductionSupply.Net(snapshot, [request])).Value;
 
     [Fact]
+    public void A_current_month_range_consumes_stock_before_start_and_excludes_later_receipts()
+    {
+        var snapshot = Snapshot(Lot(6), Lot(50, dispatched: January.AddDays(17))) with { Today = January.AddDays(10) };
+        var request = Request(6, 2) with
+        {
+            StartDate = January.AddDays(15), EndDate = January.AddDays(17), PriorMonthlyDemand = 31
+        };
+        var value = Calculate(snapshot, request);
+        Assert.Equal(5, value.PriorConsumption);
+        Assert.Equal(1, value.UsableStock);
+        Assert.Equal(0, value.InboundCartons);
+        Assert.Equal(4, value.SafetyCartons);
+        Assert.Equal(9, value.SuggestedCartons);
+        Assert.Equal(4, value.ClosingStock);
+    }
+
+    [Fact]
+    public void Crossing_a_month_boundary_carries_the_balance_only_once_and_keeps_the_daily_safety_rate()
+    {
+        var first = Request(2, 3) with
+        {
+            StartDate = January.AddDays(29), EndDate = January.AddMonths(1).AddDays(2), FixedProduction = 7
+        };
+        var second = first with { Month = January.AddMonths(1), Forecast = 3, FixedProduction = null };
+        var result = ProductionSupply.Net(Snapshot(), [first, second]);
+        Assert.Equal(5, result[(January, Sku, Warehouse)].ClosingStock);
+        var next = result[(second.Month, Sku, Warehouse)];
+        Assert.Equal(5, next.OpeningStock);
+        Assert.Equal(3, next.SafetyCartons);
+        Assert.Equal(1, next.SuggestedCartons);
+    }
+
+    [Fact]
+    public void Repeating_decimals_in_partial_forecast_do_not_add_a_safety_carton()
+    {
+        var april = January.AddMonths(3);
+        var request = Request(10m * 2 / 30, 3) with { Month = april, StartDate = april, EndDate = april.AddDays(1) };
+        Assert.Equal(1, Calculate(Snapshot(), request).SafetyCartons);
+    }
+
+    [Fact]
     public void Projects_stock_consumed_while_waiting_for_first_target_and_preserves_safety()
     {
         var snapshot = Snapshot(Lot(30), Lot(8, dispatched: January.AddDays(-3)))

@@ -6,6 +6,24 @@ Vào **Kho vận → Kế hoạch sản xuất** để xem các lần lập kế
 
 Trong **Cấu hình hệ thống → Lô hàng & sản xuất**, Admin có thể bật hoặc tắt tự lập kế hoạch và chọn kỳ tháng hoặc năm. Tác vụ đọc cấu hình `jobs.production_planning` mỗi 15 giây. Mặc định hệ thống lập kế hoạch tháng tới. V2 chỉ tự công bố khi không có cảnh báo hoặc ràng buộc chưa đáp ứng. Hệ thống kiểm tra khi khởi động, khi đổi kỳ hoặc bật lại tác vụ và mỗi ngày theo giờ Việt Nam.
 
+### Lập theo khoảng ngày
+
+Trong **Kỳ sản xuất**, chọn **Khoảng ngày tùy chọn**, nhập **Từ ngày** và **Đến ngày**, rồi chọn **Chạy lập kế hoạch**. Mặc định là 7 ngày kể từ ngày mai theo giờ Việt Nam. Chọn được từ 1 đến 366 ngày, tính cả hai đầu, kể cả khi qua tháng hoặc qua năm. Khoảng ngày giới hạn ngày sản xuất. Ngày hàng sẵn sàng tại kho vẫn cộng thời gian vận chuyển và có thể sau ngày kết thúc.
+
+Ví dụ, để lập từ 29/12/2027 đến 04/01/2028, gửi `POST /api/v1/production-plans` với nội dung sau.
+
+```json
+{ "period": "range", "startDate": "2027-12-29", "endDate": "2028-01-04" }
+```
+
+Hệ thống dùng 3/31 nhu cầu tháng 12 và 4/31 nhu cầu tháng 1. V2 tính tồn, hàng về và tồn an toàn cho từng phần tháng, sau đó làm tròn nhu cầu sản xuất lên số thùng nguyên. V1 áp dụng cùng tỷ lệ cho lượng đặt của từng tháng tham chiếu. Số đơn, số thùng đối chiếu và danh sách đơn gốc vẫn là của cả tháng tham chiếu. Có thể chọn `historyStart` là ngày đầu tháng của chuỗi tháng đối chiếu đã kết thúc. Nếu bỏ trống, ví dụ trên dùng hai tháng trọn vẹn gần nhất.
+
+Mỗi dòng vẫn mang khóa `month` là ngày đầu tháng. Mảng `dailyCartons` giữ vị trí theo ngày dương lịch và bằng 0 ở ngoài khoảng đã chọn. Khi điều chỉnh một dòng, nhập tổng số thùng cho phần tháng thuộc khoảng này. Chỉ sửa được phần tháng chưa bắt đầu. Hai kế hoạch theo khoảng ngày chỉ cùng chuỗi phiên bản khi trùng cả ngày bắt đầu lẫn ngày kết thúc.
+
+Nhà máy ưu tiên kế hoạch theo khoảng ngày đã công bố gần nhất trên từng ngày trùng nhau, kế đến là kế hoạch tháng rồi đến kế hoạch năm. Ngày có sản lượng bằng 0 cũng thay thế lịch trước đó. Các ngày ngoài khoảng giữ nguyên. Chi tiết phiên bản giữ số liệu gốc. Khi có ngày bị thay thế, `overriddenDates` liệt kê các ngày đó và `effectiveCartons` cho biết tổng số thùng theo lịch nhà máy trong kỳ. Muốn sửa một bản theo khoảng ngày đã bị thay thế một phần, hãy lập lại đúng các ngày cần thay đổi.
+
+### Công bố và điều chỉnh
+
 | Thao tác | Kết quả |
 | --- | --- |
 | Hệ thống tự chạy | Lập kỳ tới nếu chưa có kế hoạch bao phủ đã công bố hoặc đang chờ duyệt. Không tự chạy lại kỳ đã bị từ chối trực tiếp. |
@@ -14,7 +32,7 @@ Trong **Cấu hình hệ thống → Lô hàng & sản xuất**, Admin có thể
 | Admin từ chối | Ghi lý do và giữ nguyên lịch nhà máy. |
 | Admin lập, chạy lại hoặc điều chỉnh | Công bố sau khi xác nhận nếu không có cảnh báo. Chạy lại sẽ đọc lại đơn hàng, bỏ các điều chỉnh thủ công và thay thế bản chờ cùng kỳ. |
 
-Chỉ điều chỉnh số thùng của tháng chưa bắt đầu. Cần ghi lý do khi điều chỉnh. Nếu đã có kế hoạch riêng cho tháng, hãy sửa ở bản tháng. Một bản năm vẫn giữ số liệu của toàn năm trong lịch sử, nhưng nhà máy chỉ lấy phần chưa bị kế hoạch tháng thay thế. Nguyên tắc này áp dụng cả khi kế hoạch tháng đặt sản lượng bằng 0.
+Với kế hoạch tháng hoặc năm, chỉ điều chỉnh số thùng của tháng chưa bắt đầu. Cần ghi lý do khi điều chỉnh. Nếu đã có kế hoạch riêng cho tháng, hãy sửa ở bản tháng. Nếu tháng đã công bố có một số ngày dùng lịch khác, lập kế hoạch cho đúng khoảng ngày cần sửa.
 
 ## Đối chiếu thay đổi trước khi duyệt
 
@@ -51,7 +69,7 @@ API `GET /api/v1/production-plans/{id}/analysis?productId=…` yêu cầu quyề
 
 Cùng một tháng đích, mốc chốt, dữ liệu tồn, cam kết sản xuất và cấu hình cho cùng dự báo, tồn dự kiến, đề xuất và lịch ngày. Khi lập riêng một tháng, FSCM tính cả các tháng trước đó trong năm sản xuất, bắt đầu từ tháng tương lai đầu tiên hoặc tháng 1 của năm đích, tùy mốc nào muộn hơn. Các tháng trung gian dùng để chuyển tồn nội bộ. Hệ thống chỉ lưu dòng và gửi lịch của kỳ được chọn.
 
-- Với mỗi tháng trước kỳ đích, ưu tiên bản tháng đã công bố, tiếp theo là bản năm đang áp dụng, cuối cùng là xây dựng dự báo từ cùng lịch sử. Tháng đã có lịch riêng thay toàn bộ phần tương ứng của bản năm, kể cả SKU không còn phân bổ hoặc bằng 0.
+- Với mỗi tháng trước kỳ đích, ghép sản lượng các ngày đã công bố theo thứ tự ưu tiên khoảng ngày, tháng rồi năm. Ngày đã có lịch riêng thay toàn bộ phần tương ứng của lịch cũ, kể cả SKU không còn phân bổ hoặc bằng 0. Khi chưa có lịch cho tháng trung gian trong năm, hệ thống dự báo từ cùng lịch sử. Khi kỳ bắt đầu giữa tháng, các chuyến đã lên lịch trước ngày bắt đầu trong tháng đó được tính theo ngày dự kiến đến kho.
 - Với phần thời gian trước năm đích, hệ thống tính lượng tiêu thụ dự kiến và chỉ cộng sản lượng đã có lịch công bố. Không tự tạo lịch sản xuất cho năm trước. Bản chờ duyệt không tạo nguồn cung.
 - Thay đổi mốc chốt, đơn phát sinh, tồn, cấu hình hay sản lượng đã duyệt có thể làm kết quả chạy lại thay đổi. Phần **Cách tính sản lượng** so sánh với phiên bản gần nhất cùng kỳ đang chờ duyệt hoặc đã công bố. Nếu chưa có, hệ thống so với bản tháng hoặc năm trùng thời gian. Kết quả so sánh được lưu tại lần chạy. Trước khi duyệt, hệ thống kiểm tra phiên bản các lịch đã sử dụng và yêu cầu lập lại nếu lịch nguồn thay đổi.
 - Kiểm tra tính nhất quán bằng cách tạo một bản năm và 12 bản tháng từ cùng dữ liệu, giữ tất cả ở trạng thái chờ duyệt. So sánh đề xuất từng SKU, kho, tháng và lịch ngày. Duyệt tháng 1 rồi lập lại năm để kiểm tra tháng 1 chỉ xuất hiện một lần trên lịch nhà máy.
@@ -69,17 +87,19 @@ Trong `ProductionPlanning` của [cấu hình mẫu](../src/FSCM.API/appsettings
 
 ## Cách tính V1 và quy tắc lấy đơn chung
 
-1. Chọn tháng hoặc năm sản xuất trong tương lai. Kỳ đối chiếu mặc định là tháng hoặc năm trọn vẹn gần nhất đã kết thúc theo giờ Việt Nam. Có thể chọn một kỳ cũ hơn. Ví dụ, khi chạy vào ngày 14/12/2026, mặc định tháng 01/2027 dùng đơn của tháng 11/2026 và năm 2027 dùng các tháng tương ứng của năm 2025.
+1. Chọn khoảng ngày, tháng hoặc năm sản xuất trong tương lai. Kỳ đối chiếu mặc định gồm các tháng hoặc năm trọn vẹn gần nhất đã kết thúc theo giờ Việt Nam. Có thể chọn một kỳ cũ hơn. Ví dụ, khi chạy vào ngày 14/12/2026, mặc định tháng 01/2027 dùng đơn của tháng 11/2026 và năm 2027 dùng các tháng tương ứng của năm 2025.
 2. Dùng ngày tiếp nhận đơn gốc (`AcceptedAt`) theo giờ Việt Nam. Với một SO giao nhiều đợt, mỗi DO đóng góp số thùng được phân bổ nhưng chỉ đếm SO gốc một lần cho mỗi cặp SKU và kho. Bỏ qua SO đã rút. Chỉ lấy đơn thực hiện ở các trạng thái `ConvertedToPo`, `Picking`, `Issued`, `Delivering`, `Delivered`, `Completed`. Chỉ lấy SKU đang phát hành và kho đang hoạt động.
 3. Tính theo từng tháng, từng SKU và từng kho. Cộng số thùng phân bổ đã giữ hoặc xuất, bỏ phần đã giải phóng hay hết hạn. Dữ liệu phân bổ theo đợt cũ chỉ được dùng khi dòng đơn chưa có phân bổ hiện hành hợp lệ. Đếm số mã đơn phân biệt trong từng nhóm.
 4. Làm tròn lên tổng số thùng của nhóm để ra đề xuất. Năm được tính riêng từng tháng. Trong kế hoạch năm, tháng không phát sinh đơn cho cặp SKU và kho đó có đề xuất bằng 0. Nếu cả kỳ không có dữ liệu hợp lệ, hệ thống giữ lịch cũ và không công bố lịch trống.
-5. Chia tổng số thùng cho các ngày dương lịch, kể cả cuối tuần. Lượng từng ngày của một cặp SKU và kho lệch tối đa một thùng. Ngưỡng kiểm tra là 9.999 thùng/ngày cho từng cặp. Tổng theo tuần tính từ thứ Hai đến Chủ nhật. Trong một lần chạy chỉ tính các ngày thuộc kỳ đó.
+5. Chia tổng số thùng cho các ngày thuộc kỳ đã chọn, trừ ngày nghỉ lễ đã cấu hình. Lượng từng ngày làm việc của một cặp SKU và kho lệch tối đa một thùng. Ngưỡng kiểm tra là 9.999 thùng/ngày cho từng cặp. Tổng theo tuần tính từ thứ Hai đến Chủ nhật. Trong một lần chạy chỉ tính các ngày thuộc kỳ đó.
 
 Ví dụ, một đơn mua 10 thùng SKU A, trong đó kho Bắc cấp hai lô 2 và 4 thùng, kho Nam cấp 4 thùng. Một đơn khác lấy thêm 8 thùng từ kho Bắc. Kho Bắc có 2 đơn với 14 thùng, kho Nam có 1 đơn với 4 thùng. Tổng sản lượng đề xuất là 18 thùng. Có 2 đơn gốc vì đơn đầu có mặt ở cả hai kho.
 
 V1 dự báo nhu cầu dựa trên lượng đã phân bổ. Phần chưa phân bổ cho kho không có trong số liệu. Thuật toán chưa trừ tồn hiện có, chưa tối ưu hạn dùng, ngày nghỉ hoặc công suất dây chuyền. Ngày dự kiến xuất là ngày sản xuất, ngày sẵn sàng tại kho là ngày kế tiếp. Việc công bố lịch không tự tạo lô, xuất kho hay phát hành mã QR.
 
 ## Triển khai
+
+Để bật **Khoảng ngày tùy chọn**, cập nhật Traceability để nhận `partialMonths` trước, áp dụng migration FSCM `20261223013347_ProductionPlanDateRange` theo [quy trình phát hành](DatabaseRelease.md), rồi triển khai API và giao diện FSCM. Migration mở rộng kỳ hợp lệ và phân biệt phiên bản theo cả hai đầu khoảng. Bản tin lịch đầy đủ và bản tin thay đổi đều dùng `partialMonths` để liệt kê ngày có lịch FSCM trong những tháng chưa được phủ kín, gồm cả ngày 0 thùng. Những tháng có trong `months` mà vắng trong `partialMonths` được phủ cả tháng. Lịch nhập tay gộp theo tuần, tháng hoặc năm bị ngừng cấp nguồn cho toàn kỳ cũ khi có ít nhất một ngày giao nhau vì không thể tách chính xác tổng cũ theo ngày.
 
 Để nâng cấp từ V1, triển khai Traceability có `GET /api/integration/planning-standards` trước. API này sử dụng khóa tích hợp hiện tại. Áp dụng migration FSCM `20261215030825_MasterPlanV2` sau hai migration gốc, rồi triển khai API và giao diện FSCM. Migration bổ sung quyền phân tích cho Admin và Operator hệ thống có quyền đọc đơn. Xác minh công suất, lịch nghỉ, tồn an toàn, đường truyền và một bản chờ duyệt trước khi công bố. Không có migration mới cho cơ sở dữ liệu nhà máy.
 

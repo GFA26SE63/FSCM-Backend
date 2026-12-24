@@ -67,7 +67,7 @@ public static class ProductionScheduler
 
     public static Dictionary<ProductionPlanLine, ScheduleResult> Arrange(
         IEnumerable<ProductionPlanLine> rows, ProductionPlanningOptions options, FactoryStandards? standards,
-        Func<ProductionPlanLine, ProductionSupplyBreakdown> supply)
+        Func<ProductionPlanLine, ProductionSupplyBreakdown> supply, ProductionPlan? plan = null)
     {
         options.Validate();
         var results = new Dictionary<ProductionPlanLine, ScheduleResult>();
@@ -80,7 +80,7 @@ public static class ProductionScheduler
         foreach (var month in rows.GroupBy(x => x.Month))
         {
             var length = DateTime.DaysInMonth(month.Key.Year, month.Key.Month);
-            var dates = Enumerable.Range(0, length).Where(d =>
+            var dates = ProductionForecast.DayOffsets(month.Key, plan).Where(d =>
                 !options.DaysOff.Contains(month.Key.AddDays(d).DayOfWeek)
                 && !options.Holidays.Contains(month.Key.AddDays(d))).ToArray();
             var end = new Node();
@@ -93,7 +93,9 @@ public static class ProductionScheduler
             foreach (var (line, eligible) in queue)
             {
                 var net = supply(line);
-                var days = dates.Where(d => d + line.TransitDays < length).ToArray();
+                // Custom dates bound production. The warehouse can receive a shipment after
+                // the selected end date, even for a one-day run at the end of the month.
+                var days = plan?.Period == "range" ? dates : dates.Where(d => d + line.TransitDays < length).ToArray();
                 var warnings = new List<string>();
                 var qty = line.PlannedCartons;
                 var blocked = false;
@@ -101,7 +103,8 @@ public static class ProductionScheduler
                 if (qty > 0)
                 {
                     if (days.Length == 0)
-                        throw InventoryOperationException.Validation($"Tháng {line.Month:MM/yyyy} không còn ngày làm việc kịp giao kho {line.WarehouseCode}.");
+                        throw InventoryOperationException.Validation(
+                            $"Không còn ngày làm việc phù hợp trong kỳ đã chọn cho kho {line.WarehouseCode} vào tháng {line.Month:MM/yyyy}.");
                     if (qty > days.Length * 9999)
                         throw InventoryOperationException.Validation($"Số thùng {line.Sku} vượt giới hạn 9.999 thùng mỗi ngày làm việc tại {line.WarehouseCode}.");
                     if (standards is null)
