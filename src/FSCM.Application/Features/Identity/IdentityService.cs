@@ -318,7 +318,7 @@ public sealed class IdentityService(
         if (!passwordHasher.Verify(currentPassword.Trim(), credential.PasswordHash))
         {
             await RecordFailedPasswordAsync(user, credential, now, ct);
-            throw IdentityOperationException.Validation("Mật khẩu hiện tại không đúng.");
+            throw IdentityOperationException.Validation("Mật khẩu sai, vui lòng thử lại.");
         }
         return (user, credential);
     }
