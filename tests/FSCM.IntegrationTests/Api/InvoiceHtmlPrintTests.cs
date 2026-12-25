@@ -117,18 +117,32 @@ public sealed class InvoiceHtmlPrintTests
         // Deliberately different from qty * price, and header differs from line sum:
         // printing must reproduce the issued amounts rather than silently recompute them.
         var line = new DeliveryInvoiceItemView(Guid.NewGuid(), "SKU<003>", "LOT&1", 2m,
-            88.5m, 100m, 90m, 90m, 173m);
-        var html = InvoiceHtmlRenderer.Render(new(header, [line]));
+            88.5m, 100m, 90m, 90m, 173m) { ProductName = "Tên hàng <script>" };
+        var html = InvoiceHtmlRenderer.Render(new(header, [line]) {
+            DeliveryAddress = "Địa chỉ <script>", CreditTermDays = 7, DueDate = new(2026, 12, 29),
+            ReadAt = DateTimeOffset.Parse("2026-12-24T03:00:00Z") });
         Assert.Contains("<button onclick='window.print()'>In / Lưu PDF</button>", html);
         Assert.Contains("@media print{button{display:none}}", html);
         Assert.Contains("22/12/2026 01:30", html);
-        Assert.Contains(label, html);
-        Assert.Contains("<td>2</td><td>88,5%</td><td>90</td><td>173</td>", html);
-        Assert.Contains("Tổng hóa đơn: 777 VND", html);
+        Assert.Contains(WebUtility.HtmlEncode(label), html);
+        Assert.Contains("HSD tại POD: 88,5%", html);
+        Assert.Contains("<td class='number'>2</td><td class='number'>90</td><td class='number'>173</td>", html);
+        Assert.Contains("<span>Tổng giá trị hóa đơn</span><span>777 VND</span>", html);
+        Assert.Contains("Đối soát tại 24/12/2026 10:00", html);
+        Assert.Contains("data:image/png;base64,", html);
+        Assert.Contains(WebUtility.HtmlEncode(line.ProductName), html);
+        Assert.Contains(WebUtility.HtmlEncode("Địa chỉ <script>"), html);
+        Assert.DoesNotContain("Chưa cấu hình", html);
+        Assert.DoesNotContain("BÊN BÁN", html);
+        Assert.DoesNotContain("(SO)", html);
+        Assert.DoesNotContain("(PO)", html);
+        Assert.DoesNotContain("(DO)", html);
+        if (method == "Credit") Assert.Contains("29/12/2026", html);
+        else Assert.DoesNotContain("Hạn thanh toán", html);
         Assert.Contains(WebUtility.HtmlEncode(header.RetailerName), html);
         Assert.Contains(WebUtility.HtmlEncode(line.Sku), html);
         Assert.DoesNotContain("<script>", html);
-        Assert.DoesNotContain("Tổng hóa đơn: 500", html);
+        Assert.DoesNotContain("<span>Tổng giá trị hóa đơn</span><span>500", html);
     }
 
     [Theory]

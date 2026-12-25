@@ -250,6 +250,16 @@ public sealed class DeliveryWavePostgresTests
             Assert.Equal("PartiallyDelivered", after!.FulfillmentStatus);
             await Db(async db => Assert.Equal("PartiallyDelivered", (await db.PurchaseOrderRecords.SingleAsync(x => x.SalesOrderId == root.Id)).Status));
             var invoice = Assert.Single(after.Invoices);
+            await Db(async db =>
+            {
+                var printable = await ReceiptInvoiceReader.DocumentAsync(db, delivery.Id, invoice.Id, retailerUser, SystemRoles.Retailer, default);
+                Assert.NotNull(printable);
+                Assert.Equal(invoice.Amount, printable.Header.Amount);
+                Assert.All(printable.Lines, line => Assert.False(string.IsNullOrWhiteSpace(line.ProductName)));
+                Assert.Equal(invoice.Lines.Select(l => l.Amount), printable.Lines.Select(l => l.Amount));
+                Assert.Equal(invoice.DueDate, printable.DueDate);
+                Assert.Equal(delivery.DeliveryAddress, printable.DeliveryAddress);
+            });
             await using (var check = provider.CreateAsyncScope())
             {
                 var service = check.ServiceProvider.GetRequiredService<WarehouseWorkService>();

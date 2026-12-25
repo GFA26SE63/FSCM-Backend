@@ -18,7 +18,10 @@ public sealed record DeliveryInvoiceView(Guid Id, string InvoiceCode, Guid Execu
     decimal Amount, decimal PaidAmount, decimal OutstandingAmount, decimal CreditAmount, DeliveryInvoiceItemView[] Lines);
 
 public sealed record DeliveryInvoiceItemView(Guid ProductId, string Sku, string BatchCode, decimal Quantity,
-    decimal RemainingPercent, decimal CeilingUnitPrice, decimal ActualUnitPrice, decimal UnitPrice, decimal Amount);
+    decimal RemainingPercent, decimal CeilingUnitPrice, decimal ActualUnitPrice, decimal UnitPrice, decimal Amount)
+{
+    public string? ProductName { get; init; }
+}
 
 public static class DeliveryFulfillmentStatuses
 {
