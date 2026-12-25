@@ -30,6 +30,7 @@
 
   <ItemGroup>
     <Folder Include="Controllers\" />
+    <EmbeddedResource Include="Assets/fscm-logo.png" />
   </ItemGroup>
 
   <ItemGroup>

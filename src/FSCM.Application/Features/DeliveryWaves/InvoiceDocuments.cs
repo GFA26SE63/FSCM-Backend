@@ -20,4 +20,10 @@ public sealed record ReceiptInvoiceRead
     public decimal PaidAmount { get; init; }
 }
 
-public sealed record InvoicePrintDocument(ReceiptInvoiceRead Header, DeliveryInvoiceItemView[] Lines);
+public sealed record InvoicePrintDocument(ReceiptInvoiceRead Header, DeliveryInvoiceItemView[] Lines)
+{
+    public string? DeliveryAddress { get; init; }
+    public int CreditTermDays { get; init; }
+    public DateOnly? DueDate { get; init; }
+    public DateTimeOffset ReadAt { get; init; }
+}

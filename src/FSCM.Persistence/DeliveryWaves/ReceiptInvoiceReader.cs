@@ -29,10 +29,18 @@ public static class ReceiptInvoiceReader
         var header = await Query(db, actor, role).SingleOrDefaultAsync(i => i.Id == invoiceId &&
             (i.SalesOrderId == orderId || i.ExecutionOrderId == orderId), ct);
         if (header is null) return null;
+        var details = await (from order in db.SalesOrderRecords.AsNoTracking()
+            join payment in db.PaymentRecords.AsNoTracking() on order.Id equals payment.SalesOrderId
+            where order.Id == header.ExecutionOrderId
+            select new { order.DeliveryAddress, order.CreditTermDays, payment.DueDate }).SingleAsync(ct);
         var lines = await db.Set<DeliveryInvoiceLine>().AsNoTracking().Where(l => l.InvoiceId == invoiceId)
             .OrderBy(l => l.Sku).ThenBy(l => l.BatchCode).ThenBy(l => l.Id)
             .Select(l => new DeliveryInvoiceItemView(l.ProductId, l.Sku, l.BatchCode, l.Quantity, l.RemainingPercent,
-                l.CeilingUnitPrice, l.ActualUnitPrice, l.UnitPrice, l.Amount)).ToArrayAsync(ct);
-        return new(header, lines);
+                l.CeilingUnitPrice, l.ActualUnitPrice, l.UnitPrice, l.Amount) {
+                    ProductName = db.SalesOrderLineRecords.Where(o => o.Id == l.SalesOrderLineId)
+                        .Select(o => o.ProductNameSnapshot).FirstOrDefault()
+                }).ToArrayAsync(ct);
+        return new(header, lines) { DeliveryAddress = details.DeliveryAddress,
+            CreditTermDays = details.CreditTermDays, DueDate = details.DueDate, ReadAt = DateTimeOffset.UtcNow };
     }
 }
