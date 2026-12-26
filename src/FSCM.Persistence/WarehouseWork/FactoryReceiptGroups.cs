@@ -15,11 +15,11 @@ public sealed record FactoryReceiptGroupPallet(string PalletCode, Guid DocumentI
 /// of them can belong to the same note. Documents are not changed: each PNK keeps its own code, ledger and QR history.
 /// </summary>
 public sealed record FactoryReceiptGroup(string Key, string? DispatchCode, DateTimeOffset? DispatchedAt,
-    Guid[] DocumentIds, FactoryReceiptGroupPallet[] Pallets);
+    Guid[] DocumentIds, FactoryReceiptGroupPallet[] Pallets, int? ExpectedCartons = null);
 
 /// <summary>Input row of <see cref="WarehouseWorkService.GroupFactoryReceipts"/>: one factory receipt document.</summary>
 public sealed record FactoryReceiptSource(Guid DocumentId, DateTimeOffset CreatedAt, Guid WarehouseId,
-    Guid? DispatchNoteId, string? DispatchCode);
+    Guid? DispatchNoteId, string? DispatchCode, int? ExpectedCartons = null);
 
 /// <summary>Input row: a pallet received on a document (local snapshot) and the note it left the factory on, if known.</summary>
 public sealed record FactoryReceivedPalletSource(Guid PalletId, string PalletCode, Guid DocumentId, DateTimeOffset? DispatchedAt,
@@ -59,7 +59,8 @@ public sealed partial class WarehouseWorkService
                 .FirstOrDefault(c => !string.IsNullOrWhiteSpace(c));
             return new FactoryReceiptGroup(g.Key, code, groupPallets.Min(p => p.DispatchedAt),
                 docs.Select(d => d.DocumentId).ToArray(),
-                groupPallets.Select(p => { var c = Count(p.InspectionJson); return new FactoryReceiptGroupPallet(p.PalletCode, p.DocumentId, c.Accepted, c.Damaged, c.Missing); }).ToArray());
+                groupPallets.Select(p => { var c = Count(p.InspectionJson); return new FactoryReceiptGroupPallet(p.PalletCode, p.DocumentId, c.Accepted, c.Damaged, c.Missing); }).ToArray(),
+                docs.All(d => d.ExpectedCartons.HasValue) ? docs.Sum(d => d.ExpectedCartons) : null);
         }).OrderByDescending(g => docsCreated(g)).ToArray();
 
         DateTimeOffset docsCreated(FactoryReceiptGroup g) => documents.Where(d => g.DocumentIds.Contains(d.DocumentId)).Max(d => d.CreatedAt);
@@ -96,7 +97,8 @@ public sealed partial class WarehouseWorkService
         var sources = docs.Select(d =>
         {
             var e = expectations.GetValueOrDefault(d.Id);
-            return new FactoryReceiptSource(d.Id, d.CreatedAt, d.WarehouseId, e?.DispatchNoteId, e?.DispatchCode);
+            return new FactoryReceiptSource(d.Id, d.CreatedAt, d.WarehouseId, e?.DispatchNoteId, e?.DispatchCode,
+                e?.Pallets.Sum(p => p.CartonCount));
         }).ToArray();
         var palletRows = received.Select(p =>
         {

@@ -89,6 +89,7 @@ public sealed record AuthenticatedUser(
     DateTimeOffset? LockedUntil = null)
 {
     public IReadOnlyCollection<string> Permissions { get; init; } = Permissions ?? Array.Empty<string>();
+    public bool IsActive { get; init; }
 }
 
 public sealed record CreatedUserResult(

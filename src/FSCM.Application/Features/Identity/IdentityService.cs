@@ -862,7 +862,10 @@ public sealed class IdentityService(
         IReadOnlyCollection<string>? permissions = null) =>
         new(user.Id, user.Email, user.FullName, user.Role, mustChangePassword, scope,
             scopeLabels ?? IdentityScopeLabels.Empty, permissions ?? Array.Empty<string>(),
-            user.RoleDefinitionId, user.RoleDefinition?.Code ?? user.Role, user.RoleDefinition?.Name);
+            user.RoleDefinitionId, user.RoleDefinition?.Code ?? user.Role, user.RoleDefinition?.Name)
+        {
+            IsActive = user.IsActive
+        };
 
     private static UserSummary ToUserSummary(UserAccount user) =>
         new(user.Id, user.Email, user.Phone, user.FullName, user.RoleDefinition?.Code ?? user.Role, user.IsActive,
