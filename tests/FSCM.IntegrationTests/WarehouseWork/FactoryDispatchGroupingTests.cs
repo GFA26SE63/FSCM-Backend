@@ -47,11 +47,11 @@ public sealed class FactoryDispatchGroupingTests
         var note = Guid.NewGuid();
         var newNote = Guid.NewGuid();
         Guid a = Guid.NewGuid(), b = Guid.NewGuid(), c = Guid.NewGuid(), d = Guid.NewGuid(), e = Guid.NewGuid(), open = Guid.NewGuid();
-        FactoryReceiptSource Doc(Guid id, int minute, Guid? ownNote = null, string? code = null) =>
-            new(id, Morning.AddMinutes(minute), Warehouse, ownNote, code);
+        FactoryReceiptSource Doc(Guid id, int minute, Guid? ownNote = null, string? code = null, int? expectedCartons = null) =>
+            new(id, Morning.AddMinutes(minute), Warehouse, ownNote, code, expectedCartons);
         string Json(params string[] dispositions) => System.Text.Json.JsonSerializer.Serialize(
             dispositions.Select((x, i) => new FSCM.Domain.Entities.ReceiptCartonInspection($"CID-{i}", x, x == "Accepted" ? null : "Lý do", null)));
-        var docs = new[] { Doc(a, 1), Doc(b, 2), Doc(c, 3), Doc(d, 4), Doc(e, 5, newNote, "PXN-NEW"), Doc(open, 6) };
+        var docs = new[] { Doc(a, 1), Doc(b, 2), Doc(c, 3), Doc(d, 4), Doc(e, 5, newNote, "PXN-NEW", 24), Doc(open, 6, expectedCartons: 12) };
         var pallets = new[]
         {
             // a + b: same note known from Traceability.
@@ -74,6 +74,10 @@ public sealed class FactoryDispatchGroupingTests
         Assert.Equal([c, d], groups.Single(g => g.DocumentIds.Contains(c)).DocumentIds);
         Assert.Equal([e], groups.Single(g => g.DispatchCode == "PXN-NEW").DocumentIds);
         Assert.Equal([open], groups.Single(g => g.DocumentIds.Contains(open)).DocumentIds);
+        Assert.Equal(12, groups[0].ExpectedCartons);
+        Assert.Empty(groups[0].Pallets);
+        Assert.Equal(24, groups.Single(g => g.DispatchCode == "PXN-NEW").ExpectedCartons);
+        Assert.Null(old.ExpectedCartons);
         Assert.Equal(open, groups[0].DocumentIds[0]); // newest first
     }
 
