@@ -12,9 +12,10 @@ public sealed record WarehouseCollectionPhotoResult(string? Url);
 public sealed partial class WarehouseWorkService
 {
     private const string CollectionAuditAction = "Collected";
+    private const string CollectionPhotoUpdatedAction = "CollectionPhotoUpdated";
 
     public async Task<WarehouseReturnResult> CollectReturnWithPhotoAsync(Guid id, int expectedVersion, Guid actor,
-        string role, ImageUpload photo, ImageUploadService images, CancellationToken ct)
+        string role, ImageUpload photo, ImageUploadService images, CancellationToken ct, bool replacePhoto = false)
     {
         if (role is not (SystemRoles.Admin or SystemRoles.Operator))
             throw PickingOperationException.Forbidden("Cần quyền điều phối để xác nhận lấy hàng.");
@@ -28,8 +29,8 @@ public sealed partial class WarehouseWorkService
                 var receipt = await FindReturnAsync(id, actor, role, ct);
                 if (receipt.SourceKind != ClaimReturn)
                     throw PickingOperationException.Conflict("Chỉ xác nhận lấy hàng từ yêu cầu trả hoặc thu hồi.");
-                if (receipt.Status == "Collected") return (ReturnResult(receipt), false);
-                if (receipt.Status != "Open" || receipt.Version != expectedVersion)
+                if (receipt.Status == "Collected" && !replacePhoto) return (ReturnResult(receipt), false);
+                if (receipt.Status != (replacePhoto ? "Collected" : "Open") || receipt.Version != expectedVersion)
                     throw PickingOperationException.Conflict("Phiếu đã thay đổi hoặc đã ghi sổ. Hãy tải lại.");
                 if (!await db.ReceiptDiscrepancyRecords.AnyAsync(claim => claim.Id == receipt.SourceId && claim.Status == "Approved", ct))
                     throw PickingOperationException.Conflict("Yêu cầu trả hoặc thu hồi cần được duyệt trước khi xác nhận lấy hàng.");
@@ -41,8 +42,8 @@ public sealed partial class WarehouseWorkService
                 db.Add(new AuditLog
                 {
                     Id = auditId, EntityName = nameof(WarehouseReturnReceipt), EntityId = id, UserAccountId = actor,
-                    Action = CollectionAuditAction, CreatedAt = clock.GetUtcNow(),
-                    NewValues = JsonSerializer.Serialize(new { PhotoBlobKey = stored.BlobKey })
+                    Action = replacePhoto ? CollectionPhotoUpdatedAction : CollectionAuditAction, CreatedAt = clock.GetUtcNow(),
+                    NewValues = JsonSerializer.Serialize(new { PhotoBlobKey = stored.BlobKey, ReceiptVersion = receipt.Version })
                 });
                 await db.SaveChangesAsync(ct);
                 return (ReturnResult(receipt), true);
@@ -66,7 +67,7 @@ public sealed partial class WarehouseWorkService
 
         var metadata = await db.AuditLogRecords.AsNoTracking()
             .Where(audit => audit.EntityName == nameof(WarehouseReturnReceipt) &&
-                audit.EntityId == id && audit.Action == CollectionAuditAction)
+                audit.EntityId == id && (audit.Action == CollectionAuditAction || audit.Action == CollectionPhotoUpdatedAction))
             .OrderByDescending(audit => audit.CreatedAt).ThenByDescending(audit => audit.Id)
             .Select(audit => audit.NewValues).FirstOrDefaultAsync(ct);
         if (metadata is null) return null;

@@ -30,6 +30,21 @@ The request retains `reasonName` and `requestedHandlingName` when a branch chang
 
 Example: original obligation 1,000,000 VND, confirmed collections 600,000, accepted return value 500,000 => debt offset 400,000 + refund document 100,000. Preference cannot divert unpaid debt into cash. Actual settlement uses ledger values at finalization, including payments made after approval.
 
+## Collection photo correction
+
+`POST /api/v1/warehouse-documents/returns/{id}/collect` accepts an optional multipart
+`replacePhoto=true` alongside `expectedVersion` and `file`. This corrects the photo
+only while the claim receipt is `Collected`, with an approved claim and the current
+receipt version. It uses the existing `WarehouseDocuments.CollectReturn` permission
+and Admin/Operator role and warehouse scope checks. Open, posted and stale receipts
+cannot use this correction mode.
+
+The correction increments the receipt version and appends a `CollectionPhotoUpdated`
+audit record. The original photo and audit record remain intact. The collection-photo
+read returns the latest collection/correction image. Receipt status, quantities,
+inventory and financial handling stay unchanged. Existing clients omitting the flag
+keep the original collect/replay behavior. No schema migration is required.
+
 ## Integrity and permissions
 
 - Requests for received goods with individual carton labels must include one received QR per affected carton. Omitting the list is supported only for legacy grouped labels; shortage complaints still use a shipment reference because the missing goods have no QR to scan.

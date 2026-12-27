@@ -60,12 +60,14 @@ public sealed class RealTimePostgresWorkflowTests
         public const string Key = "claim/collection-proof.jpg";
         public bool IsConfigured { get; set; }
         public int UploadCount { get; private set; }
+        public string LastKey { get; private set; } = Key;
 
         public Task<StoredImage> UploadAsync(ImageCategory category, ImageUpload upload, CancellationToken ct)
         {
             Assert.Equal(ImageCategory.ClaimEvidence, category);
             UploadCount++;
-            return Task.FromResult(new StoredImage(Key, upload.FileName, upload.ContentType, upload.SizeBytes));
+            LastKey = UploadCount == 1 ? Key : $"claim/collection-proof-{UploadCount}.jpg";
+            return Task.FromResult(new StoredImage(LastKey, upload.FileName, upload.ContentType, upload.SizeBytes));
         }
 
         public Task DeleteAsync(ImageCategory category, string blobKey, CancellationToken ct) => throw new NotSupportedException();
@@ -1442,10 +1444,18 @@ public sealed class RealTimePostgresWorkflowTests
                 toReceive.Id, version, op, role, collectionPhoto, collectionImages, default));
         Task<string?> CollectionPhotoKey() => Call<WarehouseWorkService, string?>(s =>
             s.GetReturnCollectionPhotoAsync(toReceive.Id, op, SystemRoles.Operator, default));
+        async Task<WarehouseReturnResult> ReplacePhoto(int version, string role)
+        {
+            await using var stream = new MemoryStream([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00]);
+            var image = new ImageUpload(stream, "replacement.jpg", "image/jpeg", stream.Length);
+            return await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.CollectReturnWithPhotoAsync(
+                toReceive.Id, version, op, role, image, collectionImages, default, replacePhoto: true));
+        }
         await Assert.ThrowsAsync<ImageStorageException>(() => CollectPhoto(toReceive.Version, SystemRoles.Operator));
         Assert.Null(await CollectionPhotoKey());
         await Db(async db => Assert.Equal("Open", (await db.Set<WarehouseReturnReceipt>().SingleAsync(row => row.Id == toReceive.Id)).Status));
         collectionStorage.IsConfigured = true;
+        await Assert.ThrowsAsync<PickingOperationException>(() => ReplacePhoto(toReceive.Version, SystemRoles.Operator));
         await Assert.ThrowsAsync<PickingOperationException>(() => CollectPhoto(toReceive.Version, SystemRoles.WarehouseKeeper));
         await Assert.ThrowsAsync<PickingOperationException>(() => CollectPhoto(toReceive.Version + 1, SystemRoles.Operator));
         Assert.Equal(0, collectionStorage.UploadCount);
@@ -1455,8 +1465,31 @@ public sealed class RealTimePostgresWorkflowTests
         Assert.Equal(CollectionPhotoStorage.Key, await CollectionPhotoKey());
         Assert.Equal(pickedUp.Version, (await CollectPhoto(toReceive.Version, SystemRoles.Operator)).Version);
         Assert.Equal(1, collectionStorage.UploadCount);
+        await Assert.ThrowsAsync<PickingOperationException>(() => ReplacePhoto(pickedUp.Version, SystemRoles.WarehouseKeeper));
+        await Assert.ThrowsAsync<PickingOperationException>(() => ReplacePhoto(toReceive.Version, SystemRoles.Operator));
+        collectionStorage.IsConfigured = false;
+        await Assert.ThrowsAsync<ImageStorageException>(() => ReplacePhoto(pickedUp.Version, SystemRoles.Operator));
+        Assert.Equal(CollectionPhotoStorage.Key, await CollectionPhotoKey());
+        collectionStorage.IsConfigured = true;
+        var updatedPhoto = await ReplacePhoto(pickedUp.Version, SystemRoles.Operator);
+        Assert.Equal(pickedUp.Version + 1, updatedPhoto.Version);
+        Assert.Equal(pickedUp.Status, updatedPhoto.Status);
+        Assert.Equal(pickedUp.ReceivedQuantity, updatedPhoto.ReceivedQuantity);
+        Assert.Equal(collectionStorage.LastKey, await CollectionPhotoKey());
+        Assert.Equal(2, collectionStorage.UploadCount);
+        await Db(async db =>
+        {
+            var history = await db.AuditLogRecords.AsNoTracking()
+                .Where(row => row.EntityId == toReceive.Id &&
+                    (row.Action == "Collected" || row.Action == "CollectionPhotoUpdated"))
+                .ToArrayAsync();
+            Assert.Equal(2, history.Length);
+            Assert.Contains(CollectionPhotoStorage.Key, Assert.Single(history, row => row.Action == "Collected").NewValues!);
+        });
+        await Assert.ThrowsAsync<PickingOperationException>(() => ReplacePhoto(pickedUp.Version, SystemRoles.Operator));
+        Assert.Equal(updatedPhoto.Version, (await CollectPhoto(toReceive.Version, SystemRoles.Operator)).Version);
         var isolated = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.InspectReturnAsync(toReceive.Id,
-            new(pickedUp.Version, returnedCartonCode, "Quarantined", "Bao bì hỏng", "KHU-CACH-LY", Quantity: 1), op, SystemRoles.Admin, default));
+            new(updatedPhoto.Version, returnedCartonCode, "Quarantined", "Bao bì hỏng", "KHU-CACH-LY", Quantity: 1), op, SystemRoles.Admin, default));
         var incompleteReturn = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.PostReturnAsync(toReceive.Id,
             new(isolated.Version, "Only one arrived", DateTimeOffset.UtcNow.AddDays(1)), op, SystemRoles.Admin, default));
         Assert.Equal("Open", incompleteReturn.Status);
@@ -1471,6 +1504,8 @@ public sealed class RealTimePostgresWorkflowTests
         var confirmedReturn = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.PostReturnAsync(toReceive.Id,
             new(secondPickup.Version, null), op, SystemRoles.Admin, default));
         Assert.Equal(2, confirmedReturn.ReceivedQuantity);
+        await Assert.ThrowsAsync<PickingOperationException>(() => ReplacePhoto(confirmedReturn.Version, SystemRoles.Operator));
+        Assert.Equal(2, collectionStorage.UploadCount);
         await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.PostReturnAsync(toReceive.Id,
             new(secondPickup.Version, null), op, SystemRoles.Admin, default));
         await Db(async db => Assert.Equal(1m, await db.InventoryTransactionRecords

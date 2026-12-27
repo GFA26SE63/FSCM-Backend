@@ -35,10 +35,10 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(ImageUploadLimits.MaxRequestBytes)]
     public async Task<WarehouseReturnResult> CollectReturn(Guid id, [FromForm, BindRequired] int expectedVersion,
-        IFormFile file, [FromServices] ImageUploadService images, CancellationToken ct)
+        IFormFile file, [FromServices] ImageUploadService images, CancellationToken ct, [FromForm] bool replacePhoto = false)
     {
         await using var photo = await file.ToImageUploadAsync(ct);
-        return await service.CollectReturnWithPhotoAsync(id, expectedVersion, Actor, Role, photo, images, ct);
+        return await service.CollectReturnWithPhotoAsync(id, expectedVersion, Actor, Role, photo, images, ct, replacePhoto);
     }
     [HttpGet("returns/{id:guid}/collection-photo")]
     public async Task<WarehouseCollectionPhotoResult> CollectionPhoto(Guid id, [FromServices] ImageUploadService images,
