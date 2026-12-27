@@ -103,8 +103,43 @@ public sealed partial class WarehouseWorkService(AppDbContext db, InventoryServi
         var lines = await Lines.AsNoTracking().Where(x => x.DocumentId == id).ToArrayAsync(ct);
         var shortages = await ReadPickingShortagesAsync(d.Kind == "Picking" && d.Reason == "Order" ? [id] : [], cartons, ct);
         return new(d, lines, cartons, await PalletMappings(cartons.Select(c => c.CartonId).ToArray(), ct), transportStatus,
-            null, shortages.Contains(id) ? shortages[id].ToArray() : null,
+            await DemoCartonIds(d, lines, cartons, actor, role, ct), shortages.Contains(id) ? shortages[id].ToArray() : null,
             await ReadTransferSupplementsAsync(d, ct));
+    }
+
+    /// <summary>
+    /// Demo fast scan: a receipt's unscanned cartons, or for an issue the available single-carton
+    /// labels of each line's batch at the issuing warehouse, enough to fill what is still unscanned.
+    /// Factory receipts get an empty list: it only signals the switch, their codes come from the
+    /// per-line carton query. Non-null only while the admin switch is on; the real scan endpoints
+    /// re-validate every code.
+    /// </summary>
+    private async Task<IReadOnlyCollection<string>?> DemoCartonIds(WarehouseDocument d, WarehouseDocumentLine[] lines,
+        WarehouseDocumentCarton[] cartons, Guid actor, string role, CancellationToken ct)
+    {
+        if (d.Kind is not ("Receipt" or "Picking" or "Issue") || d.Status != "Open" ||
+            !await HasAccess(d.WarehouseId, actor, role, ct))
+            return null;
+        var flag = await db.SystemConfigurationRecords.AsNoTracking()
+            .Where(x => x.ConfigKey == BusinessConfigurationKeys.DemoFastScanEnabled && x.IsActive)
+            .Select(x => x.ConfigValue).FirstOrDefaultAsync(ct);
+        if (flag?.Trim() != "true") return null;
+        if (d.Kind == "Receipt")
+            return d.Reason == "Factory"
+                ? []
+                : cartons.Where(c => c.ScannedAt is null && c.ResolvedAt is null).Select(c => c.CartonId).ToArray();
+        var codes = new List<string>();
+        foreach (var line in lines.Where(x => x.BatchId.HasValue))
+        {
+            var remaining = (int)line.Quantity - cartons.Count(c => c.LineId == line.Id);
+            if (remaining <= 0) continue;
+            var taken = codes.ToArray();
+            codes.AddRange(await db.BatchQrLabelRecords.AsNoTracking()
+                .Where(x => x.BatchId == line.BatchId && x.CurrentWarehouseId == d.WarehouseId &&
+                            x.Status == QrLabelStatuses.Available && x.Quantity == 1 && !taken.Contains(x.QrCode))
+                .OrderBy(x => x.QrCode).Select(x => x.QrCode).Take(remaining).ToArrayAsync(ct));
+        }
+        return codes;
     }
 
     public Task<Guid> CreateRequestAsync(CreateWarehouseRequest data, string key, Guid actor, string role, CancellationToken ct) =>
