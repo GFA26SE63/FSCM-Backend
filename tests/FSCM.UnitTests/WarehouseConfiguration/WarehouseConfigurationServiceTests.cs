@@ -70,6 +70,17 @@ public sealed class WarehouseConfigurationServiceTests
     }
 
     [Theory]
+    [InlineData("0")]
+    [InlineData("2.5")]
+    public async Task Complaint_image_limit_must_be_a_positive_whole_number(string json)
+    {
+        var f = new Fixture();
+        await Assert.ThrowsAsync<WarehouseConfigurationOperationException>(() => f.Service.UpdateConfigurationsAsync(
+            [new(BusinessConfigurationKeys.ComplaintMaxEvidenceImages, json)], Guid.NewGuid(), default));
+        Assert.Empty(f.Store.Configurations);
+    }
+
+    [Theory]
     [InlineData(0, 15)]
     [InlineData(21, 15)]
     [InlineData(5, 0)]

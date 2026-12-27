@@ -31,8 +31,8 @@ public sealed class ShipmentsController(ShipmentService service) : ControllerBas
         try { request = JsonSerializer.Deserialize<ConfirmShipmentReceiptRequest>(form.Data, new JsonSerializerOptions(JsonSerializerDefaults.Web))
             ?? throw new JsonException(); }
         catch (JsonException) { throw ShipmentOperationException.Validation("Kết quả kiểm hàng POD không hợp lệ."); }
-        if (request.Inspection is null || request.Outcome is not null || form.Files.Count > 5)
-            throw ShipmentOperationException.Validation("Cần kết quả kiểm hàng POD và tối đa 5 ảnh.");
+        if (request.Inspection is null || request.Outcome is not null)
+            throw ShipmentOperationException.Validation("Cần kết quả kiểm hàng POD.");
         var uploads = new List<DisposableImageUpload>();
         try
         {

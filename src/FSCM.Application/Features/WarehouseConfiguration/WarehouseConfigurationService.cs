@@ -319,6 +319,11 @@ public sealed partial class WarehouseConfigurationService(
             results.Add(new(Guid.Empty, PasswordSecurityPolicy.Key,
                 JsonSerializer.SerializeToElement(new PasswordSecurityPolicy(), EmailTemplates.JsonOptions),
                 BusinessConfigurationKeys.Supported[PasswordSecurityPolicy.Key].Description, "object", 0, true, null, DateTimeOffset.UnixEpoch));
+        const string evidenceKey = BusinessConfigurationKeys.ComplaintMaxEvidenceImages;
+        if (results.All(item => item.Key != evidenceKey))
+            results.Add(new(Guid.Empty, evidenceKey,
+                JsonSerializer.SerializeToElement(BusinessConfigurationKeys.DefaultComplaintMaxEvidenceImages),
+                BusinessConfigurationKeys.Supported[evidenceKey].Description, "integer", 0, true, null, DateTimeOffset.UnixEpoch));
         const string quoteWindowKey = BusinessConfigurationKeys.QuoteResponseWindowMinutes;
         if (results.All(item => item.Key != quoteWindowKey))
             results.Add(new(Guid.Empty, quoteWindowKey,
@@ -556,6 +561,11 @@ public sealed partial class WarehouseConfigurationService(
             case BusinessConfigurationKeys.OrderStepCartons:
                 if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var step) || step <= 0)
                     throw WarehouseConfigurationOperationException.Validation("Order step must be a positive whole number of cartons.");
+                break;
+            case BusinessConfigurationKeys.ComplaintMaxEvidenceImages:
+                if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var images) || images < 1)
+                    throw WarehouseConfigurationOperationException.Validation(
+                        "Số ảnh khiếu nại tối đa phải là số nguyên từ 1 trở lên.");
                 break;
             case BusinessConfigurationKeys.OrderCompletionGraceDays:
                 if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var graceDays) || graceDays < 0)
