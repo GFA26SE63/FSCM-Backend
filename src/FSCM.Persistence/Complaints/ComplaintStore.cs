@@ -633,6 +633,16 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
         : throw ComplaintOperationException.Conflict("Đơn chưa có phương thức thanh toán hợp lệ.");
 
     // Shared with order completion: 0 or missing means requests close at receipt confirmation.
+    public async Task<int> MaxEvidenceImagesAsync(CancellationToken ct)
+    {
+        var raw = await db.SystemConfigurationRecords.AsNoTracking()
+            .Where(item => item.ConfigKey == BusinessConfigurationKeys.ComplaintMaxEvidenceImages && item.IsActive)
+            .OrderByDescending(item => item.Version)
+            .Select(item => item.ConfigValue)
+            .FirstOrDefaultAsync(ct);
+        return int.TryParse(raw, out var max) && max > 0 ? max : BusinessConfigurationKeys.DefaultComplaintMaxEvidenceImages;
+    }
+
     private async Task<int> ClaimWindowDaysAsync(CancellationToken ct)
     {
         var raw = await db.SystemConfigurationRecords.AsNoTracking()

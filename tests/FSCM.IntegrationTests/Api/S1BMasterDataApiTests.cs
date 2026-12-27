@@ -261,7 +261,8 @@ public sealed class S1BMasterDataApiTests
         identity.SetPermissions(FSCM.Domain.Authorization.SystemRoles.Retailer,
             "mobile-rt-order-create", "api:BusinessConfigurations.List");
         var rows = await client.GetFromJsonAsync<JsonElement>("/api/v1/configurations");
-        Assert.Equal("order.order_step_cartons", Assert.Single(rows.EnumerateArray()).GetProperty("key").GetString());
+        string[] retailerKeys = ["complaint.max_evidence_images", "order.order_step_cartons"];
+        Assert.Equal(retailerKeys, rows.EnumerateArray().Select(row => row.GetProperty("key").GetString()).Order());
 
         var graphResponse = await client.PostAsJsonAsync("/graphql", new
         {
@@ -270,8 +271,8 @@ public sealed class S1BMasterDataApiTests
         var graphBody = await graphResponse.Content.ReadAsStringAsync();
         var graph = JsonDocument.Parse(graphBody).RootElement;
         Assert.False(graph.TryGetProperty("errors", out _), graphBody);
-        Assert.Equal("order.order_step_cartons", Assert.Single(graph.GetProperty("data")
-            .GetProperty("businessConfigurations").EnumerateArray()).GetProperty("key").GetString());
+        Assert.Equal(retailerKeys, graph.GetProperty("data").GetProperty("businessConfigurations")
+            .EnumerateArray().Select(row => row.GetProperty("key").GetString()).Order());
 
         client.DefaultRequestHeaders.Authorization = Bearer(identity.Admin, identity);
         var adminRows = await client.GetFromJsonAsync<JsonElement>("/api/v1/configurations");
