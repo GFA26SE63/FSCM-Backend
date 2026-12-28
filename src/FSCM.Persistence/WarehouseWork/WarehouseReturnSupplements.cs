@@ -132,20 +132,22 @@ public sealed partial class WarehouseWorkService
             }).ToArrayAsync(ct);
         var reasonIds = receipts.Where(row => row.Status == AwaitingSupplement).Select(row => row.Id)
             .Concat(links.SelectMany(row => new[] { row.OriginalReceiptId, row.SupplementReceiptId })).Distinct().ToArray();
-        var reasons = reasonIds.Length == 0 ? [] : (await db.AuditLogRecords.AsNoTracking()
+        var postings = reasonIds.Length == 0 ? [] : (await db.AuditLogRecords.AsNoTracking()
                 .Where(row => row.EntityName == nameof(WarehouseReturnReceipt) && reasonIds.Contains(row.EntityId) &&
                     (row.Action == "Posted" || row.Action == "PartiallyPosted"))
-                .OrderBy(row => row.CreatedAt).Select(row => new { row.EntityId, row.NewValues }).ToArrayAsync(ct))
-            .GroupBy(row => row.EntityId).ToDictionary(group => group.Key, group => DiscrepancyReason(group.Last().NewValues));
+                .OrderBy(row => row.CreatedAt).Select(row => new { row.EntityId, row.CreatedAt, row.NewValues }).ToArrayAsync(ct))
+            .GroupBy(row => row.EntityId).ToDictionary(group => group.Key,
+                group => (At: (DateTimeOffset?)group.First().CreatedAt, Reason: DiscrepancyReason(group.Last().NewValues)));
         var origins = links.ToDictionary(row => row.SupplementReceiptId);
         var supplements = links.ToLookup(row => row.OriginalReceiptId);
         return receipts.Select(row => ReturnResult(row) with
         {
-            DiscrepancyReason = reasons.GetValueOrDefault(row.Id),
+            DiscrepancyReason = postings.GetValueOrDefault(row.Id).Reason,
+            FirstPostedAt = postings.GetValueOrDefault(row.Id).At,
             Original = origins.TryGetValue(row.Id, out var origin)
                 ? new(origin.OriginalReceiptId, origin.OriginalCode, origin.ClaimId, origin.Number) : null,
             Supplements = supplements[row.Id].Select(link => new WarehouseReturnSupplementSummary(link.SupplementReceiptId, link.Code,
-                link.Number, link.Status, link.ReceivedQuantity, reasons.GetValueOrDefault(link.SupplementReceiptId),
+                link.Number, link.Status, link.ReceivedQuantity, postings.GetValueOrDefault(link.SupplementReceiptId).Reason,
                 link.CreatedAt, link.PostedAt)).ToArray()
         }).ToArray();
     }

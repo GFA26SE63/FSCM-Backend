@@ -31,6 +31,8 @@ public sealed record WarehouseReturnResult(Guid Id, string Code, string SourceKi
 {
     public decimal RemainingQuantity => ExpectedQuantity - ReceivedQuantity;
     public string? DiscrepancyReason { get; init; }
+    /// <summary>When the first part was posted; <c>PostedAt</c> stays empty until collection ends.</summary>
+    public DateTimeOffset? FirstPostedAt { get; init; }
     public WarehouseReturnOrigin? Original { get; init; }
     public WarehouseReturnSupplementSummary[] Supplements { get; init; } = [];
 }

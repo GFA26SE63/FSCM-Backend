@@ -1071,6 +1071,7 @@ public sealed class RealTimePostgresWorkflowTests
         Assert.Equal("AwaitingSupplement", partialCartonReturn.Status);
         Assert.Null(partialCartonReturn.CollectionRetryAt);
         Assert.Null(partialCartonReturn.PostedAt);
+        Assert.NotNull(partialCartonReturn.FirstPostedAt);
         Assert.Equal(1m, partialCartonReturn.ReceivedQuantity);
         Assert.Equal(1m, partialCartonReturn.RemainingQuantity);
         Assert.Equal("One carton still at retailer", partialCartonReturn.DiscrepancyReason);
@@ -1748,7 +1749,7 @@ public sealed class RealTimePostgresWorkflowTests
         }));
         var fullReturn = await ReturnReceipt(splitReturn.Id);
         Assert.Equal(("Posted", 4m, 0m), (fullReturn.Status, fullReturn.ReceivedQuantity, fullReturn.RemainingQuantity));
-        Assert.NotNull(fullReturn.PostedAt);
+        Assert.True(fullReturn.FirstPostedAt < fullReturn.PostedAt);
         Assert.Equal([1, 2], fullReturn.Supplements.Select(row => row.Number));
         Assert.DoesNotContain(fullReturn.Cartons, row => !row.Posted && row.SourceQrCode != null);
         await Assert.ThrowsAsync<PickingOperationException>(() => OpenSupplement(fullReturn));
