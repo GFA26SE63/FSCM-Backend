@@ -45,6 +45,8 @@ public sealed record ComplaintResult(Guid Id, string Code, string OrderCode, str
     bool FinancialAdjustmentApplied = false, string? ResolutionType = null,
     string ReviewStatus = "", string? EvidenceRequestReason = null)
 {
+    /// <summary>Latest upload after the latest evidence request; null while that request is unanswered.</summary>
+    public DateTimeOffset? EvidenceSuppliedAt { get; init; }
     public string Origin { get; init; } = "AfterReceipt";
     public string? GoodsCustody { get; init; }
     public Guid? RootSalesOrderId { get; init; }

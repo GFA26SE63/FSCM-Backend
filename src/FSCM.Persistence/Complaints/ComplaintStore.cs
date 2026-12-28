@@ -392,9 +392,18 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
         var requests = (await db.AuditLogRecords.AsNoTracking()
             .Where(a => a.EntityName == nameof(ReceiptDiscrepancy) && a.Action == "ComplaintEvidenceRequested" && ids.Contains(a.EntityId))
             .OrderByDescending(a => a.CreatedAt).ToArrayAsync(ct))
-            .GroupBy(a => a.EntityId).ToDictionary(g => g.Key, g => g.First().Reason);
+            .GroupBy(a => a.EntityId).ToDictionary(g => g.Key, g => g.First());
+        var waitingIds = rows.Where(row => row.d.Status == "UnderReview").Select(row => row.d.Id).Distinct().ToArray();
+        var lastUploads = await db.ComplaintEvidenceRecords.AsNoTracking()
+            .Where(x => waitingIds.Contains(x.ReceiptDiscrepancyId))
+            .GroupBy(x => x.ReceiptDiscrepancyId).Select(g => new { g.Key, At = g.Max(x => x.UploadedAt) })
+            .ToDictionaryAsync(x => x.Key, x => x.At, ct);
+        // Only images uploaded after the latest request answer it; a new request waits again.
+        DateTimeOffset? EvidenceSuppliedAt(Guid id) =>
+            requests.GetValueOrDefault(id) is { } request && lastUploads.TryGetValue(id, out var at) && at > request.CreatedAt ? at : null;
         return rows.Select(x => ToResult(x.d, x.o.OrderCode, x.r.Code, x.r.Name, x.p?.Sku ?? "", x.p?.Name ?? "", x.i, x.i.CartonCodes?.FirstOrDefault() ?? x.LabelCode, x.i.EvidenceBlobUrl,
-            x.d.Status == "UnderReview" ? requests.GetValueOrDefault(x.d.Id) : null) with {
+            x.d.Status == "UnderReview" ? requests.GetValueOrDefault(x.d.Id)?.Reason : null) with {
+                EvidenceSuppliedAt = EvidenceSuppliedAt(x.d.Id),
                 Origin = podOrigins.ContainsKey(x.d.Id) ? "POD" : "AfterReceipt",
                 LabelCode = podOrigins.ContainsKey(x.d.Id) && x.i.IssueType == "Shortage" ? null : x.i.CartonCodes?.FirstOrDefault() ?? x.LabelCode,
                 GoodsCustody = podOrigins.GetValueOrDefault(x.d.Id)?.GoodsCustody,
