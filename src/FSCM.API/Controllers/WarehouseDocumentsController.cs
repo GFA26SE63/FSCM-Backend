@@ -35,10 +35,10 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(ImageUploadLimits.MaxRequestBytes)]
     public async Task<WarehouseReturnResult> CollectReturn(Guid id, [FromForm, BindRequired] int expectedVersion,
-        IFormFile file, [FromServices] ImageUploadService images, CancellationToken ct)
+        IFormFile file, [FromServices] ImageUploadService images, CancellationToken ct, [FromForm] bool replacePhoto = false)
     {
         await using var photo = await file.ToImageUploadAsync(ct);
-        return await service.CollectReturnWithPhotoAsync(id, expectedVersion, Actor, Role, photo, images, ct);
+        return await service.CollectReturnWithPhotoAsync(id, expectedVersion, Actor, Role, photo, images, ct, replacePhoto);
     }
     [HttpGet("returns/{id:guid}/collection-photo")]
     public async Task<WarehouseCollectionPhotoResult> CollectionPhoto(Guid id, [FromServices] ImageUploadService images,
@@ -77,6 +77,12 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [HttpPost("returns/{id:guid}/post")]
     public Task<WarehouseReturnResult> PostReturn(Guid id, PostWarehouseReturnRequest request, CancellationToken ct) =>
         service.PostReturnAsync(id, request, Actor, Role, ct);
+    [HttpPost("returns/{id:guid}/supplements")]
+    public Task<WarehouseReturnResult> OpenReturnSupplement(Guid id, OpenReturnSupplementRequest request, CancellationToken ct) =>
+        service.OpenReturnSupplementAsync(id, request, Actor, Role, ct);
+    [HttpPost("returns/{id:guid}/close-collection")]
+    public Task<WarehouseReturnResult> CloseReturnCollection(Guid id, CloseReturnCollectionRequest request, CancellationToken ct) =>
+        service.CloseReturnCollectionAsync(id, request, Actor, Role, ct);
     [HttpPost("returns/{id:guid}/dispose")]
     public Task<WarehouseReturnResult> DisposeReturn(Guid id, DisposeWarehouseReturnRequest request, CancellationToken ct) =>
         service.DisposeReturnAsync(id, request, Actor, Role, ct);

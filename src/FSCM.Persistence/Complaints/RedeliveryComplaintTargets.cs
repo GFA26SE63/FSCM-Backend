@@ -78,7 +78,7 @@ public sealed partial class ComplaintStore
         {
             AllocationId = i.AllocationId, ShipmentId = i.ShipmentId, BatchId = i.BatchId, LabelId = i.BatchQrLabelId,
             CartonCodes = i.CartonCodes, RequestType = d.RequestType, RequiresCollection = d.RequiresCollection, AdjustmentAmount = i.AdjustmentAmount,
-            Quantity = d.ResolutionType == "Replacement" && (d.Status == "Approved" || d.ZeroCollectionWaived)
+            Quantity = d.ZeroCollectionWaived || d.ResolutionType == "Replacement" && d.Status == "Approved"
                 ? d.ApprovedQuantity ?? d.RequestedQuantity
                 : d.HandledQuantity ?? d.ApprovedQuantity ?? d.RequestedQuantity
         };

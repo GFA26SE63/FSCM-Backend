@@ -57,7 +57,7 @@ public static class DeliveryInvoiceWriter
         var batches = await db.BatchRecords.AsNoTracking().Where(x => batchIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, ct);
         var listIds = parts.Where(x => x.PickingListId.HasValue).Select(x => x.PickingListId!.Value).ToArray();
         var picks = await db.PickingItemRecords.AsNoTracking().Where(p => listIds.Contains(p.PickingListId))
-            .Select(p => new { p.PickingListId, p.AllocationId }).ToArrayAsync(ct);
+            .Select(p => new { p.PickingListId, p.AllocationId, p.SourceBatchId }).ToArrayAsync(ct);
         Dictionary<Guid, decimal> used = [];
         foreach (var proof in proofs.OrderBy(x => x.At).ThenBy(x => x.ShipmentId).ThenBy(x => x.BatchId))
         {
@@ -66,10 +66,12 @@ public static class DeliveryInvoiceWriter
             if (!lines.TryGetValue(proof.LineId, out var line) || batch.ProductId != line.ProductId)
                 throw ShipmentOperationException.Conflict("SKU của lô thực nhận không khớp với DO.");
             var remaining = proof.Quantity;
+            // An accepted lot swap changes the picked lot but keeps the allocation's original lot and locked price.
             var eligible = allocations.Where(a => a.SalesOrderLineId == proof.LineId &&
                 (proof.AllocationId.HasValue ? a.Id == proof.AllocationId :
-                 a.BatchId == proof.BatchId && (!shipment.PickingListId.HasValue ||
-                    picks.Any(p => p.PickingListId == shipment.PickingListId && p.AllocationId == a.Id))));
+                 shipment.PickingListId.HasValue
+                    ? picks.Any(p => p.PickingListId == shipment.PickingListId && p.AllocationId == a.Id && p.SourceBatchId == proof.BatchId)
+                    : a.BatchId == proof.BatchId));
             foreach (var allocation in eligible)
             {
                 var offset = used.GetValueOrDefault(allocation.Id);

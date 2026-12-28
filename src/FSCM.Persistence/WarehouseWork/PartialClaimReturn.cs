@@ -27,7 +27,8 @@ public sealed partial class WarehouseWorkService
     private async Task<WarehouseReturnCarton[]> ApplyClaimReturnCartonAsync(WarehouseReturnReceipt receipt,
         WarehouseReturnCarton carton, BatchQrLabel label, string orderCode, Guid actor, DateTimeOffset now, CancellationToken ct)
     {
-        var claim = await db.ReceiptDiscrepancyRecords.AsNoTracking().SingleAsync(row => row.Id == receipt.SourceId, ct);
+        var claimId = await ReturnClaimIdAsync(receipt, ct);
+        var claim = await db.ReceiptDiscrepancyRecords.AsNoTracking().SingleAsync(row => row.Id == claimId, ct);
         var item = await db.ReceiptDiscrepancyItemRecords.AsNoTracking().SingleAsync(row => row.ReceiptDiscrepancyId == claim.Id, ct);
         var shipment = await db.ShipmentRecords.AsNoTracking().SingleAsync(row => row.Id == receipt.ShipmentId, ct);
         var quantity = carton.InspectedQuantity ?? carton.Quantity;
@@ -86,7 +87,10 @@ public sealed partial class WarehouseWorkService
             var remainder = new WarehouseReturnCarton(source.Id, source.BatchId, source.QrCode, source.Quantity, SourceQrCode: label.QrCode);
             result.Add(remainder);
             var pending = await ReturnReceipts.Where(row => row.ShipmentId == shipment.Id && row.Id != receipt.Id &&
-                row.SourceKind == ClaimReturn && (row.Status == "Open" || row.Status == "Collected")).ToArrayAsync(ct);
+                (row.SourceKind == ClaimReturn || row.SourceKind == ClaimSupplement) &&
+                (row.Status == "Open" || row.Status == "Collected" || row.Status == AwaitingSupplement) &&
+                // Posting a supplement rewrites its own original separately.
+                !ReturnSupplements.Any(link => link.OriginalReceiptId == row.Id && link.SupplementReceiptId == receipt.Id)).ToArrayAsync(ct);
             foreach (var other in pending)
             {
                 var rows = ReadReturnCartons(other);

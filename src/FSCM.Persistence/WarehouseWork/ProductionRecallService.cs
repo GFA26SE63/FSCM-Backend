@@ -355,7 +355,8 @@ public sealed class ProductionRecallService(AppDbContext db, IFactoryGateway fac
                 if (IsOutsideWarehouse(target.LabelStatus))
                     throw InventoryOperationException.Validation("Tem chưa được nhận về kho hoặc đã rời kho sau khi trả.");
                 var returnReceipt = await db.Set<WarehouseReturnReceipt>().AsNoTracking()
-                    .SingleOrDefaultAsync(row => row.Code == document && row.Status == "Posted", ct);
+                    .SingleOrDefaultAsync(row => row.Code == document &&
+                        (row.Status == "Posted" || row.Status == "AwaitingSupplement"), ct);
                 if (returnReceipt is null || (JsonSerializer.Deserialize<WarehouseReturnCarton[]>(returnReceipt.CartonsJson) ?? [])
                     .Where(carton => carton.LabelId == target.LabelId && carton.Posted &&
                         carton.Disposition is "Accepted" or "Quarantined" or "Disposed" or "Released")

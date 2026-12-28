@@ -144,6 +144,7 @@ public static class BusinessConfigurationKeys
             [ReceivingReasonSettings.QuarantineReasonKey] = new("array", "Danh sách lý do cách ly khi nhận hàng từ nhà máy"),
             [ReceivingReasonSettings.QuarantineLocationKey] = new("array", "Danh sách vị trí cách ly khi nhận hàng từ nhà máy"),
             [ReceivingReasonSettings.DiscrepancyReasonKey] = new("array", "Danh sách lý do chênh lệch khi nhận hàng từ nhà máy"),
+            [ReceivingReasonSettings.ReturnDiscrepancyReasonKey] = new("array", "Danh sách lý do chênh lệch khi nhập trả"),
             [ReplenishmentReasonSettings.Key] = new("array", "Danh sách lý do tạo yêu cầu sản xuất bù hàng thủ công"),
             [FSCM.Application.Features.AllocationRuns.PurchaseOrderCutoffs.ConfigurationKey] = new("array", "Các giờ chốt phân bổ đơn hàng theo giờ Việt Nam"),
             [AllocationWeights] = new("object", "Trọng số chấm điểm phân bổ theo hạn sử dụng, khoảng cách và độ phủ"),
