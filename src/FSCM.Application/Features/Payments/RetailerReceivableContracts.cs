@@ -36,7 +36,8 @@ public sealed record ReceivableRefundHistory(
     string Reason,
     // The store loads the stored "blob:" reference here; RetailerReceivableService always
     // replaces it with a short-lived read URL (or null) before it leaves the Application layer.
-    string? EvidenceUrl = null);
+    string? EvidenceUrl = null,
+    string? Code = null);
 
 public sealed record RetailerReceivableView(
     PaymentView Payment,

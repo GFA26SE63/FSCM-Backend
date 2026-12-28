@@ -39,7 +39,7 @@ public sealed class RetailerReceivableApiTests
 
         var graphQl = await client.PostAsJsonAsync("/graphql", new
         {
-            query = "{ retailerReceivables(filter: { page: 1, pageSize: 10, overdue: true }) { totalCount items { orderId collectibleAmount pendingDisputedAmount refunds { status } } } }"
+            query = "{ retailerReceivables(filter: { page: 1, pageSize: 10, overdue: true }) { totalCount items { orderId collectibleAmount pendingDisputedAmount refunds { code status } } } }"
         });
         Assert.Equal(HttpStatusCode.OK, graphQl.StatusCode);
         var graphBody = JsonDocument.Parse(await graphQl.Content.ReadAsStringAsync()).RootElement;
@@ -49,6 +49,7 @@ public sealed class RetailerReceivableApiTests
         Assert.Equal(restItem.GetProperty("orderId").GetGuid(), graphItem.GetProperty("orderId").GetGuid());
         Assert.Equal(restItem.GetProperty("collectibleAmount").GetDecimal(),
             graphItem.GetProperty("collectibleAmount").GetDecimal());
+        Assert.Equal("HT-20261228-0001", graphItem.GetProperty("refunds")[0].GetProperty("code").GetString());
 
         client.DefaultRequestHeaders.Authorization = Bearer(otherRetailer, identityFactory);
         var hidden = await client.GetAsync($"/api/v1/retailer/receivables/orders/{store.Order.Id}");
@@ -88,7 +89,7 @@ public sealed class RetailerReceivableApiTests
             view = new(new(payment, Order, new Retailer { UserAccountId = retailerUserId }, 40_000, 0, true),
                 [new(Guid.NewGuid(), "BankTransfer", 700_000, "Paid", DateTimeOffset.UtcNow, "FT-001", null)],
                 [new(Guid.NewGuid(), "Open", 50_000, DateTimeOffset.UtcNow, null, "Đang xem xét")],
-                [new(Guid.NewGuid(), 40_000, "AwaitingVerification", null, null, null, "Chờ hoàn")]);
+                [new(Guid.NewGuid(), 40_000, "AwaitingVerification", null, null, null, "Chờ hoàn", Code: "HT-20261228-0001")]);
         }
 
         public SalesOrder Order { get; }
