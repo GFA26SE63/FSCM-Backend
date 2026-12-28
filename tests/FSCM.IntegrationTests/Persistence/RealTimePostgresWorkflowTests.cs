@@ -998,6 +998,33 @@ public sealed class RealTimePostgresWorkflowTests
             s.CreateAsync(retailerUser, returnRequest with { RequestId = Guid.NewGuid() }, default)));
         await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ReceiptDiscrepancy>(s =>
             s.CreateAsync(retailerUser, customRequest with { Note = "changed request" }, default)));
+
+        // Staff can tell an unanswered evidence request from one the retailer has answered.
+        async Task<DateTimeOffset?> SuppliedAt() => (await Call<ComplaintService, ComplaintResult>(s =>
+            s.GetAsync(createdReturn.Id, op, SystemRoles.Admin, default))).EvidenceSuppliedAt;
+        async Task<ComplaintEvidence> Upload()
+        {
+            var image = new ComplaintEvidence
+            {
+                Id = Guid.NewGuid(), ReceiptDiscrepancyId = createdReturn.Id, UploadedByUserId = retailerUser,
+                FileName = "proof.jpg", ContentType = "image/jpeg", BlobKey = Guid.NewGuid().ToString("N"),
+                UploadedAt = DateTimeOffset.UtcNow
+            };
+            await Db(db => new ComplaintStore(db).AddEvidenceAsync(image, default));
+            return image;
+        }
+        await Upload();
+        Assert.Null(await SuppliedAt());
+        await Call<ComplaintService, ComplaintResult>(s => s.RequestEvidenceAsync(createdReturn.Id, op, "Need a clearer photo", default));
+        Assert.Null(await SuppliedAt());
+        await Upload();
+        Assert.NotNull(await SuppliedAt());
+        await Call<ComplaintService, ComplaintResult>(s => s.RequestEvidenceAsync(createdReturn.Id, op, "Need the label too", default));
+        Assert.Null(await SuppliedAt());
+        var answer = await Upload();
+        Assert.NotNull(await SuppliedAt());
+        await Db(db => new ComplaintStore(db).RemoveEvidenceAsync(createdReturn.Id, answer.Id, retailerUser, DateTimeOffset.UtcNow, default));
+        Assert.Null(await SuppliedAt());
         var returnView = await Call<ComplaintService, ComplaintResult>(s => s.GetAsync(createdReturn.Id, retailerUser, SystemRoles.Retailer, default));
         Assert.Equal(OrderPaymentMethods.Credit, returnView.OrderPaymentMethod);
         var returnApproval = new ResolveComplaintData("Approved return", true, 2, "DebtOffset", returnView.Version);
