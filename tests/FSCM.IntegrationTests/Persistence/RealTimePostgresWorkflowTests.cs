@@ -1016,6 +1016,10 @@ public sealed class RealTimePostgresWorkflowTests
         var handling = new CompleteRequestHandlingData(approvedReturn.Version, 1, DateTimeOffset.UtcNow, "Collected one carton", "external-receipt-01");
         await Assert.ThrowsAsync<ComplaintOperationException>(() => Call<ComplaintService, ComplaintResult>(s =>
             s.CompleteHandlingAsync(createdReturn.Id, op, handling, default)));
+        Task<WarehouseReturnResult> OpenSupplement(WarehouseReturnResult original) => Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+            s.OpenReturnSupplementAsync(original.Id, new(original.Version), op, SystemRoles.Admin, default));
+        async Task<WarehouseReturnResult> ReturnReceipt(Guid id) => Assert.Single(
+            await Call<WarehouseWorkService, WarehouseReturnResult[]>(s => s.ListReturnsAsync(op, SystemRoles.Admin, default)), row => row.Id == id);
         var cartonReturn = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
             s.OpenReturnAsync(new("Claim", createdReturn.Id), op, SystemRoles.Operator, default));
         var returnWithWarehouse = await Call<ComplaintService, ComplaintResult>(s =>
@@ -1063,20 +1067,35 @@ public sealed class RealTimePostgresWorkflowTests
         var partialCartonReturn = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
             s.PostReturnAsync(cartonReturn.Id, new(quarantineInspection.Version, "One carton still at retailer", DateTimeOffset.UtcNow.AddDays(1)),
                 op, SystemRoles.Admin, default));
-        Assert.Equal("Open", partialCartonReturn.Status);
+        // An older app may still send a pickup date; the receipt waits for a supplement instead of keeping it.
+        Assert.Equal("AwaitingSupplement", partialCartonReturn.Status);
+        Assert.Null(partialCartonReturn.CollectionRetryAt);
+        Assert.Null(partialCartonReturn.PostedAt);
         Assert.Equal(1m, partialCartonReturn.ReceivedQuantity);
-        var acceptedInspection = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+        Assert.Equal(1m, partialCartonReturn.RemainingQuantity);
+        Assert.Equal("One carton still at retailer", partialCartonReturn.DiscrepancyReason);
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call<WarehouseWorkService, WarehouseReturnResult>(s =>
             s.InspectReturnAsync(cartonReturn.Id, new(partialCartonReturn.Version, requestedCartons[1], "Accepted", null, null),
+                op, SystemRoles.Admin, default)));
+        var cartonSupplement = await OpenSupplement(partialCartonReturn);
+        Assert.Equal(requestedCartons[1], Assert.Single(cartonSupplement.Cartons).QrCode);
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+            s.InspectReturnAsync(cartonSupplement.Id, new(cartonSupplement.Version, requestedCartons[0], "Accepted", null, null),
+                op, SystemRoles.Admin, default)));
+        var acceptedInspection = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+            s.InspectReturnAsync(cartonSupplement.Id, new(cartonSupplement.Version, requestedCartons[1], "Accepted", null, null),
                 op, SystemRoles.Admin, default));
-        var postedCartonReturn = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
-            s.PostReturnAsync(cartonReturn.Id, new(acceptedInspection.Version, null), op, SystemRoles.Admin, default));
         await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
-            s.PostReturnAsync(cartonReturn.Id, new(acceptedInspection.Version, null), op, SystemRoles.Admin, default));
+            s.PostReturnAsync(cartonSupplement.Id, new(acceptedInspection.Version, null), op, SystemRoles.Admin, default));
+        await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+            s.PostReturnAsync(cartonSupplement.Id, new(acceptedInspection.Version, null), op, SystemRoles.Admin, default));
+        var postedCartonReturn = await ReturnReceipt(cartonReturn.Id);
         Assert.Equal("Posted", postedCartonReturn.Status);
         Assert.Equal(2m, postedCartonReturn.ReceivedQuantity);
         await Db(async db =>
         {
-            Assert.Equal(1m, await db.InventoryTransactionRecords.Where(row => row.SourceId == cartonReturn.Id).SumAsync(row => row.PhysicalQuantityDelta));
+            Assert.False(await db.InventoryTransactionRecords.AnyAsync(row => row.SourceId == cartonReturn.Id));
+            Assert.Equal(1m, await db.InventoryTransactionRecords.Where(row => row.SourceId == cartonSupplement.Id).SumAsync(row => row.PhysicalQuantityDelta));
             Assert.Equal("Quarantined", (await db.BatchQrLabelRecords.SingleAsync(row => row.QrCode == requestedCartons[0])).Status);
             Assert.Equal(QrLabelStatuses.Available, (await db.BatchQrLabelRecords.SingleAsync(row => row.QrCode == requestedCartons[1])).Status);
         });
@@ -1492,24 +1511,30 @@ public sealed class RealTimePostgresWorkflowTests
             new(updatedPhoto.Version, returnedCartonCode, "Quarantined", "Bao bì hỏng", "KHU-CACH-LY", Quantity: 1), op, SystemRoles.Admin, default));
         var incompleteReturn = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.PostReturnAsync(toReceive.Id,
             new(isolated.Version, "Only one arrived", DateTimeOffset.UtcNow.AddDays(1)), op, SystemRoles.Admin, default));
-        Assert.Equal("Open", incompleteReturn.Status);
+        Assert.Equal("AwaitingSupplement", incompleteReturn.Status);
         Assert.Equal(1, incompleteReturn.ReceivedQuantity);
         var remainder = Assert.Single(incompleteReturn.Cartons, row => row.SourceQrCode == returnedCartonCode && !row.Posted);
         Assert.Equal(2, remainder.Quantity);
         var quarantineCode = Assert.Single(incompleteReturn.Cartons, row => row.Posted).QrCode;
         var fromClaim = await Call<ComplaintService, ComplaintResult>(s => s.GetAsync(creditReturn.Id, retailerUser, SystemRoles.Retailer, default));
         Assert.Contains(remainder.QrCode, fromClaim.ReturnRemainingQrCodes);
-        var secondPickup = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.InspectReturnAsync(toReceive.Id,
-            new(incompleteReturn.Version, remainder.QrCode, "Accepted", null, null, Quantity: 1), op, SystemRoles.Admin, default));
-        var confirmedReturn = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.PostReturnAsync(toReceive.Id,
+        // The worker must not settle the request while part of it is still outstanding.
+        Assert.DoesNotContain(await Call<ComplaintService, PendingComplaintHandling[]>(s => s.ListPendingHandlingAsync(default)),
+            item => item.Id == creditReturn.Id);
+        var laterPickup = await OpenSupplement(incompleteReturn);
+        var secondPickup = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.InspectReturnAsync(laterPickup.Id,
+            new(laterPickup.Version, remainder.QrCode, "Accepted", null, null, Quantity: 1), op, SystemRoles.Admin, default));
+        await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.PostReturnAsync(laterPickup.Id,
             new(secondPickup.Version, null), op, SystemRoles.Admin, default));
+        var confirmedReturn = await ReturnReceipt(toReceive.Id);
+        Assert.Equal("Posted", confirmedReturn.Status);
         Assert.Equal(2, confirmedReturn.ReceivedQuantity);
         await Assert.ThrowsAsync<PickingOperationException>(() => ReplacePhoto(confirmedReturn.Version, SystemRoles.Operator));
         Assert.Equal(2, collectionStorage.UploadCount);
-        await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.PostReturnAsync(toReceive.Id,
+        await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.PostReturnAsync(laterPickup.Id,
             new(secondPickup.Version, null), op, SystemRoles.Admin, default));
         await Db(async db => Assert.Equal(1m, await db.InventoryTransactionRecords
-            .Where(row => row.SourceId == toReceive.Id).SumAsync(row => row.PhysicalQuantityDelta)));
+            .Where(row => row.SourceId == toReceive.Id || row.SourceId == laterPickup.Id).SumAsync(row => row.PhysicalQuantityDelta)));
         var work = await Call<ComplaintService, PendingComplaintHandling[]>(s => s.ListPendingHandlingAsync(default));
         await Call<ComplaintService, bool>(async s =>
         {
@@ -1529,7 +1554,7 @@ public sealed class RealTimePostgresWorkflowTests
             new(confirmedReturn.Version, quarantineCode, "Kiểm lại đạt", ReleaseToStock: true), op, SystemRoles.Admin, default));
         await Db(async db =>
         {
-            Assert.Equal(2m, await db.InventoryTransactionRecords.Where(row => row.SourceId == toReceive.Id).SumAsync(row => row.PhysicalQuantityDelta));
+            Assert.Equal(1m, await db.InventoryTransactionRecords.Where(row => row.SourceId == toReceive.Id).SumAsync(row => row.PhysicalQuantityDelta));
             Assert.Equal(QrLabelStatuses.Available, await db.BatchQrLabelRecords.Where(row => row.QrCode == quarantineCode).Select(row => row.Status).SingleAsync());
         });
 
@@ -1632,6 +1657,114 @@ public sealed class RealTimePostgresWorkflowTests
         var completedWaiver = await Call<ComplaintService, ComplaintResult>(s => s.GetAsync(waived.Claim.Id, retailerUser, SystemRoles.Retailer, default));
         Assert.Equal("Resolved", completedWaiver.Status);
         await Db(async db => Assert.False(await db.InventoryTransactionRecords.AnyAsync(row => row.SourceId == waived.Receipt.Id)));
+
+        // Four approved cartons under one label arrive as 2 + 1 + 1.
+        const string splitCode = "TEM-E2E-SUPPLEMENT-4";
+        await Db(async db =>
+        {
+            var receipt = await db.ReceiptConfirmationRecords.SingleAsync(row => row.ShipmentId == returnTarget.ShipmentId);
+            var line = await db.ReceiptConfirmationItemRecords.SingleAsync(row => row.ReceiptConfirmationId == receipt.Id);
+            var part = await db.ShipmentRecords.SingleAsync(row => row.Id == receipt.ShipmentId);
+            var label = new BatchQrLabel { Id = Guid.NewGuid(), BatchId = line.BatchId, CurrentWarehouseId = part.WarehouseId, QrCode = splitCode,
+                Quantity = 4, Status = QrLabelStatuses.Delivered, GeneratedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
+            db.BatchQrLabelRecords.Add(label);
+            db.ReceiptConfirmationQrLabelRecords.Add(new ReceiptConfirmationQrLabel { Id = Guid.NewGuid(),
+                ReceiptConfirmationId = receipt.Id, BatchQrLabelId = label.Id, ScannedAt = DateTimeOffset.UtcNow });
+            db.QrLabelEventRecords.Add(new QrLabelEvent { Id = Guid.NewGuid(), BatchQrLabelId = label.Id, WarehouseId = part.WarehouseId,
+                PerformedByUserId = retailerUser, OperationKey = splitCode, EventType = QrLabelEventTypes.RetailerReceived,
+                FromStatus = QrLabelStatuses.InTransit, ToStatus = QrLabelStatuses.Delivered, Quantity = 4,
+                ReferenceCode = main.OrderCode, OccurredAt = DateTimeOffset.UtcNow });
+            await db.SaveChangesAsync();
+        });
+        var splitClaim = await CreateLegacyClaim(
+            returnRequest with { LabelCode = splitCode, CartonCodes = null, RequestId = Guid.NewGuid(), AffectedQuantity = 1 });
+        await Call<ComplaintService, ComplaintResult>(s => s.ResolveAsync(splitClaim.Id, op,
+            new("Approved exchange", true, 1, ExpectedVersion: splitClaim.Version, ResolutionType: "Replacement"), default));
+        await Db(async db =>
+        {
+            var claim = await db.ReceiptDiscrepancyRecords.SingleAsync(row => row.Id == splitClaim.Id);
+            claim.RequestedQuantity = 4;
+            claim.ApprovedQuantity = 4;
+            foreach (var document in await db.ReturnHandlingDocumentRecords.Where(row => row.ReceiptDiscrepancyId == claim.Id).ToArrayAsync())
+                document.ApprovedQuantity = 4;
+            await db.SaveChangesAsync();
+        });
+        Task<WarehouseReturnResult> InspectPart(WarehouseReturnResult receipt, decimal quantity, string disposition = "Accepted") =>
+            Call<WarehouseWorkService, WarehouseReturnResult>(s => s.InspectReturnAsync(receipt.Id, new(receipt.Version,
+                Assert.Single(receipt.Cartons, row => !row.Posted && (row.QrCode == splitCode || row.SourceQrCode != null)).QrCode, disposition,
+                disposition == "Accepted" ? null : "Bao bì hỏng", disposition == "Accepted" ? null : "KHU-CACH-LY", quantity),
+                op, SystemRoles.Admin, default));
+        Task<WarehouseReturnResult> PostPart(WarehouseReturnResult receipt, string? reason) =>
+            Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+                s.PostReturnAsync(receipt.Id, new(receipt.Version, reason), op, SystemRoles.Admin, default));
+        async Task<bool> SettlementPending() => (await Call<ComplaintService, PendingComplaintHandling[]>(s =>
+            s.ListPendingHandlingAsync(default))).Any(row => row.Id == splitClaim.Id);
+
+        var splitReturn = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+            s.OpenReturnAsync(new("Claim", splitClaim.Id), op, SystemRoles.Operator, default));
+        await Assert.ThrowsAsync<PickingOperationException>(() => OpenSupplement(splitReturn));
+        var firstPart = await PostPart(await InspectPart(splitReturn, 2, "Quarantined"), "Only one arrived");
+        Assert.Equal("AwaitingSupplement", firstPart.Status);
+        Assert.False(await SettlementPending());
+        // Repeating a request whose response was lost returns the same result.
+        Assert.Equal(firstPart.Version, (await PostPart(firstPart, "Only one arrived")).Version);
+
+        // Two people opening at the same time end up with one open document.
+        var attempts = await Task.WhenAll(Enumerable.Range(0, 2).Select(async _ =>
+        {
+            try { return await OpenSupplement(firstPart); }
+            catch (PickingOperationException) { return null; }
+        }));
+        var second = Assert.Single(attempts.OfType<WarehouseReturnResult>().DistinctBy(row => row.Id));
+        Assert.Equal(second.Id, (await OpenSupplement(firstPart)).Id);
+        Assert.Equal("ClaimSupplement", second.SourceKind);
+        Assert.Equal(new WarehouseReturnOrigin(splitReturn.Id, splitReturn.Code, splitClaim.Id, 1), second.Original);
+        Assert.Equal(2m, second.ExpectedQuantity);
+        await Assert.ThrowsAsync<PickingOperationException>(() => PostPart(second, "Only one arrived"));
+
+        // Quarantined goods of the first receipt can be resolved while a supplement is open.
+        var quarantined = Assert.Single(firstPart.Cartons, row => row.Posted);
+        var waiting = await ReturnReceipt(splitReturn.Id);
+        await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.DisposeReturnAsync(waiting.Id,
+            new(waiting.Version, quarantined.QrCode, "Kiểm lại đạt", ReleaseToStock: true), op, SystemRoles.Admin, default));
+
+        var inspectedSecond = await InspectPart(second, 1);
+        await Assert.ThrowsAsync<PickingOperationException>(() => PostPart(inspectedSecond, null));
+        var postedSecond = await PostPart(inspectedSecond, "One carton still at retailer");
+        Assert.Equal("Posted", postedSecond.Status);
+        Assert.Equal(1m, postedSecond.ReceivedQuantity);
+        waiting = await ReturnReceipt(splitReturn.Id);
+        Assert.Equal(("AwaitingSupplement", 3m, 1m), (waiting.Status, waiting.ReceivedQuantity, waiting.RemainingQuantity));
+        Assert.Equal("One carton still at retailer", Assert.Single(waiting.Supplements).DiscrepancyReason);
+        Assert.False(await SettlementPending());
+
+        var third = await OpenSupplement(waiting);
+        Assert.Equal(2, third.Original!.Number);
+        var inspectedThird = await InspectPart(third, 1);
+        await Task.WhenAll(Enumerable.Range(0, 2).Select(async _ =>
+        {
+            try { await PostPart(inspectedThird, null); }
+            catch (PickingOperationException) { }
+        }));
+        var fullReturn = await ReturnReceipt(splitReturn.Id);
+        Assert.Equal(("Posted", 4m, 0m), (fullReturn.Status, fullReturn.ReceivedQuantity, fullReturn.RemainingQuantity));
+        Assert.NotNull(fullReturn.PostedAt);
+        Assert.Equal([1, 2], fullReturn.Supplements.Select(row => row.Number));
+        Assert.DoesNotContain(fullReturn.Cartons, row => !row.Posted && row.SourceQrCode != null);
+        await Assert.ThrowsAsync<PickingOperationException>(() => OpenSupplement(fullReturn));
+        await Db(async db =>
+        {
+            var receipts = new[] { splitReturn.Id, second.Id, third.Id };
+            Assert.Equal(4m, await db.InventoryTransactionRecords.Where(row => receipts.Contains(row.SourceId)).SumAsync(row => row.PhysicalQuantityDelta));
+        });
+        var splitWork = Assert.Single(await Call<ComplaintService, PendingComplaintHandling[]>(s => s.ListPendingHandlingAsync(default)),
+            row => row.Id == splitClaim.Id);
+        await Call<ComplaintService, bool>(async s => { await s.ProcessPendingHandlingAsync(splitWork, default); return true; });
+        Assert.Equal(4m, (await Call<ComplaintService, ComplaintResult>(s =>
+            s.GetAsync(splitClaim.Id, op, SystemRoles.Admin, default))).HandledQuantity);
+        Assert.Contains(await Call<WarehouseWorkService, ReplacementIssueCandidate[]>(s =>
+            s.ListReplacementIssuesAsync(op, SystemRoles.Admin, default)), row => row.ClaimId == splitClaim.Id && row.OutstandingQuantity == 4);
+        Assert.False(await SettlementPending());
 
         var mixedId = Guid.NewGuid();
         var onVehicleCode = $"MIX-RETURN-{mixedId:N}";

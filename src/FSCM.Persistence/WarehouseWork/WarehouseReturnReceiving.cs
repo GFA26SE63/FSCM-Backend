@@ -27,7 +27,13 @@ public sealed record WarehouseReturnCarton(Guid LabelId, Guid BatchId, string Qr
 public sealed record WarehouseReturnResult(Guid Id, string Code, string SourceKind, Guid SourceId, Guid ShipmentId, Guid WarehouseId,
     string Status, decimal ExpectedQuantity, decimal ReceivedQuantity, int Version, DateTimeOffset? PostedAt, WarehouseReturnCarton[] Cartons,
     DateTimeOffset? SettlementAt, decimal DebtOffsetAmount, decimal RefundAmount, Guid? RefundId,
-    DateTimeOffset? CollectionRetryAt = null, DateTimeOffset? CreatedAt = null);
+    DateTimeOffset? CollectionRetryAt = null, DateTimeOffset? CreatedAt = null)
+{
+    public decimal RemainingQuantity => ExpectedQuantity - ReceivedQuantity;
+    public string? DiscrepancyReason { get; init; }
+    public WarehouseReturnOrigin? Original { get; init; }
+    public WarehouseReturnSupplementSummary[] Supplements { get; init; } = [];
+}
 
 public sealed partial class WarehouseWorkService
 {
@@ -45,7 +51,7 @@ public sealed partial class WarehouseWorkService
         var query = ReturnReceipts.AsNoTracking().Where(row => row.SourceKind != DeliveryLoss);
         if (role is not (SystemRoles.Admin or SystemRoles.Operator))
             query = query.Where(row => ReportingScopeQueries.ManagedWarehouses(db, actor).Any(wh => wh.Id == row.WarehouseId));
-        return (await query.OrderByDescending(row => row.CreatedAt).ToArrayAsync(ct)).Select(ReturnResult).ToArray();
+        return await ReturnViewsAsync(await query.OrderByDescending(row => row.CreatedAt).ToArrayAsync(ct), ct);
     }
 
     public Task<WarehouseReturnResult> OpenReturnAsync(OpenWarehouseReturnRequest request, Guid actor, string role, CancellationToken ct) => Atomic(async () =>
@@ -54,7 +60,7 @@ public sealed partial class WarehouseWorkService
         if (existing is not null)
         {
             await Access(existing.WarehouseId, actor, role, ct);
-            return ReturnResult(existing);
+            return await ReturnViewAsync(existing, ct);
         }
         Shipment? shipment;
         WarehouseReturnCarton[] cartons;
@@ -152,11 +158,11 @@ public sealed partial class WarehouseWorkService
             (request.Disposition != MissingReturn && quantity == 0) || quarantine < 0 ||
             decimal.Truncate(quarantine) != quarantine || quarantine > quantity ||
             (quarantine > 0 && (request.Disposition != AcceptedReturn || string.IsNullOrWhiteSpace(note) || string.IsNullOrWhiteSpace(location))) ||
-            (receipt.SourceKind != ClaimReturn && (quarantine != 0 || quantity != current.Quantity && request.Disposition != MissingReturn)))
+            (!IsClaimReturn(receipt) && (quarantine != 0 || quantity != current.Quantity && request.Disposition != MissingReturn)))
             throw PickingOperationException.Validation("Số kiểm thực tế hoặc số cách ly không hợp lệ với tem và phiếu.");
         var target = current with { Disposition = request.Disposition, Note = note, Location = location,
             InspectedQuantity = quantity, QuarantineQuantity = quarantine };
-        if (target == cartons[index]) return ReturnResult(receipt);
+        if (target == cartons[index]) return await ReturnViewAsync(receipt, ct);
         EnsureOpenReturn(receipt, request.ExpectedVersion);
         cartons[index] = target;
         if (CartonsReceived(cartons) > receipt.ExpectedQuantity)
@@ -164,13 +170,13 @@ public sealed partial class WarehouseWorkService
         receipt.CartonsJson = JsonSerializer.Serialize(cartons);
         receipt.Version++;
         await db.SaveChangesAsync(ct);
-        return ReturnResult(receipt);
+        return await ReturnViewAsync(receipt, ct);
     }, ct);
 
     public Task<WarehouseReturnResult> PostReturnAsync(Guid id, PostWarehouseReturnRequest request, Guid actor, string role, CancellationToken ct) => Atomic(async () =>
     {
         var receipt = await FindReturnAsync(id, actor, role, ct);
-        if (receipt.Status == "Posted") return ReturnResult(receipt);
+        if (receipt.Status is "Posted" or AwaitingSupplement) return await ReturnViewAsync(receipt, ct);
         EnsureOpenReturn(receipt, request.ExpectedVersion);
         var cartons = ReadReturnCartons(receipt);
         var received = CartonsReceived(cartons);
@@ -186,6 +192,10 @@ public sealed partial class WarehouseWorkService
         if (request.RetryAt.HasValue && (receipt.SourceKind != ClaimReturn || received >= receipt.ExpectedQuantity ||
             request.RetryAt <= clock.GetUtcNow()))
             throw PickingOperationException.Validation("Lịch thu hồi lại cần ở tương lai và phiếu còn thiếu hàng.");
+        if (receipt.SourceKind == ClaimSupplement && received == 0)
+            throw PickingOperationException.Validation("Quét ít nhất một thùng trước khi ghi sổ phiếu nhận bổ sung.");
+        // Older apps still send a pickup date. The date is no longer kept, but the request must stay open.
+        var awaiting = receipt.SourceKind == ClaimReturn && received < receipt.ExpectedQuantity && (received > 0 || request.RetryAt.HasValue);
         var inspected = cartons.Where(row => row.Disposition is not null && !row.Posted).ToArray();
         await EnsureClaimCartonSelectionAsync(receipt, inspected, ct);
         var finalized = cartons.Where(row => row.Posted || row.Disposition is null).ToList();
@@ -193,7 +203,7 @@ public sealed partial class WarehouseWorkService
         var ids = inspected.Select(row => row.LabelId).ToArray();
         var labels = await db.BatchQrLabelRecords.Where(row => ids.Contains(row.Id)).ToDictionaryAsync(row => row.Id, ct);
         var sourceStatus = receipt.SourceKind == DeliveryReturn ? QrLabelStatuses.InTransit : QrLabelStatuses.Delivered;
-        var sourceOrderCode = receipt.SourceKind == ClaimReturn ? await (from part in db.ShipmentRecords
+        var sourceOrderCode = IsClaimReturn(receipt) ? await (from part in db.ShipmentRecords
             join order in db.SalesOrderRecords on part.SalesOrderId equals order.Id
             where part.Id == receipt.ShipmentId select order.OrderCode).SingleAsync(ct) : null;
         var now = clock.GetUtcNow();
@@ -202,16 +212,16 @@ public sealed partial class WarehouseWorkService
             if (!labels.TryGetValue(carton.LabelId, out var label) || label.Status != sourceStatus || label.BatchId != carton.BatchId ||
                 label.CurrentWarehouseId != receipt.WarehouseId || label.Quantity != carton.Quantity)
                 throw PickingOperationException.Conflict("Tem đã đổi trạng thái, sai lô hoặc không thuộc kho nhận.");
-            if (carton.Disposition == MissingReturn && receipt.SourceKind == ClaimReturn)
+            if (carton.Disposition == MissingReturn && IsClaimReturn(receipt))
             {
-                finalized.Add(request.RetryAt.HasValue ? carton with { Disposition = null, InspectedQuantity = null } : carton);
+                finalized.Add(awaiting ? carton with { Disposition = null, InspectedQuantity = null } : carton);
                 continue;
             }
             if (sourceOrderCode is not null && await db.QrLabelEventRecords
                 .Where(row => row.BatchQrLabelId == label.Id && row.EventType == QrLabelEventTypes.RetailerReceived)
                 .OrderByDescending(row => row.OccurredAt).Select(row => row.ReferenceCode).FirstOrDefaultAsync(ct) != sourceOrderCode)
                 throw PickingOperationException.Conflict("Tem đã được bàn giao theo đơn khác.");
-            if (receipt.SourceKind == ClaimReturn)
+            if (IsClaimReturn(receipt))
             {
                 var handled = await ApplyClaimReturnCartonAsync(receipt, carton, label, sourceOrderCode!, actor, now, ct);
                 finalized.AddRange(handled);
@@ -243,26 +253,28 @@ public sealed partial class WarehouseWorkService
         }
         receipt.ReceivedQuantity = received;
         receipt.CartonsJson = JsonSerializer.Serialize(finalized);
-        receipt.Status = request.RetryAt.HasValue ? "Open" : "Posted";
-        receipt.CollectionRetryAt = request.RetryAt?.ToUniversalTime();
-        receipt.PostedAt = request.RetryAt.HasValue ? null : now;
-        receipt.PostedByUserId = request.RetryAt.HasValue ? null : actor;
+        receipt.Status = awaiting ? AwaitingSupplement : "Posted";
+        receipt.CollectionRetryAt = null;
+        receipt.PostedAt = awaiting ? null : now;
+        receipt.PostedByUserId = awaiting ? null : actor;
         receipt.Version++;
         db.Add(new AuditLog
         {
             Id = Guid.NewGuid(), EntityName = nameof(WarehouseReturnReceipt), EntityId = id, UserAccountId = actor,
-            Action = request.RetryAt.HasValue ? "PartiallyPosted" : "Posted", CreatedAt = now,
+            Action = awaiting ? "PartiallyPosted" : "Posted", CreatedAt = now,
             NewValues = JsonSerializer.Serialize(new { receipt.ReceivedQuantity, request.DiscrepancyReason, request.RetryAt })
         });
+        if (receipt.SourceKind == ClaimSupplement) await ApplySupplementAsync(receipt, finalized, actor, now, ct);
         await db.SaveChangesAsync(ct);
-        return ReturnResult(receipt);
+        return await ReturnViewAsync(receipt, ct);
     }, ct);
 
     private async Task EnsureClaimCartonSelectionAsync(WarehouseReturnReceipt receipt,
         IEnumerable<WarehouseReturnCarton> cartons, CancellationToken ct)
     {
-        if (receipt.SourceKind != ClaimReturn) return;
-        var codes = await db.ReceiptDiscrepancyItemRecords.Where(row => row.ReceiptDiscrepancyId == receipt.SourceId)
+        if (!IsClaimReturn(receipt)) return;
+        var claimId = await ReturnClaimIdAsync(receipt, ct);
+        var codes = await db.ReceiptDiscrepancyItemRecords.Where(row => row.ReceiptDiscrepancyId == claimId)
             .Select(row => row.CartonCodes).SingleAsync(ct);
         // Recheck old open receipts too: their saved carton list may predate selection enforcement.
         if (codes is { Length: > 0 } && cartons.Any(row => !codes.Contains(row.QrCode, StringComparer.Ordinal)))
@@ -300,10 +312,10 @@ public sealed partial class WarehouseWorkService
         var receipt = await FindReturnAsync(id, actor, role, ct);
         var cartons = ReadReturnCartons(receipt);
         var index = Array.FindIndex(cartons, row => string.Equals(row.QrCode, request.QrCode?.Trim(), StringComparison.OrdinalIgnoreCase));
-        if (index < 0 || receipt.Status != "Posted")
+        if (index < 0 || receipt.Status is not ("Posted" or AwaitingSupplement))
             throw PickingOperationException.Conflict("Tem không thuộc phiếu hàng về đã ghi sổ.");
         var disposition = request.ReleaseToStock ? ReleasedReturn : DisposedReturn;
-        if (cartons[index].Disposition == disposition) return ReturnResult(receipt);
+        if (cartons[index].Disposition == disposition) return await ReturnViewAsync(receipt, ct);
         if (cartons[index].Disposition != QuarantinedReturn || receipt.Version != request.ExpectedVersion ||
             string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Length > 500)
             throw PickingOperationException.Validation("Chọn tem cách ly và ghi kết quả kiểm lại hoặc lý do tiêu hủy, tối đa 500 ký tự.");
@@ -335,7 +347,7 @@ public sealed partial class WarehouseWorkService
         receipt.CartonsJson = JsonSerializer.Serialize(cartons);
         receipt.Version++;
         await db.SaveChangesAsync(ct);
-        return ReturnResult(receipt);
+        return await ReturnViewAsync(receipt, ct);
     }, ct);
 
     public Task<WarehouseReturnResult> CloseUndeliveredReturnAsync(Guid id, CloseUndeliveredReturnRequest request, Guid actor,

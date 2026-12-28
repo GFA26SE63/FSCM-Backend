@@ -77,6 +77,9 @@ public sealed class WarehouseDocumentsController(WarehouseWorkService service, W
     [HttpPost("returns/{id:guid}/post")]
     public Task<WarehouseReturnResult> PostReturn(Guid id, PostWarehouseReturnRequest request, CancellationToken ct) =>
         service.PostReturnAsync(id, request, Actor, Role, ct);
+    [HttpPost("returns/{id:guid}/supplements")]
+    public Task<WarehouseReturnResult> OpenReturnSupplement(Guid id, OpenReturnSupplementRequest request, CancellationToken ct) =>
+        service.OpenReturnSupplementAsync(id, request, Actor, Role, ct);
     [HttpPost("returns/{id:guid}/dispose")]
     public Task<WarehouseReturnResult> DisposeReturn(Guid id, DisposeWarehouseReturnRequest request, CancellationToken ct) =>
         service.DisposeReturnAsync(id, request, Actor, Role, ct);
