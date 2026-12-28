@@ -349,13 +349,16 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
                 from b in batches.DefaultIfEmpty()
                 join p in db.ProductRecords.AsNoTracking() on b.ProductId equals p.Id into products
                 from p in products.DefaultIfEmpty()
-                from l in db.BatchQrLabelRecords.AsNoTracking().Where(l => i.BatchQrLabelId == l.Id ||
-                    (i.BatchQrLabelId == null && l.BatchId == i.BatchId && db.ReceiptConfirmationQrLabelRecords.Any(
-                        link => link.ReceiptConfirmationId == d.ReceiptConfirmationId && link.BatchQrLabelId == l.Id)))
+                join own in db.BatchQrLabelRecords.AsNoTracking() on i.BatchQrLabelId equals (Guid?)own.Id into ownLabels
+                from own in ownLabels.DefaultIfEmpty()
+                // Kept apart from the direct label: joining both with OR scans every label for each request.
+                from legacy in db.BatchQrLabelRecords.AsNoTracking().Where(l =>
+                    i.BatchQrLabelId == null && l.BatchId == i.BatchId && db.ReceiptConfirmationQrLabelRecords.Any(
+                        link => link.ReceiptConfirmationId == d.ReceiptConfirmationId && link.BatchQrLabelId == l.Id))
                     .OrderByDescending(x => x.UpdatedAt).Take(1).DefaultIfEmpty()
                 join s in db.ShipmentRecords.AsNoTracking() on i.ShipmentId equals (Guid?)s.Id into shipments
                 from s in shipments.DefaultIfEmpty()
-                select new { d, o, r, i, p, l, ShipmentCode = s == null ? null : s.ShipmentCode,
+                select new { d, o, r, i, p, LabelCode = own != null ? own.QrCode : legacy != null ? legacy.QrCode : null, ShipmentCode = s == null ? null : s.ShipmentCode,
                     ShipmentWarehouseId = s == null ? (Guid?)null : s.WarehouseId };
         if (role == SystemRoles.Retailer)
         {
@@ -390,10 +393,10 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
             .Where(a => a.EntityName == nameof(ReceiptDiscrepancy) && a.Action == "ComplaintEvidenceRequested" && ids.Contains(a.EntityId))
             .OrderByDescending(a => a.CreatedAt).ToArrayAsync(ct))
             .GroupBy(a => a.EntityId).ToDictionary(g => g.Key, g => g.First().Reason);
-        return rows.Select(x => ToResult(x.d, x.o.OrderCode, x.r.Code, x.r.Name, x.p?.Sku ?? "", x.p?.Name ?? "", x.i, x.i.CartonCodes?.FirstOrDefault() ?? x.l?.QrCode, x.i.EvidenceBlobUrl,
+        return rows.Select(x => ToResult(x.d, x.o.OrderCode, x.r.Code, x.r.Name, x.p?.Sku ?? "", x.p?.Name ?? "", x.i, x.i.CartonCodes?.FirstOrDefault() ?? x.LabelCode, x.i.EvidenceBlobUrl,
             x.d.Status == "UnderReview" ? requests.GetValueOrDefault(x.d.Id) : null) with {
                 Origin = podOrigins.ContainsKey(x.d.Id) ? "POD" : "AfterReceipt",
-                LabelCode = podOrigins.ContainsKey(x.d.Id) && x.i.IssueType == "Shortage" ? null : x.i.CartonCodes?.FirstOrDefault() ?? x.l?.QrCode,
+                LabelCode = podOrigins.ContainsKey(x.d.Id) && x.i.IssueType == "Shortage" ? null : x.i.CartonCodes?.FirstOrDefault() ?? x.LabelCode,
                 GoodsCustody = podOrigins.GetValueOrDefault(x.d.Id)?.GoodsCustody,
                 RootSalesOrderId = podOrigins.GetValueOrDefault(x.d.Id)?.RootSalesOrderId,
                 OrderPaymentMethod = x.o.PaymentMethod,
