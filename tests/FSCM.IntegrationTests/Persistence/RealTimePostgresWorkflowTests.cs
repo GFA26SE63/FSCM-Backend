@@ -161,7 +161,7 @@ public sealed class RealTimePostgresWorkflowTests
         {
             (ReceivingReasonSettings.QuarantineReasonKey, ["Damaged packaging", "Packaging damaged", "Bao bì hỏng", "Kiểm lại đạt"]),
             (ReceivingReasonSettings.QuarantineLocationKey, ["RETURN-QA", "EXCHANGE-QA", "KHU-CACH-LY"]),
-            (ReceivingReasonSettings.DiscrepancyReasonKey,
+            (ReceivingReasonSettings.ReturnDiscrepancyReasonKey,
                 ["Only one carton inspected", "One carton still at retailer", "Only one arrived", "Could not collect", "No goods at second attempt"])
         })
             await Call<WarehouseConfigurationService, ConfigurationResult>(s => s.UpdateConfigurationAsync(

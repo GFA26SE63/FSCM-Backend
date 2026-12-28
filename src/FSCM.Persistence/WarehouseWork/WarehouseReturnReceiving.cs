@@ -141,7 +141,7 @@ public sealed partial class WarehouseWorkService
         var quarantine = request.QuarantineQuantity ?? 0;
         if (receivingReasons is not null)
         {
-            var options = await receivingReasons.OptionsAsync(ct);
+            var options = await receivingReasons.ReturnOptionsAsync(ct);
             var hasQuarantine = request.Disposition == QuarantinedReturn || quarantine > 0;
             if ((hasQuarantine && (!options.QuarantineReasons.Any(x => x.Label == note) ||
                                   !options.QuarantineLocations.Any(x => x.Label == location))) ||
@@ -181,7 +181,7 @@ public sealed partial class WarehouseWorkService
         if (request.DiscrepancyReason?.Length > 500)
             throw PickingOperationException.Validation("Lý do chênh lệch tối đa 500 ký tự.");
         if (received < receipt.ExpectedQuantity && receivingReasons is not null &&
-            !(await receivingReasons.OptionsAsync(ct)).DiscrepancyReasons.Any(x => x.Label == request.DiscrepancyReason?.Trim()))
+            !(await receivingReasons.ReturnOptionsAsync(ct)).DiscrepancyReasons.Any(x => x.Label == request.DiscrepancyReason?.Trim()))
             throw PickingOperationException.Validation("Chọn lý do chênh lệch đang dùng trong cấu hình xử lý hàng.");
         if (request.RetryAt.HasValue && (receipt.SourceKind != ClaimReturn || received >= receipt.ExpectedQuantity ||
             request.RetryAt <= clock.GetUtcNow()))

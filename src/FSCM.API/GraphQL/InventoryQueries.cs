@@ -57,7 +57,7 @@ public sealed partial class SystemQuery
     {
         if (CurrentUser.Role(http) is not ("Admin" or "Operator" or "WarehouseKeeper"))
             throw new GraphQLException("Không có quyền xem danh mục nhập trả.");
-        return settings.OptionsAsync(ct);
+        return settings.ReturnOptionsAsync(ct);
     }
 
     [Authorize(Policy = "operation:WarehouseDocuments.DisposeReturn")]
