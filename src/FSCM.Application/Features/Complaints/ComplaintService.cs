@@ -183,6 +183,10 @@ public sealed class ComplaintService(
             ?? throw ImageStorageException.NotFound("Không tìm thấy khiếu nại của bạn.");
         if (ClosedStatuses.Contains(complaint.Status))
             throw ImageStorageException.Validation("Khiếu nại đã có kết quả, không thể bổ sung ảnh.");
+        var maxImages = await store.MaxEvidenceImagesAsync(ct);
+        // shortcut: concurrent uploads can overshoot by one, lock the claim row if the limit must be exact.
+        if ((await store.ListEvidenceAsync(complaintId, ct)).Count >= maxImages)
+            throw ImageStorageException.Validation($"Mỗi khiếu nại được tối đa {maxImages} ảnh bằng chứng.");
 
         var stored = await images.ValidateAndUploadAsync(Category, upload, ct);
         var evidence = new ComplaintEvidence

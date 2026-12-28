@@ -37,6 +37,14 @@ public sealed partial class ShipmentService(
 {
     private static readonly TimeSpan VietnamOffset = TimeSpan.FromHours(7);
 
+    private async Task<int> MaxEvidenceImagesAsync(CancellationToken ct)
+    {
+        var raw = configurationStore is null ? null
+            : (await configurationStore.ListCurrentConfigurationsAsync(ct)).FirstOrDefault(item =>
+                item.ConfigKey == BusinessConfigurationKeys.ComplaintMaxEvidenceImages && item.IsActive)?.ConfigValue;
+        return int.TryParse(raw, out var max) && max > 0 ? max : BusinessConfigurationKeys.DefaultComplaintMaxEvidenceImages;
+    }
+
     public Task<BusyTransportResult> GetBusyTransportAsync(string actorRole, CancellationToken ct, Guid actorId = default)
     {
         return store.ListBusyTransportAsync(ct, actorId, actorRole);
@@ -777,8 +785,8 @@ public sealed partial class ShipmentService(
         var photoUploads = photos?.ToArray() ?? [];
         if (inspection is null && photoUploads.Length > 0)
             throw ShipmentOperationException.Validation("Ảnh cần đi kèm kết quả kiểm hàng POD.");
-        if (photoUploads.Length > 5 || photoUploads.Any(p => p.SizeBytes <= 0 || p.SizeBytes > ImageValidation.MaxBytes || !p.Content.CanSeek))
-            throw ShipmentOperationException.Validation("Chọn tối đa 5 ảnh hợp lệ, mỗi ảnh không quá 10 MB.");
+        if (photoUploads.Any(p => p.SizeBytes <= 0 || p.SizeBytes > ImageValidation.MaxBytes || !p.Content.CanSeek))
+            throw ShipmentOperationException.Validation("Mỗi ảnh phải hợp lệ và không quá 10 MB.");
         var photoDigests = new List<string>();
         foreach (var photo in photoUploads)
         {
@@ -800,6 +808,13 @@ public sealed partial class ShipmentService(
             if (!await store.CanViewOrderAsync(prior.Order.Id, retailerUserId, actorRole, cancellationToken))
                 throw ShipmentOperationException.Forbidden("You cannot confirm this shipment receipt.");
             return ToResult(prior);
+        }
+        // Checked after the replay return so lowering the limit never breaks a retry.
+        if (photoUploads.Length > 0)
+        {
+            var maxPhotos = await MaxEvidenceImagesAsync(cancellationToken);
+            if (photoUploads.Length > maxPhotos)
+                throw ShipmentOperationException.Validation($"Chọn tối đa {maxPhotos} ảnh.");
         }
 
         await store.ExecuteInTransactionAsync(async transactionCancellationToken =>

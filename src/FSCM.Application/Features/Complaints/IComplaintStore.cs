@@ -31,6 +31,8 @@ public interface IComplaintStore
     /// <summary>Removes one evidence record (audited) and returns its blob key, or null when it does not exist.</summary>
     Task<string?> RemoveEvidenceAsync(Guid complaintId, Guid evidenceId, Guid actorUserId, DateTimeOffset now, CancellationToken ct);
     Task AddEvidenceAsync(ComplaintEvidence evidence, CancellationToken ct);
+    Task<int> MaxEvidenceImagesAsync(CancellationToken ct) =>
+        Task.FromResult(WarehouseConfiguration.BusinessConfigurationKeys.DefaultComplaintMaxEvidenceImages);
     Task<IReadOnlyCollection<ComplaintEvidence>> ListEvidenceAsync(Guid complaintId, CancellationToken ct);
     Task<ComplaintEvidence?> FindEvidenceAsync(Guid complaintId, Guid evidenceId, CancellationToken ct);
 }

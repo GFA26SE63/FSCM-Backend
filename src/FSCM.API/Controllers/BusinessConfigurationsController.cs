@@ -39,7 +39,8 @@ public sealed class BusinessConfigurationsController(WarehouseConfigurationServi
                User.HasClaim(FSCM.API.Security.PermissionAuthorizationHandler.GrantClaim, SystemScreenKeys.Config)
             ? all
             : all.Where(item => item.Key is BusinessConfigurationKeys.OrderStepCartons
-                or BusinessConfigurationKeys.DemoFastScanEnabled).ToArray();
+                or BusinessConfigurationKeys.DemoFastScanEnabled
+                or BusinessConfigurationKeys.ComplaintMaxEvidenceImages).ToArray();
     }
 
     [HttpGet("{key}/history")]
