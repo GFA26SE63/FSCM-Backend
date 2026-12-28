@@ -24,6 +24,29 @@ public sealed class WarehouseConfigurationServiceTests
     }
 
     [Fact]
+    public async Task Return_discrepancy_reasons_are_configured_separately_from_factory_receiving()
+    {
+        var f = new Fixture();
+        var settings = new ReceivingReasonSettings(f.Store);
+        var admin = Guid.NewGuid();
+        string[] factoryDefaults = ["Nhà máy giao thiếu", "Nhà máy giao dư", "Thùng hỏng cách ly"];
+        Assert.Equal(["Nhà bán lẻ chưa bàn giao đủ", "Thiếu trong quá trình thu hồi/vận chuyển"],
+            (await settings.ReturnOptionsAsync(default)).DiscrepancyReasons.Select(row => row.Label));
+
+        await f.Service.UpdateConfigurationAsync("receiving.return_discrepancy_reasons",
+            """[{"label":"Khách trả thiếu","enabled":true},{"label":"Lý do đã tắt","enabled":false}]""", admin, default);
+
+        Assert.Equal("Khách trả thiếu", Assert.Single((await settings.ReturnOptionsAsync(default)).DiscrepancyReasons).Label);
+        Assert.Equal(factoryDefaults, (await settings.OptionsAsync(default)).DiscrepancyReasons.Select(row => row.Label));
+        Assert.Equal(2, (await settings.SettingsAsync(default)).ReturnDiscrepancyReasons.Count);
+
+        await f.Service.UpdateConfigurationAsync(ReceivingReasonSettings.DiscrepancyReasonKey, """["Xe nhà máy giao thiếu"]""", admin, default);
+        Assert.Equal("Khách trả thiếu", Assert.Single((await settings.ReturnOptionsAsync(default)).DiscrepancyReasons).Label);
+        await Assert.ThrowsAsync<WarehouseConfigurationOperationException>(() => f.Service.UpdateConfigurationAsync(
+            ReceivingReasonSettings.ReturnDiscrepancyReasonKey, """["Trùng","Trùng"]""", admin, default));
+    }
+
+    [Fact]
     public async Task Allocation_cutoffs_have_server_defaults_and_live_versioned_updates()
     {
         var f = new Fixture();
