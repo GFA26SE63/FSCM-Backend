@@ -7399,6 +7399,35 @@ namespace FSCM.Persistence.Migrations
                     b.ToTable("WAREHOUSE_RETURN_RECEIPT", (string)null);
                 });
 
+            modelBuilder.Entity("FSCM.Domain.Entities.WarehouseReturnSupplement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Number")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("OriginalReceiptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("SupplementReceiptId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SupplementReceiptId")
+                        .IsUnique();
+
+                    b.HasIndex("OriginalReceiptId", "Number")
+                        .IsUnique();
+
+                    b.ToTable("WAREHOUSE_RETURN_SUPPLEMENT", (string)null);
+                });
+
             modelBuilder.Entity("FSCM.Domain.Entities.WarehouseTransfer", b =>
                 {
                     b.Property<Guid>("Id")
@@ -9723,6 +9752,21 @@ namespace FSCM.Persistence.Migrations
                     b.HasOne("FSCM.Domain.Entities.Warehouse", null)
                         .WithMany()
                         .HasForeignKey("WarehouseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FSCM.Domain.Entities.WarehouseReturnSupplement", b =>
+                {
+                    b.HasOne("FSCM.Domain.Entities.WarehouseReturnReceipt", null)
+                        .WithMany()
+                        .HasForeignKey("OriginalReceiptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FSCM.Domain.Entities.WarehouseReturnReceipt", null)
+                        .WithMany()
+                        .HasForeignKey("SupplementReceiptId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
