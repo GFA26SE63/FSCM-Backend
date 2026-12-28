@@ -34,6 +34,8 @@ public sealed record WarehouseReturnResult(Guid Id, string Code, string SourceKi
     /// <summary>When the first part was posted; <c>PostedAt</c> stays empty until collection ends.</summary>
     public DateTimeOffset? FirstPostedAt { get; init; }
     public WarehouseReturnOrigin? Original { get; init; }
+    /// <summary>How an administrator ended a collection that never became complete.</summary>
+    public WarehouseReturnClosure? Closure { get; init; }
     public WarehouseReturnSupplementSummary[] Supplements { get; init; } = [];
 }
 
@@ -196,8 +198,8 @@ public sealed partial class WarehouseWorkService
             throw PickingOperationException.Validation("Lịch thu hồi lại cần ở tương lai và phiếu còn thiếu hàng.");
         if (receipt.SourceKind == ClaimSupplement && received == 0)
             throw PickingOperationException.Validation("Quét ít nhất một thùng trước khi ghi sổ phiếu nhận bổ sung.");
-        // Older apps still send a pickup date. The date is no longer kept, but the request must stay open.
-        var awaiting = receipt.SourceKind == ClaimReturn && received < receipt.ExpectedQuantity && (received > 0 || request.RetryAt.HasValue);
+        // Older apps still send a pickup date, which is no longer kept. A short request always waits for the rest or for an administrator.
+        var awaiting = receipt.SourceKind == ClaimReturn && received < receipt.ExpectedQuantity;
         var inspected = cartons.Where(row => row.Disposition is not null && !row.Posted).ToArray();
         await EnsureClaimCartonSelectionAsync(receipt, inspected, ct);
         var finalized = cartons.Where(row => row.Posted || row.Disposition is null).ToList();

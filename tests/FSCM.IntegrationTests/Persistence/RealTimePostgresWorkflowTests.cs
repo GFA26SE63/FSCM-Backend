@@ -1018,6 +1018,9 @@ public sealed class RealTimePostgresWorkflowTests
             s.CompleteHandlingAsync(createdReturn.Id, op, handling, default)));
         Task<WarehouseReturnResult> OpenSupplement(WarehouseReturnResult original) => Call<WarehouseWorkService, WarehouseReturnResult>(s =>
             s.OpenReturnSupplementAsync(original.Id, new(original.Version), op, SystemRoles.Admin, default));
+        Task<WarehouseReturnResult> CloseCollection(WarehouseReturnResult receipt, string decision, string reason, string? evidence = null) =>
+            Call<WarehouseWorkService, WarehouseReturnResult>(s => s.CloseReturnCollectionAsync(receipt.Id,
+                new(receipt.Version, decision, reason, evidence), op, SystemRoles.Admin, default));
         async Task<WarehouseReturnResult> ReturnReceipt(Guid id) => Assert.Single(
             await Call<WarehouseWorkService, WarehouseReturnResult[]>(s => s.ListReturnsAsync(op, SystemRoles.Admin, default)), row => row.Id == id);
         var cartonReturn = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
@@ -1581,7 +1584,17 @@ public sealed class RealTimePostgresWorkflowTests
                 op, SystemRoles.Operator, default));
             var posted = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.PostReturnAsync(receipt.Id,
                 new(receipt.Version, "Could not collect"), op, SystemRoles.Admin, default));
-            return (approval, posted);
+            Assert.Equal(("AwaitingSupplement", 0m), (posted.Status, posted.ReceivedQuantity));
+            // Receipts posted before collections could be closed ended here, and still use the old decisions.
+            await Db(async db =>
+            {
+                var saved = await db.Set<WarehouseReturnReceipt>().SingleAsync(row => row.Id == posted.Id);
+                saved.Status = "Posted";
+                saved.PostedAt = DateTimeOffset.UtcNow;
+                saved.PostedByUserId = op;
+                await db.SaveChangesAsync();
+            });
+            return (approval, await ReturnReceipt(posted.Id));
         }
 
         var zero = await ZeroExchange("TEM-E2E-ZERO-CLOSE");
@@ -1598,8 +1611,7 @@ public sealed class RealTimePostgresWorkflowTests
         Assert.False(reopenedZero.PhysicalHandlingCompleted);
         var rechecked = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.PostReturnAsync(zero.Receipt.Id,
             new(retryCollection.Version, "No goods at second attempt"), op, SystemRoles.Admin, default));
-        await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.ResolveZeroCollectionAsync(zero.Receipt.Id,
-            new(rechecked.Version, "Close", "Retailer declined further collection", null, null), op, SystemRoles.Admin, default));
+        await CloseCollection(rechecked, "ReceivedQuantity", "Retailer declined further collection");
         var closedZero = await Call<ComplaintService, ComplaintResult>(s => s.GetAsync(zero.Claim.Id, op, SystemRoles.Admin, default));
         Assert.Equal("Resolved", closedZero.Status);
         Assert.Equal("Cancelled", closedZero.ReplacementStatus);
@@ -1766,6 +1778,145 @@ public sealed class RealTimePostgresWorkflowTests
         Assert.Contains(await Call<WarehouseWorkService, ReplacementIssueCandidate[]>(s =>
             s.ListReplacementIssuesAsync(op, SystemRoles.Admin, default)), row => row.ClaimId == splitClaim.Id && row.OutstandingQuantity == 4);
         Assert.False(await SettlementPending());
+
+        // Requests that never become complete are ended by an administrator.
+        async Task<(ComplaintResult Claim, WarehouseReturnResult Receipt)> ShortReturn(string code, decimal approved, decimal received,
+            string? resolution)
+        {
+            await Db(async db =>
+            {
+                var receipt = await db.ReceiptConfirmationRecords.SingleAsync(row => row.ShipmentId == returnTarget.ShipmentId);
+                var line = await db.ReceiptConfirmationItemRecords.SingleAsync(row => row.ReceiptConfirmationId == receipt.Id);
+                var part = await db.ShipmentRecords.SingleAsync(row => row.Id == receipt.ShipmentId);
+                var label = new BatchQrLabel { Id = Guid.NewGuid(), BatchId = line.BatchId, CurrentWarehouseId = part.WarehouseId, QrCode = code,
+                    Quantity = approved, Status = QrLabelStatuses.Delivered, GeneratedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
+                db.BatchQrLabelRecords.Add(label);
+                db.ReceiptConfirmationQrLabelRecords.Add(new ReceiptConfirmationQrLabel { Id = Guid.NewGuid(),
+                    ReceiptConfirmationId = receipt.Id, BatchQrLabelId = label.Id, ScannedAt = DateTimeOffset.UtcNow });
+                db.QrLabelEventRecords.Add(new QrLabelEvent { Id = Guid.NewGuid(), BatchQrLabelId = label.Id, WarehouseId = part.WarehouseId,
+                    PerformedByUserId = retailerUser, OperationKey = code, EventType = QrLabelEventTypes.RetailerReceived,
+                    FromStatus = QrLabelStatuses.InTransit, ToStatus = QrLabelStatuses.Delivered, Quantity = approved,
+                    ReferenceCode = main.OrderCode, OccurredAt = DateTimeOffset.UtcNow });
+                await db.SaveChangesAsync();
+            });
+            var claim = await CreateLegacyClaim(
+                returnRequest with { LabelCode = code, CartonCodes = null, RequestId = Guid.NewGuid(), AffectedQuantity = 1 });
+            await Call<ComplaintService, ComplaintResult>(s => s.ResolveAsync(claim.Id, op,
+                resolution is null ? new("Approved return", true, 1, ExpectedVersion: claim.Version)
+                    : new("Approved exchange", true, 1, ExpectedVersion: claim.Version, ResolutionType: resolution), default));
+            await Db(async db =>
+            {
+                var saved = await db.ReceiptDiscrepancyRecords.SingleAsync(row => row.Id == claim.Id);
+                saved.RequestedQuantity = approved;
+                saved.ApprovedQuantity = approved;
+                foreach (var document in await db.ReturnHandlingDocumentRecords.Where(row => row.ReceiptDiscrepancyId == claim.Id).ToArrayAsync())
+                    document.ApprovedQuantity = approved;
+                await db.SaveChangesAsync();
+            });
+            var opened = await Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+                s.OpenReturnAsync(new("Claim", claim.Id), op, SystemRoles.Operator, default));
+            if (received > 0)
+                opened = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.InspectReturnAsync(opened.Id,
+                    new(opened.Version, code, "Accepted", null, null, Quantity: received), op, SystemRoles.Admin, default));
+            var posted = await PostPart(opened, "Only one arrived");
+            Assert.Equal("AwaitingSupplement", posted.Status);
+            return (await Claim(claim.Id), posted);
+        }
+        Task<ComplaintResult> Claim(Guid id) =>
+            Call<ComplaintService, ComplaintResult>(s => s.GetAsync(id, op, SystemRoles.Admin, default));
+        async Task<ComplaintResult> Settle(Guid claimId)
+        {
+            var pending = Assert.Single(await Call<ComplaintService, PendingComplaintHandling[]>(s => s.ListPendingHandlingAsync(default)),
+                row => row.Id == claimId);
+            await Call<ComplaintService, bool>(async s => { await s.ProcessPendingHandlingAsync(pending, default); return true; });
+            return await Claim(claimId);
+        }
+        async Task<decimal> ToReplace(Guid claimId) => (await Call<WarehouseWorkService, ReplacementIssueCandidate[]>(s =>
+            s.ListReplacementIssuesAsync(op, SystemRoles.Admin, default))).Where(row => row.ClaimId == claimId).Sum(row => row.OutstandingQuantity);
+        async Task<decimal> Restocked(WarehouseReturnResult receipt)
+        {
+            decimal total = 0;
+            await Db(async db => total = await db.InventoryTransactionRecords.Where(row => row.SourceId == receipt.Id)
+                .SumAsync(row => row.PhysicalQuantityDelta));
+            return total;
+        }
+
+        // The fixture order is small: free the claimed cartons again once a scenario has been checked.
+        Task Release(Guid claimId) => Db(async db =>
+        {
+            (await db.ReceiptDiscrepancyRecords.SingleAsync(row => row.Id == claimId)).Status = "Cancelled";
+            await db.SaveChangesAsync();
+        });
+        await Release(splitClaim.Id);
+
+        // Exchange everything although two of four came back; an unposted scan blocks closing.
+        var fullExchange = await ShortReturn("TEM-E2E-CLOSE-FULL", 4, 2, "Replacement");
+        await Assert.ThrowsAsync<PickingOperationException>(() => Call<WarehouseWorkService, WarehouseReturnResult>(s =>
+            s.CloseReturnCollectionAsync(fullExchange.Receipt.Id, new(fullExchange.Receipt.Version, "ApprovedQuantity", "Lost"),
+                op, SystemRoles.WarehouseKeeper, default)));
+        await Assert.ThrowsAsync<PickingOperationException>(() => CloseCollection(fullExchange.Receipt, "ApprovedQuantity", " "));
+        await Assert.ThrowsAsync<PickingOperationException>(() => CloseCollection(fullExchange.Receipt, "Other", "Lost"));
+        var extra = await OpenSupplement(fullExchange.Receipt);
+        var remainingCode = Assert.Single(extra.Cartons, row => row.SourceQrCode == "TEM-E2E-CLOSE-FULL").QrCode;
+        var scanned = await Call<WarehouseWorkService, WarehouseReturnResult>(s => s.InspectReturnAsync(extra.Id,
+            new(extra.Version, remainingCode, "Accepted", null, null, Quantity: 1), op, SystemRoles.Admin, default));
+        var waitingExchange = await ReturnReceipt(fullExchange.Receipt.Id);
+        await Assert.ThrowsAsync<PickingOperationException>(() => CloseCollection(waitingExchange, "ApprovedQuantity", "Lost"));
+        await PostPart(scanned, "Only one arrived");
+        // An empty draft is dropped when the collection is closed.
+        var emptyDraft = await OpenSupplement(await ReturnReceipt(fullExchange.Receipt.Id));
+        waitingExchange = await ReturnReceipt(fullExchange.Receipt.Id);
+        await Assert.ThrowsAsync<PickingOperationException>(() => CloseCollection(fullExchange.Receipt, "ApprovedQuantity", "Lost"));
+        var closures = await Task.WhenAll(Enumerable.Range(0, 2).Select(async _ =>
+        {
+            try { return await CloseCollection(waitingExchange, "ApprovedQuantity", "Lost"); }
+            catch (PickingOperationException) { return null; }
+        }));
+        Assert.NotEmpty(closures.OfType<WarehouseReturnResult>());
+        var closedExchange = await CloseCollection(waitingExchange, "ApprovedQuantity", "Lost");
+        Assert.Equal(("Posted", 3m, 1m), (closedExchange.Status, closedExchange.ReceivedQuantity, closedExchange.RemainingQuantity));
+        Assert.Equal(("ApprovedQuantity", "Lost"), (closedExchange.Closure!.Decision, closedExchange.Closure.Reason));
+        Assert.Equal(1, Assert.Single(closedExchange.Supplements).Number);
+        await Assert.ThrowsAsync<PickingOperationException>(() => CloseCollection(closedExchange, "ReceivedQuantity", "Changed my mind"));
+        await Assert.ThrowsAsync<PickingOperationException>(() => OpenSupplement(closedExchange));
+        await Db(async db =>
+        {
+            Assert.False(await db.Set<WarehouseReturnReceipt>().AnyAsync(row => row.Id == emptyDraft.Id));
+            Assert.Equal(1, await db.AuditLogRecords.CountAsync(row => row.EntityId == closedExchange.Id && row.Action == "CollectionClosed"));
+        });
+        Assert.Equal(3m, (await Settle(fullExchange.Claim.Id)).HandledQuantity);
+        Assert.Equal(4m, await ToReplace(fullExchange.Claim.Id));
+        Assert.Equal(3m, await Restocked(closedExchange) + await Restocked(extra));
+        await Release(fullExchange.Claim.Id);
+
+        var reducedExchange = await ShortReturn("TEM-E2E-CLOSE-REDUCED", 4, 2, "Replacement");
+        await CloseCollection(reducedExchange.Receipt, "ReceivedQuantity", "Retailer keeps the rest");
+        await Settle(reducedExchange.Claim.Id);
+        Assert.Equal(2m, await ToReplace(reducedExchange.Claim.Id));
+        await Release(reducedExchange.Claim.Id);
+
+        // Nothing came back: exchanging anyway needs evidence.
+        var emptyExchange = await ShortReturn("TEM-E2E-CLOSE-EMPTY", 2, 0, "Replacement");
+        await Assert.ThrowsAsync<PickingOperationException>(() => CloseCollection(emptyExchange.Receipt, "ApprovedQuantity", "Damaged on site"));
+        await CloseCollection(emptyExchange.Receipt, "ApprovedQuantity", "Damaged on site", "Biên bản tại cửa hàng");
+        Assert.Equal(0m, (await Settle(emptyExchange.Claim.Id)).HandledQuantity);
+        Assert.Equal(2m, await ToReplace(emptyExchange.Claim.Id));
+        await Release(emptyExchange.Claim.Id);
+
+        // Credits follow the chosen cause, and stock only ever counts what arrived.
+        var keptCredit = await ShortReturn("TEM-E2E-CLOSE-KEPT", 2, 1, null);
+        await CloseCollection(keptCredit.Receipt, "ReceivedQuantity", "Retailer keeps the rest");
+        var keptResult = await Settle(keptCredit.Claim.Id);
+        Assert.Equal(("Resolved", 1m, keptResult.FinalUnitPrice), (keptResult.Status, keptResult.HandledQuantity, keptResult.AdjustmentAmount));
+        var lostCredit = await ShortReturn("TEM-E2E-CLOSE-LOST", 2, 1, null);
+        await Assert.ThrowsAsync<PickingOperationException>(() => CloseCollection(lostCredit.Receipt, "ApprovedQuantity", "Lost in transit"));
+        await CloseCollection(lostCredit.Receipt, "ApprovedQuantity", "Lost in transit", "Biên bản bàn giao");
+        var lostResult = await Settle(lostCredit.Claim.Id);
+        Assert.Equal(("Resolved", 1m, 2 * lostResult.FinalUnitPrice), (lostResult.Status, lostResult.HandledQuantity, lostResult.AdjustmentAmount));
+        Assert.Equal(lostResult.AdjustmentAmount, lostResult.DebtOffsetAmount + lostResult.RefundAmount);
+        Assert.Equal(1m, await Restocked(lostCredit.Receipt));
+        Assert.DoesNotContain(await Call<ComplaintService, PendingComplaintHandling[]>(s => s.ListPendingHandlingAsync(default)),
+            row => row.Id == lostCredit.Claim.Id);
 
         var mixedId = Guid.NewGuid();
         var onVehicleCode = $"MIX-RETURN-{mixedId:N}";

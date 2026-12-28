@@ -112,6 +112,7 @@ public static class ScreenOperationDependencies
         "WarehouseDocuments" when action is "ReportDeliveryLoss" or "ConfirmDeliveryLoss" => ["readiness"],
         "WarehouseDocuments" when action is "IssueRedelivery" or "ListRedeliveryIssues" => ["warehouse-outbound"],
         "WarehouseDocuments" when action == "ResolveZeroCollection" => ["complaints"],
+        "WarehouseDocuments" when action == "CloseReturnCollection" => ["warehouse-inbound", "complaints"],
         "WarehouseDocuments" when action == "IssueReplacement" => ["warehouse-outbound", "mobile-wk-picking"],
         "WarehouseDocuments" when action is "ListReplacementIssues" or "SaveReplacementPicking" => ["warehouse-outbound", "mobile-wk-picking"],
         "WarehouseDocuments" when action == "CloseUndeliveredReturn" => ["warehouse-inbound", "readiness"],

@@ -130,12 +130,15 @@ public sealed partial class WarehouseWorkService
                 link.OriginalReceiptId, link.SupplementReceiptId, link.Number, OriginalCode = original.Code, ClaimId = original.SourceId,
                 supplement.Code, supplement.Status, supplement.ReceivedQuantity, supplement.CreatedAt, supplement.PostedAt
             }).ToArrayAsync(ct);
-        var reasonIds = receipts.Where(row => row.Status == AwaitingSupplement).Select(row => row.Id)
+        var reasonIds = receipts.Where(row => row.SourceKind == ClaimReturn &&
+                (row.Status == AwaitingSupplement || row.Status == "Posted" && row.ReceivedQuantity < row.ExpectedQuantity)).Select(row => row.Id)
             .Concat(links.SelectMany(row => new[] { row.OriginalReceiptId, row.SupplementReceiptId })).Distinct().ToArray();
-        var postings = reasonIds.Length == 0 ? [] : (await db.AuditLogRecords.AsNoTracking()
+        var audits = reasonIds.Length == 0 ? [] : await db.AuditLogRecords.AsNoTracking()
                 .Where(row => row.EntityName == nameof(WarehouseReturnReceipt) && reasonIds.Contains(row.EntityId) &&
-                    (row.Action == "Posted" || row.Action == "PartiallyPosted"))
-                .OrderBy(row => row.CreatedAt).Select(row => new { row.EntityId, row.CreatedAt, row.NewValues }).ToArrayAsync(ct))
+                    (row.Action == "Posted" || row.Action == "PartiallyPosted" || row.Action == CollectionClosed))
+                .OrderBy(row => row.CreatedAt).Select(row => new { row.EntityId, row.Action, row.CreatedAt, row.NewValues }).ToArrayAsync(ct);
+        var closures = audits.Where(row => row.Action == CollectionClosed).ToDictionary(row => row.EntityId, row => Closure(row.NewValues!, row.CreatedAt));
+        var postings = audits.Where(row => row.Action != CollectionClosed)
             .GroupBy(row => row.EntityId).ToDictionary(group => group.Key,
                 group => (At: (DateTimeOffset?)group.First().CreatedAt, Reason: DiscrepancyReason(group.Last().NewValues)));
         var origins = links.ToDictionary(row => row.SupplementReceiptId);
@@ -144,6 +147,7 @@ public sealed partial class WarehouseWorkService
         {
             DiscrepancyReason = postings.GetValueOrDefault(row.Id).Reason,
             FirstPostedAt = postings.GetValueOrDefault(row.Id).At,
+            Closure = closures.GetValueOrDefault(row.Id),
             Original = origins.TryGetValue(row.Id, out var origin)
                 ? new(origin.OriginalReceiptId, origin.OriginalCode, origin.ClaimId, origin.Number) : null,
             Supplements = supplements[row.Id].Select(link => new WarehouseReturnSupplementSummary(link.SupplementReceiptId, link.Code,

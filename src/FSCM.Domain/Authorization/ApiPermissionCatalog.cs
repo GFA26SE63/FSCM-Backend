@@ -354,6 +354,7 @@ public static class ApiPermissionCatalog
         new("WarehouseDocuments", "InspectReturn", "Admin", "WarehouseKeeper"),
         new("WarehouseDocuments", "PostReturn", "Admin", "WarehouseKeeper"),
         new("WarehouseDocuments", "OpenReturnSupplement", "Admin", "WarehouseKeeper"),
+        new("WarehouseDocuments", "CloseReturnCollection", "Admin"),
         new("WarehouseDocuments", "DisposeReturn", "Admin"),
         new("WarehouseDocuments", "ListDocumentQuarantine", "Admin", "WarehouseKeeper"),
         new("WarehouseDocuments", "ResolveDocumentQuarantine", "Admin"),

@@ -27,6 +27,10 @@ public sealed class ReceiptDiscrepancy
     public decimal? ApprovedQuantity { get; set; }
     public decimal? HandledQuantity { get; set; }
     public bool RequiresCollection { get; set; }
+    /// <summary>
+    /// The approved quantity is exchanged or credited although the warehouse received less, or nothing.
+    /// <see cref="HandledQuantity"/> keeps what was actually received.
+    /// </summary>
     public bool ZeroCollectionWaived { get; set; }
     public bool PhysicalHandlingCompleted { get; set; }
     public bool WarehouseReceiptRequired { get; set; }

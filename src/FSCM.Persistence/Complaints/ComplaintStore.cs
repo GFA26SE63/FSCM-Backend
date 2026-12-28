@@ -587,8 +587,10 @@ public sealed partial class ComplaintStore(AppDbContext db) : IComplaintStore
         var billed = allocation?.BillingPricePartsJson == null ? null :
             (await BilledLots(d.SalesOrderId).ToArrayAsync(ct)).SingleOrDefault(l => l.ShipmentId == item.ShipmentId && l.BatchId == item.BatchId)
             ?? throw ComplaintOperationException.Conflict("Không tìm thấy phần hàng đã lập hóa đơn.");
+        // Closing a short collection can still credit everything approved; the received quantity stays as counted.
+        var settledQuantity = d.ZeroCollectionWaived ? d.ApprovedQuantity ?? data.ActualQuantity : data.ActualQuantity;
         item.AdjustmentAmount = d.ApprovedSettlementMethod == "None" ? 0 : billed == null ?
-            Money(data.ActualQuantity * unitPrice) : await InvoiceAdjustmentAsync(billed, data.ActualQuantity, id, ct);
+            Money(settledQuantity * unitPrice) : await InvoiceAdjustmentAsync(billed, settledQuantity, id, ct);
         Audit(actor, "RequestHandlingCompleted", d, d.Status, data.Note, now);
         await db.SaveChangesAsync(ct);
         return await ResultAsync(id, ct);
