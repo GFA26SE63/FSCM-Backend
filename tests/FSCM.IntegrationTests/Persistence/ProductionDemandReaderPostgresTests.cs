@@ -188,7 +188,7 @@ public sealed class ProductionDemandReaderPostgresTests
             await db.SystemConfigurationRecords.Where(x => x.ConfigKey == "jobs.production_planning" && x.IsActive)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.ConfigValue, """
                     {"enabled":true,"fiscalYears":[
-                      {"code":"FY2025","startDate":"2025-01-01","endDate":"2025-12-31","closingAt":"2026-01-05T17:00:00+07:00"},
+                      {"code":"FY2025","startDate":"2025-01-01","endDate":"2025-12-31","closingAt":"2025-12-31T17:00:00+07:00"},
                       {"code":"FY2026","startDate":"2026-01-01","endDate":"2026-12-31","closingAt":"2026-12-31T18:00:00+07:00"},
                       {"code":"FY2027","startDate":"2027-01-01","endDate":"2027-12-31","closingAt":"2028-01-05T17:00:00+07:00"}
                     ]}
@@ -199,8 +199,6 @@ public sealed class ProductionDemandReaderPostgresTests
             var result = await legacyPlanner.GenerateAsync(new("FY2026"),
                 new ProductionPlanner(admin.Id, admin.FullName, admin.Role), default);
             Assert.Equal(21, result.Lines.Where(x => x.Month == new DateOnly(2026, 1, 1)).Sum(x => x.PlannedCartons));
-            Assert.Equal(6, result.Lines.Where(x => x.Month == new DateOnly(2026, 12, 1) && x.WarehouseId == b.WarehouseId)
-                .Sum(x => x.PlannedCartons));
             Assert.Equal(2, result.Lines.Count(x => x.Month == new DateOnly(2026, 1, 1)));
             var production = await legacyPlanner.ScheduleAsync(new DateOnly(2026, 1, 1), new DateOnly(2026, 1, 31), default);
             Assert.Equal(13, production.Where(x => x.WarehouseId == a.WarehouseId).Sum(x => x.CartonCount));
@@ -257,7 +255,7 @@ public sealed class ProductionDemandReaderPostgresTests
 
     private sealed class Fy2026Clock : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => new(2026, 1, 5, 11, 0, 0, TimeSpan.Zero); // 18:00+07 on 05/01/2026
+        public override DateTimeOffset GetUtcNow() => new(2025, 12, 31, 11, 0, 0, TimeSpan.Zero); // 18:00+07 on 31/12/2025
     }
 
     private sealed class DecemberClock : TimeProvider

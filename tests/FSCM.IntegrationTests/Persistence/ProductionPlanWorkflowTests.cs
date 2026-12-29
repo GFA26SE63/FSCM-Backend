@@ -498,9 +498,13 @@ public sealed class ProductionPlanWorkflowTests
             Assert.Equal(rejected.Run.Revision + 1, second.Run.Revision);
             Assert.Equal(34, second.Lines.Single(x => x.Month == jan).SuggestedCartons);
 
+            var secondAnalysis = (await planner.GetFromJsonAsync<ProductionSkuAnalysis>(Analysis(second.Run.Id)))!;
             var revised = await Run(planner, $"{Path}/{second.Run.Id}/adjust", Change(jan, 40));
             var frozen = (await admin.GetFromJsonAsync<ProductionSkuAnalysis>(Analysis(revised.Run.Id)))!;
-            Assert.Equal(analysis.History.SelectMany(x => x.Orders!), frozen.History.SelectMany(x => x.Orders!));
+            Assert.Equal(secondAnalysis.History.SelectMany(x => x.Orders!), frozen.History.SelectMany(x => x.Orders!));
+            Assert.Equal(
+                analysis.History.SelectMany(x => x.Orders!.Select(o => (o.OrderCode, o.AcceptedAt, o.Cartons))),
+                frozen.History.SelectMany(x => x.Orders!.Select(o => (o.OrderCode, o.AcceptedAt, o.Cartons))));
             Assert.Equal(9m, frozen.Lines.Single(x => x.Month == jan).Supply.ClosingStock);
             Assert.Equal(feb, frozen.Lines.Single(x => x.Month == feb).StockAsOf);
             Assert.Equal(9m, frozen.Lines.Single(x => x.Month == feb).Supply.OpeningStock);
