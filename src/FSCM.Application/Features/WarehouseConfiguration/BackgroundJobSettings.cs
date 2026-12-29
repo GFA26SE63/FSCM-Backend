@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace FSCM.Application.Features.WarehouseConfiguration;
 
 public sealed record AllocationRecoverySettings(bool Enabled);
-public sealed record ProductionPlanningSettings(bool Enabled, string Period);
+public sealed record ProductionPlanningSettings(bool Enabled, string Period, int FiscalYearStartMonth = 1);
 public sealed record DateTrackerSettings(bool Enabled, string TimeZone, string RunAtLocalTime);
 public sealed record InventoryOutboxSettings(bool Enabled, int PollIntervalSeconds, int BatchSize);
 public sealed record OrderDeadlineSettings(bool Enabled, int PollIntervalMinutes, int PrepaidPaymentWindowDays);
@@ -36,7 +36,11 @@ public sealed class BackgroundJobSettings(IWarehouseConfigurationStore store)
                     _ = value.Deserialize<AllocationRecoverySettings>(JsonOptions);
                     break;
                 case ProductionPlanningKey:
-                    if (value.Deserialize<ProductionPlanningSettings>(JsonOptions)?.Period is not ("month" or "year"))
+                    var planning = value.Deserialize<ProductionPlanningSettings>(JsonOptions);
+                    if (planning?.Period is not ("month" or "year") || planning.FiscalYearStartMonth is < 1 or > 12)
+                        throw new FormatException();
+                    if (value.TryGetProperty("fiscalYearStartMonth", out var fiscalMonth) &&
+                        (fiscalMonth.ValueKind != JsonValueKind.Number || !fiscalMonth.TryGetInt32(out _)))
                         throw new FormatException();
                     break;
                 case DateTrackerKey:

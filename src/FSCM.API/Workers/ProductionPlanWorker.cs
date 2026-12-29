@@ -11,7 +11,7 @@ public sealed class ProductionPlanWorker(IServiceScopeFactory scopes, TimeProvid
     {
         // Read settings like the other FSCM jobs. Check coverage once per Vietnam
         // day, on startup, or immediately after the period is changed or re-enabled.
-        (DateOnly Day, string Period)? lastCheck = null;
+        (DateOnly Day, string Period, int FiscalYearStartMonth)? lastCheck = null;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15), clock);
         do
         {
@@ -20,7 +20,7 @@ public sealed class ProductionPlanWorker(IServiceScopeFactory scopes, TimeProvid
                 await using var scope = scopes.CreateAsyncScope();
                 var settings = await scope.ServiceProvider.GetRequiredService<BackgroundJobSettings>()
                     .ReadAsync<ProductionPlanningSettings>(BackgroundJobSettings.ProductionPlanningKey, stoppingToken);
-                var current = (ProductionForecast.Today(clock), settings.Period);
+                var current = (ProductionForecast.Today(clock), settings.Period, settings.FiscalYearStartMonth);
                 if (!settings.Enabled) lastCheck = null;
                 else if (lastCheck != current)
                 {

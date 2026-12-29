@@ -84,7 +84,7 @@ public sealed partial class ProductionPlanService
             ShelfLife = inventory.ShelfLife.Where(x => products.Contains(x.Key)).ToDictionary()
         });
         var prior = new List<ProductionSupplyRequest>();
-        var bridge = PriorPeriods(plan, today, overrides, days);
+        var bridge = PriorPeriods(plan, today, overrides, days, options.FiscalYearStartMonth);
         var targets = ProductionForecast.Months(plan);
         var predictions = new Dictionary<ProductionPlanLine, Prediction>();
         foreach (var pair in sales.GroupBy(x => (x.ProductId, x.WarehouseId)))
@@ -138,7 +138,8 @@ public sealed partial class ProductionPlanService
         foreach (var (key, original) in monthly)
         {
             if (original.PlannedCartons == 0 || present.Contains(key)) continue;
-            var reference = plan.HistoryStart.AddMonths(original.Month.Month - 1);
+            var offset = (original.Month.Year - plan.StartDate.Year) * 12 + original.Month.Month - plan.StartDate.Month;
+            var reference = plan.HistoryStart.AddMonths(offset);
             var line = new ProductionPlanLine
             {
                 PlanId = plan.Id, Month = original.Month, HistoryMonth = reference, ProductId = original.ProductId,

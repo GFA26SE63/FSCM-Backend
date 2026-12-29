@@ -24,6 +24,25 @@ public sealed partial class ProductionPlanService
         return ProductionHolidayCalendar.Expand(holidays, disabled, start, end);
     }
 
+    private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+
+    private async Task<int> ReadFiscalYearStartMonthAsync(CancellationToken ct)
+    {
+        var json = await db.SystemConfigurationRecords.AsNoTracking()
+            .Where(x => x.IsActive && x.ConfigKey == BackgroundJobSettings.ProductionPlanningKey)
+            .Select(x => x.ConfigValue)
+            .SingleOrDefaultAsync(ct);
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            var configured = JsonSerializer.Deserialize<ProductionPlanningSettings>(json, WebJson);
+            if (configured?.FiscalYearStartMonth is >= 1 and <= 12) return configured.FiscalYearStartMonth;
+        }
+        return settings?.Value.FiscalYearStartMonth is >= 1 and <= 12 ? settings.Value.FiscalYearStartMonth : 1;
+    }
+
+    public async Task<ProductionPlanSettings> SettingsAsync(CancellationToken ct) =>
+        new(await ReadFiscalYearStartMonthAsync(ct));
+
     public async Task<ProductionPlanDetail> GenerateAsync(GenerateProductionPlan request, ProductionPlanner actor, CancellationToken ct)
     {
         EnsurePlanner(actor);
@@ -33,14 +52,19 @@ public sealed partial class ProductionPlanService
         return await GetAsync(id.Value, ct);
     }
 
-    public Task<Guid?> GenerateNextAsync(string period, CancellationToken ct) =>
-        GenerateCoreAsync(new(period, ProductionForecast.Next(period, Today)), null, ct);
+    public async Task<Guid?> GenerateNextAsync(string period, CancellationToken ct)
+    {
+        var fiscalMonth = await ReadFiscalYearStartMonthAsync(ct);
+        return await GenerateCoreAsync(new(period, ProductionForecast.Next(period, Today, fiscalMonth)), null, ct, fiscalMonth);
+    }
 
-    private Task<Guid?> GenerateCoreAsync(GenerateProductionPlan request, ProductionPlanner? actor, CancellationToken ct)
+    private async Task<Guid?> GenerateCoreAsync(GenerateProductionPlan request, ProductionPlanner? actor, CancellationToken ct,
+        int? configuredFiscalMonth = null)
     {
         var today = Today;
-        var plan = ProductionForecast.Period(request, today);
-        return WriteAsync<Guid?>(async () =>
+        var fiscalMonth = configuredFiscalMonth ?? await ReadFiscalYearStartMonthAsync(ct);
+        var plan = ProductionForecast.Period(request, today, fiscalMonth);
+        return await WriteAsync<Guid?>(async () =>
         {
             if (await Plans.AnyAsync(x => x.Id == plan.Id, ct)) return plan.Id;
             // The scheduler never replaces a manual decision or a proposal under review.
@@ -49,6 +73,7 @@ public sealed partial class ProductionPlanService
                  x.Status == ProductionPlan.Rejected && x.Period == plan.Period), ct))
                 return null;
             var options = (settings?.Value ?? new ProductionPlanningOptions()) with {
+                FiscalYearStartMonth = fiscalMonth,
                 Holidays = await ReadHolidaysAsync(plan.StartDate, plan.EndDate, ct)
             };
             var lines = options.Enabled

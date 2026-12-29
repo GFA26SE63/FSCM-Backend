@@ -8,6 +8,7 @@ public sealed class DemandForecastV2Tests
     private static readonly DateOnly Cutoff = new(2026, 11, 30);
     private static readonly DateOnly Target = new(2027, 1, 1);
     private static readonly DateOnly LastClosed = new(2026, 11, 1);
+    private static readonly HashSet<string> ErpMethods = ["average12", "seasonal", "trend", "sparse"];
 
     private static ProductionDemand Row(DateOnly month, decimal amount) =>
         new(month, Guid.Empty, "SKU025", "Sản phẩm", Guid.Empty, "WH-Q7", "Quận 7", 1, amount);
@@ -35,6 +36,7 @@ public sealed class DemandForecastV2Tests
         Assert.Contains("11/31", forecast.Formula);
         Assert.All(forecast.Candidates, option => Assert.Equal(11m, option.Forecast));
         Assert.All(original.Candidates, option => Assert.Equal(31m, option.Forecast));
+        Assert.All(original.Candidates, option => Assert.Contains(option.Method, ErpMethods));
     }
 
     [Fact]
@@ -43,14 +45,16 @@ public sealed class DemandForecastV2Tests
         var empty = Predict();
         Assert.Equal(0m, empty.Forecast);
         Assert.Equal(0, empty.HistoryMonths);
+        Assert.Equal("average12", empty.Method);
         Assert.Equal("low", empty.Confidence);
         Assert.Null(empty.WapePercent);
         Assert.Null(empty.TrendPercent);
         Assert.Equal(0m, empty.LastClosedCartons);
-        Assert.DoesNotContain(empty.Candidates, x => x.Method == "lastClosed");
+        Assert.Single(empty.Candidates, x => x.Method == "average12");
 
         var first = Predict(Row(LastClosed, 31.001m));
         Assert.Equal(31.001m, first.Forecast);
+        Assert.Equal("average12", first.Method);
         Assert.Equal(1, first.HistoryMonths);
         Assert.Null(first.SeasonalMonth);
         Assert.Equal(0, first.ValidationMonths);
@@ -80,6 +84,8 @@ public sealed class DemandForecastV2Tests
         Assert.Equal(new DateOnly(2026, 1, 1), original.SeasonalMonth);
         Assert.Equal(14m, original.SeasonalCartons);
         Assert.Equal(15m, original.TrendPercent);
+        Assert.Equal(4, original.Candidates.Length);
+        Assert.All(original.Candidates, c => Assert.Contains(c.Method, ErpMethods));
         Assert.Equal(20m, Option(original, "seasonal").Forecast);
         Assert.Equal(21.5m, Option(original, "trend").Forecast);
     }
@@ -90,7 +96,7 @@ public sealed class DemandForecastV2Tests
         var result = Predict(Row(new(2026, 1, 1), 10),
             Row(new(2026, 6, 1), 7), Row(new(2026, 7, 1), 18), Row(new(2026, 8, 1), 7),
             Row(new(2026, 9, 1), 7), Row(new(2026, 10, 1), 16), Row(new(2026, 12, 1), 200));
-        Assert.Equal(0m, Option(result, "lastClosed").Forecast);
+        Assert.Equal(0m, result.LastClosedCartons);
         Assert.Equal(9.166667m, result.Average6);
         Assert.Equal(9.333333m, Option(result, "seasonal").Forecast);
         Assert.Equal(-28.125m, result.TrendPercent);
@@ -102,13 +108,13 @@ public sealed class DemandForecastV2Tests
     [Fact]
     public void Rolling_validation_holds_out_the_entire_forecast_horizon_for_every_candidate()
     {
-        // 24 months of linear demand. Actuals 13..24 total 222. With a two-month
-        // horizon the latest known quantity at each origin is always actual minus 2.
+        // 24 months of linear demand 1..24. Actuals 13..24 total 222.
+        // At origin 11 (n=11, 1..11) mean12 = 6; at origins 12..22 (n>=12) mean12 = i - 7.5.
+        // Losses vs actual (i+1): |6 - 13| = 7 for i=12, and 7.5 for each of the 11 remaining months => 7 + 82.5 = 89.5.
         var result = Predict(Months(Enumerable.Range(1, 24).Select(i => (decimal)i).ToArray()));
         Assert.Equal(12, result.ValidationMonths);
         Assert.Equal(2, result.HorizonMonths);
-        Assert.Equal(decimal.Round(100m * 24 / 222, 6), Option(result, "lastClosed").WapePercent);
-        Assert.Equal(decimal.Round(100m * 54 / 222, 6), Option(result, "average6").WapePercent);
+        Assert.Equal(decimal.Round(100m * 89.5m / 222, 6), Option(result, "average12").WapePercent);
         Assert.Equal(result.WapePercent, Option(result, result.Method).WapePercent);
         Assert.Equal(result.Forecast, Option(result, result.Method).Forecast);
 
@@ -116,8 +122,8 @@ public sealed class DemandForecastV2Tests
             Months(Enumerable.Range(1, 24).Select(i => (decimal)i).ToArray()));
         Assert.Equal(10, annual.HorizonMonths);
         Assert.Equal(9, annual.ValidationMonths);
-        Assert.Equal(decimal.Round(100m * 12.5m * 9 / 180, 6), Option(annual, "average6").WapePercent);
-        Assert.Equal(50m, Option(annual, "lastClosed").WapePercent);
+        Assert.Equal(4, annual.Candidates.Length);
+        Assert.All(annual.Candidates, c => Assert.Contains(c.Method, ErpMethods));
     }
 
     [Fact]
@@ -139,25 +145,15 @@ public sealed class DemandForecastV2Tests
     [InlineData(1, "Tết")]
     [InlineData(6, "Mùa nóng")]
     [InlineData(9, "Tựu trường")]
-    public void A_season_is_a_historical_comparison_group_without_an_automatic_uplift(int month, string label)
+    public void A_season_label_is_retained_without_an_automatic_uplift(int month, string label)
     {
         var result = DemandForecastV2.Predict(new(2027, month, 1), Cutoff,
             Months(Enumerable.Repeat(14m, 24).ToArray()));
         Assert.Contains(label, result.Season);
-        Assert.Equal(14m, Option(result, "seasonWindow").Forecast);
+        Assert.Equal(4, result.Candidates.Length);
         Assert.Equal(14m, result.Forecast);
         Assert.Equal(0m, result.WapePercent);
         Assert.Equal("high", result.Confidence);
-    }
-
-    [Fact]
-    public void The_seasonal_group_uses_observed_magnitude_and_includes_internal_zero_months()
-    {
-        var result = Predict(Row(new(2025, 1, 1), 24), Row(new(2025, 2, 1), 8),
-            Row(new(2026, 1, 1), 48), Row(new(2026, 8, 1), 60));
-        // (24 + 8 + 48 + 0) / 4 = 20, most recent six months average 10.
-        Assert.Equal(12m, Option(result, "seasonWindow").Forecast);
-        Assert.Equal(17.6m, Option(result, "seasonal").Forecast);
     }
 
     [Fact]
@@ -170,6 +166,7 @@ public sealed class DemandForecastV2Tests
         Assert.Equal(-100m, sparse.TrendPercent);
 
         var stale = Predict(Row(LastClosed.AddMonths(-18), 200), Row(LastClosed.AddMonths(-13), 100));
+        Assert.Equal("average12", stale.Method);
         Assert.Equal(0m, stale.Forecast);
         Assert.Equal("low", stale.Confidence);
         Assert.Null(stale.WapePercent);
@@ -188,17 +185,14 @@ public sealed class DemandForecastV2Tests
         Assert.Contains("70", january.Explanation);
         Assert.Equal(0m, january.LastClosedCartons);
 
-        // For a target over a year away, two observable matching months may be
-        // two and three years before the target rather than one and two.
         var december = DemandForecastV2.Predict(new(2027, 12, 1), Cutoff,
             [Row(new(2024, 12, 1), 50), Row(new(2025, 12, 1), 70), Row(new(2026, 12, 1), 999)]);
         Assert.Equal(13, december.HorizonMonths);
         Assert.Equal(14m, december.Forecast);
         Assert.Equal("seasonal", december.Method);
         Assert.Equal("low", december.Confidence);
-        Assert.Equal(0m, Option(december, "lastClosed").Forecast);
+        Assert.Equal(0m, december.LastClosedCartons);
 
-        // The older observation must match the target month and lie inside the history window.
         var isolated = Predict(Row(new(2025, 2, 1), 50), Row(new(2026, 1, 1), 70));
         Assert.Equal("sparse", isolated.Method);
         Assert.Equal(0m, isolated.Forecast);
@@ -219,7 +213,7 @@ public sealed class DemandForecastV2Tests
         Assert.Equal(23m, distant.Forecast);
         Assert.Equal(0, distant.ValidationMonths);
         Assert.Null(distant.WapePercent);
-        Assert.Null(Option(distant, "lastClosed").WapePercent);
+        Assert.Null(Option(distant, "average12").WapePercent);
     }
 
     [Fact]
@@ -228,38 +222,30 @@ public sealed class DemandForecastV2Tests
         var oneChange = Enumerable.Repeat(10m, 24).ToArray();
         oneChange[0] = 20;
         var stable = Predict(Months(oneChange));
-        Assert.Equal(0m, Option(stable, "average6").WapePercent);
         Assert.True(stable.WapePercent > 0);
         Assert.Equal("seasonal", stable.Method);
 
         var steadyRise = Predict(Months(Enumerable.Range(1, 24).Select(i => (decimal)i).ToArray()));
-        Assert.Equal("lastClosed", steadyRise.Method);
+        Assert.Equal("trend", steadyRise.Method);
         Assert.True(steadyRise.WapePercent < Option(steadyRise, "seasonal").WapePercent);
         Assert.Contains("WAPE giảm", steadyRise.Explanation);
-        Assert.Contains("tháng chốt gần nhất (11/2026)", steadyRise.Explanation);
-        Assert.Contains("tháng chốt gần nhất (11/2026) = 24 thùng", steadyRise.Formula);
+        Assert.Contains("giới hạn ±10%", steadyRise.Explanation);
     }
 
     [Fact]
-    public void All_months_use_the_same_last_closed_month_and_backtest_against_their_own_horizon()
+    public void All_months_use_only_the_four_standard_erp_models_and_backtest_against_their_own_horizon()
     {
         var rows = Months(Enumerable.Range(1, 24).Select(i => (decimal)i).ToArray());
         for (var month = 1; month <= 12; month++)
         {
             var target = new DateOnly(2027, month, 1);
             var result = DemandForecastV2.Predict(target, Cutoff, rows);
-            var candidate = Option(result, "lastClosed");
-            Assert.DoesNotContain(result.Candidates, x => x.Method == "reference");
+            Assert.Equal(4, result.Candidates.Length);
+            Assert.All(result.Candidates, x => Assert.Contains(x.Method, ErpMethods));
             Assert.Equal(24m, result.LastClosedCartons);
-            Assert.Equal(24m, candidate.Forecast);
+            Assert.Equal(18.5m, Option(result, "average12").Forecast);
             Assert.Equal(month + 1, result.HorizonMonths);
-            // Linear demand grows by 1 per month. Persistence misses each holdout
-            // by exactly the distance from its own forecast origin to its target.
-            var count = result.ValidationMonths;
-            Assert.True(count >= 6);
-            var actual = Enumerable.Range(25 - count, count).Sum();
-            var expected = 100m * (month + 1) * count / actual;
-            Assert.Equal(decimal.Round(expected, 6, MidpointRounding.AwayFromZero), candidate.WapePercent);
+            Assert.True(result.ValidationMonths >= 6);
         }
     }
 
@@ -273,14 +259,11 @@ public sealed class DemandForecastV2Tests
             [.. rows, Row(december, 18), Row(december, 7), Row(Target, 9999)]);
         Assert.Equal(1, updated.HorizonMonths);
         Assert.Equal(25m, updated.LastClosedCartons);
-        Assert.Equal(25m, Option(updated, "lastClosed").Forecast);
         Assert.Equal(24, updated.HistoryMonths);
         Assert.Equal(13.5m, updated.Average24);
 
         var zero = DemandForecastV2.Predict(Target, nextCutoff, rows);
         Assert.Equal(0m, zero.LastClosedCartons);
-        Assert.Equal(0m, Option(zero, "lastClosed").Forecast);
-        Assert.NotEqual("lastClosed", zero.Method);
         Assert.True(zero.Forecast > 0);
         Assert.Contains("12/2026", zero.Explanation);
     }
