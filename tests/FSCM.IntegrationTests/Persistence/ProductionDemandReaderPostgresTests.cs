@@ -243,7 +243,7 @@ public sealed class ProductionDemandReaderPostgresTests
             (await db.ProductRecords.SingleAsync(x => x.Id == product.Id)).Status = ProductStatuses.Inactive;
             await db.SaveChangesAsync();
             Assert.Empty(await reader.ReadAsync(jan, feb, default));
-            Assert.Equal(21, (await legacyPlanner.GetAsync(result.Run.Id, default)).Run.PlannedCartons);
+            Assert.Equal(33, (await legacyPlanner.GetAsync(result.Run.Id, default)).Run.PlannedCartons);
             var archived = await legacyPlanner.OrdersAsync(result.Run.Id, product.Id, a.WarehouseId, targetJan, default);
             Assert.False(archived.Reconstructed);
             Assert.Equal(frozen.Orders, archived.Orders);

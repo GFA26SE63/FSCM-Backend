@@ -532,7 +532,8 @@ public sealed class ProductionPlanWorkflowTests
             Assert.Equal(HttpStatusCode.Conflict, (await planner.PostAsJsonAsync(Path, new GenerateProductionPlan("FY2028"))).StatusCode);
 
             var waiting = await Run(planner, $"{Path}/{approved.Run.Id}/adjust", Change(feb, 38));
-            var newer = await Run(planner, $"{Path}/{approved.Run.Id}/adjust", Change(jan, 39));
+            Assert.Equal(HttpStatusCode.Conflict, (await planner.PostAsJsonAsync($"{Path}/{approved.Run.Id}/adjust", Change(jan, 39))).StatusCode);
+            var newer = await Run(planner, $"{Path}/{waiting.Run.Id}/adjust", Change(jan, 39));
             await Run(admin, $"{Path}/{newer.Run.Id}/approve", new { });
             Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync($"{Path}/{waiting.Run.Id}/approve", new { })).StatusCode);
         }
