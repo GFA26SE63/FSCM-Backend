@@ -20,6 +20,14 @@ public sealed class ProductionPlansController(ProductionPlanService service) : C
         return service.ListAsync(ct);
     }
 
+    [ActionName(nameof(List))]
+    [HttpGet("settings")]
+    public Task<ProductionPlanSettings> Settings(CancellationToken ct)
+    {
+        Actor();
+        return service.SettingsAsync(ct);
+    }
+
     [HttpGet("{id:guid}")]
     public Task<ProductionPlanDetail> Get(Guid id, CancellationToken ct)
     {

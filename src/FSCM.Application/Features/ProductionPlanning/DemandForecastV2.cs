@@ -12,7 +12,7 @@ public sealed record ForecastResult(
     int ValidationMonths, decimal? WapePercent, string Confidence, ForecastCandidate[] Candidates,
     decimal? MonthlyForecast = null);
 
-/// <summary>One SKU at one warehouse. No stock, production constraints or rounding to cartons here.</summary>
+/// <summary>One SKU at one warehouse. Four standard ERP model families: Moving Average (average12), Seasonal, Damped Trend, and Intermittent (sparse).</summary>
 public static class DemandForecastV2
 {
     private const int MaxHistory = 24;
@@ -49,19 +49,16 @@ public static class DemandForecastV2
             return new ForecastCandidate(o.Key, Round(o.Value), wape);
         }).ToArray();
 
-        // Avoid erasing ongoing sales solely because the last closed month was empty.
         // Prefer the more stable method on ties. Unscored methods never win on a spurious 0%.
-        var best = candidates.Where(c => c.WapePercent.HasValue &&
-                !(c.Method == "lastClosed" && c.Forecast == 0 && final.Mean6 > 0))
-            .MinBy(c => c.WapePercent);
+        var best = candidates.Where(c => c.WapePercent.HasValue).MinBy(c => c.WapePercent);
         var quiet = final.Mean12 == 0;
         var sparse = length >= 6 && final.Active * 2 <= length;
         var insufficient = best is null || final.Active < 3;
-        // Keep the seasonal blend (or the recent average) when the benefit of switching
+        // Keep the seasonal blend (or the moving average) when the benefit of switching
         // is within one standard error of the paired monthly error differences.
         var baseline = final.Baseline;
         var switchMethod = best is not null && !insufficient && validation.Improves(best.Method, baseline);
-        var method = quiet ? "average6" :
+        var method = quiet ? "average12" :
             insufficient && sparse ? "sparse" :
             switchMethod ? best!.Method : baseline;
         // A six-month frequency of zero can hide an annual order. Require purchases
@@ -73,7 +70,8 @@ public static class DemandForecastV2
         var confidence = insufficient || sparse || quiet || validation.Count < 6 ||
                          horizon > 12 || selected.WapePercent is null or > 50
             ? "low" : selected.WapePercent <= 20 && length >= 18 ? "high" : "medium";
-        var baseName = baseline == "seasonal" ? "trung bình 6 tháng kết hợp cùng kỳ" : "trung bình 6 tháng";
+        var baseName = baseline == "seasonal" ? "trung bình 6 tháng kết hợp cùng kỳ" :
+            $"trung bình {Math.Min(Math.Max(length, 1), 12)} tháng";
         var reason = length == 0 ? "Chưa có lịch sử phân bổ." :
             quiet ? $"Không có thùng được phân bổ trong {Math.Min(12, length)} tháng gần nhất." :
             recurring ? $"Không có đơn trong 6 tháng gần nhất. Cùng tháng của hai năm liên tiếp có " +
@@ -86,14 +84,12 @@ public static class DemandForecastV2
                 $"Giữ {baseName} vì chưa có phương án giảm sai số vượt một sai số chuẩn.");
         if (method == "trend")
             reason += " Áp dụng một nửa mức thay đổi giữa hai giai đoạn 3 tháng gần nhất, giới hạn ±10%.";
-        if (method == "lastClosed")
-            reason += $" Dùng lượng phân bổ của tháng chốt gần nhất ({cutoff:MM/yyyy}) làm dự báo.";
-        else if (final.LastClosed == 0 && final.Mean6 > 0)
+        if (final.LastClosed == 0 && final.Mean6 > 0)
             reason += $" Tháng chốt gần nhất ({cutoff:MM/yyyy}) không có đơn nhưng các tháng gần đây vẫn có nhu cầu, " +
                       "nên không lấy mức 0 của tháng này làm dự báo.";
         if (sparse) reason += $" Nhu cầu gián đoạn, chỉ {final.Active}/{length} tháng có phân bổ.";
         if (confidence == "low") reason += " Cần rà soát trước khi công bố.";
-        return new(selected.Forecast, method, Formula(method, final, length, cutoff), reason,
+        return new(selected.Forecast, method, Formula(method, final, length), reason,
             length, final.Active, horizon, Round(final.Mean6), Round(final.Mean12), Round(final.Mean24),
             final.Trend is decimal trend ? Round(100 * trend) : null, final.LastClosed,
             final.SeasonalMonth, final.Seasonal, final.Season, validation.Count,
@@ -106,18 +102,17 @@ public static class DemandForecastV2
 
     private sealed record EstimateSet(
         Dictionary<string, decimal> Options, int Active, decimal Mean6, decimal Mean12, decimal Mean24,
-        DateOnly? SeasonalMonth, decimal? Seasonal, decimal? PreviousSeasonal, string? Season,
-        decimal? WindowMean, int WindowCount, decimal? Trend, decimal Adjustment, int Active6, int Active12)
+        decimal LastClosed, DateOnly? SeasonalMonth, decimal? Seasonal, decimal? PreviousSeasonal, string? Season,
+        decimal? Trend, decimal Adjustment, int Active6, int Active12)
     {
-        public decimal LastClosed => Options.GetValueOrDefault("lastClosed");
-        public string Baseline => Options.ContainsKey("seasonal") ? "seasonal" : "average6";
+        public string Baseline => Options.ContainsKey("seasonal") ? "seasonal" : "average12";
     }
 
     private static EstimateSet Estimate(ReadOnlySpan<decimal> values, DateOnly target, int horizon)
     {
         var n = values.Length;
-        decimal total = 0, sum12 = 0, sum6 = 0, sum3 = 0, window = 0;
-        int active = 0, active12 = 0, active6 = 0, windowCount = 0;
+        decimal total = 0, sum12 = 0, sum6 = 0, sum3 = 0;
+        int active = 0, active12 = 0, active6 = 0;
         var season = Season(target.Month);
         for (var age = 0; age < n; age++)
         {
@@ -127,14 +122,6 @@ public static class DemandForecastV2
             if (age < 12) { sum12 += x; if (x > 0) active12++; }
             if (age < 6) { sum6 += x; if (x > 0) active6++; }
             if (age < 3) sum3 += x;
-            // A calendar window is a comparison group, never a predefined uplift.
-            // Exclude the target year's partial season when projecting its remaining months.
-            var when = target.AddMonths(-horizon - age);
-            if (season is not null && when.Year < target.Year && Season(when.Month) == season)
-            {
-                window += x;
-                windowCount++;
-            }
         }
         var mean6 = sum6 / Math.Max(1, Math.Min(n, 6));
         var mean12 = sum12 / Math.Max(1, Math.Min(n, 12));
@@ -146,25 +133,20 @@ public static class DemandForecastV2
         var seasonalLag = (horizon + 11) / 12 * 12;
         var seasonIndex = n - 1 + horizon - seasonalLag;
         decimal? same = seasonIndex >= 0 ? values[seasonIndex] : null;
-        decimal? windowMean = windowCount > 0 ? window / windowCount : null;
-        var blended = same.HasValue ? .8m * mean6 + .2m * same.Value : mean6;
+        var blended = same.HasValue ? .8m * mean6 + .2m * same.Value : mean12;
         var options = new Dictionary<string, decimal>();
         if (same.HasValue && n >= 6) options.Add("seasonal", blended);
-        options.Add("average6", mean6);
+        options.Add("average12", mean12);
         if (n >= 6)
         {
-            options.Add("average12", mean12);
-            options.Add("average24", mean24);
             options.Add("trend", blended * (1 + adjustment));
             // Estimated frequency in six months × mean volume per active month in up to twelve.
             options.Add("sparse", active12 == 0 ? 0 : active6 * sum12 / (6 * active12));
-            if (windowMean.HasValue) options.Add("seasonWindow", .8m * mean6 + .2m * windowMean.Value);
         }
-        // Every validation slice ends at its own origin, including a trailing zero.
-        if (n > 0) options.Add("lastClosed", values[^1]);
-        return new(options, active, mean6, mean12, mean24,
+        var lastClosed = n > 0 ? values[^1] : 0m;
+        return new(options, active, mean6, mean12, mean24, lastClosed,
             same.HasValue ? target.AddMonths(-seasonalLag) : null, same, seasonIndex >= 12 ? values[seasonIndex - 12] : null, season,
-            windowMean, windowCount, trend, adjustment, active6, active12);
+            trend, adjustment, active6, active12);
     }
 
     private static string? Season(int month) => month switch
@@ -210,9 +192,7 @@ public static class DemandForecastV2
             foreach (var method in methods)
             {
                 if (!errors.ContainsKey(method)) continue;
-                // Outside the named seasons, this strategy reverts to a normal seasonal blend.
-                var key = method == "seasonWindow" && estimate.Season is null ? "seasonal" : method;
-                if (estimate.Options.TryGetValue(key, out var forecast))
+                if (estimate.Options.TryGetValue(method, out var forecast))
                 {
                     var loss = Math.Abs(forecast - values[i]);
                     errors[method] += loss;
@@ -225,24 +205,22 @@ public static class DemandForecastV2
         return actual == 0 ? new(0, 0, [], []) : new(n - first, actual, errors, squares);
     }
 
-    private static string Formula(string method, EstimateSet x, int n, DateOnly cutoff)
+    private static string Formula(string method, EstimateSet x, int n)
     {
+        var window12 = Math.Min(n, 12);
+        var avg12 = $"{Qty(x.Mean12 * window12)} thùng ÷ {window12} tháng";
         var recent = $"TB {Math.Min(n, 6)} tháng";
         var blend = x.Seasonal.HasValue
             ? $"80% × {Qty(x.Mean6)} ({recent}) + 20% × {Qty(x.Seasonal.Value)} ({x.SeasonalMonth:MM/yyyy})"
-            : $"{Qty(x.Mean6)} ({recent})";
+            : avg12;
         var sign = x.Adjustment < 0 ? "−" : "+";
         var calculation = method switch
         {
-            "lastClosed" => $"Phân bổ hợp lệ tháng chốt gần nhất ({cutoff:MM/yyyy})",
-            "average6" when n == 0 => "Không có lịch sử hợp lệ",
-            "average6" => $"{Qty(x.Mean6 * Math.Min(n, 6))} thùng ÷ {Math.Min(n, 6)} tháng",
-            "average12" => $"{Qty(x.Mean12 * Math.Min(n, 12))} thùng ÷ {Math.Min(n, 12)} tháng",
-            "average24" => $"{Qty(x.Mean24 * n)} thùng ÷ {n} tháng",
+            "average12" when n == 0 => "Không có lịch sử hợp lệ",
+            "average12" => avg12,
             "seasonal" => blend,
-            "seasonWindow" => $"80% × {Qty(x.Mean6)} ({recent}) + 20% × {Qty(x.WindowMean!.Value)} (TB {x.WindowCount} tháng cùng mùa)",
             "trend" => $"({blend}) × (1 {sign} {Qty(Math.Abs(x.Adjustment) * 100)}%)",
-            "sparse" => $"{x.Active6}/6 tháng có mua × {Qty(x.Active12 > 0 ? x.Mean12 * Math.Min(n, 12) / x.Active12 : 0)} thùng/tháng có mua (trong {Math.Min(n, 12)} tháng)",
+            "sparse" => $"{x.Active6}/6 tháng có mua × {Qty(x.Active12 > 0 ? x.Mean12 * window12 / x.Active12 : 0)} thùng/tháng có mua (trong {window12} tháng)",
             _ => throw new ArgumentOutOfRangeException(nameof(method))
         };
         return $"{calculation} = {Qty(x.Options[method])} thùng";

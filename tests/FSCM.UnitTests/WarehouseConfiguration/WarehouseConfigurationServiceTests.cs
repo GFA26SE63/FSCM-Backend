@@ -175,6 +175,9 @@ public sealed class WarehouseConfigurationServiceTests
     [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true,"period":"week"}""")]
     [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true}""")]
     [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"period":"year"}""")]
+    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true,"period":"year","fiscalYearStartMonth":0}""")]
+    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true,"period":"year","fiscalYearStartMonth":13}""")]
+    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true,"period":"year","fiscalYearStartMonth":"4"}""")]
     public async Task Invalid_job_settings_are_rejected_before_any_version_is_written(string key, string json)
     {
         var fixture = new Fixture();
@@ -194,7 +197,9 @@ public sealed class WarehouseConfigurationServiceTests
         await fixture.Service.UpdateConfigurationAsync(key, """{"enabled":true,"period":"month"}""", Guid.NewGuid(), default);
         Assert.Equal(new ProductionPlanningSettings(true, "month"), await reader.ReadAsync<ProductionPlanningSettings>(key, default));
         await fixture.Service.UpdateConfigurationAsync(key, """{"enabled":false,"period":"year"}""", Guid.NewGuid(), default);
-        Assert.Equal(new ProductionPlanningSettings(false, "year"), await reader.ReadAsync<ProductionPlanningSettings>(key, default));
+        Assert.Equal(new ProductionPlanningSettings(false, "year", 1), await reader.ReadAsync<ProductionPlanningSettings>(key, default));
+        await fixture.Service.UpdateConfigurationAsync(key, """{"enabled":true,"period":"year","fiscalYearStartMonth":4}""", Guid.NewGuid(), default);
+        Assert.Equal(new ProductionPlanningSettings(true, "year", 4), await reader.ReadAsync<ProductionPlanningSettings>(key, default));
     }
 
     [Fact]

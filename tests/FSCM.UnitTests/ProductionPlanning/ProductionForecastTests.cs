@@ -107,6 +107,36 @@ public sealed class ProductionForecastTests
         Assert.Equal(new DateOnly(2028, 12, 31), year.EndDate);
     }
 
+    [Fact]
+    public void Fiscal_year_configuration_aligns_next_annual_period_and_last_closed_fiscal_year()
+    {
+        // April–March fiscal year (month = 4).
+        var decToday = new DateOnly(2026, 12, 28);
+        Assert.Equal(new DateOnly(2027, 4, 1), ProductionForecast.Next("year", decToday, fiscalYearStartMonth: 4));
+        var fyFromDec = ProductionForecast.Period(new("year", new(2027, 4, 1)), decToday, fiscalYearStartMonth: 4);
+        Assert.Equal((new DateOnly(2027, 4, 1), new DateOnly(2028, 3, 31)), (fyFromDec.StartDate, fyFromDec.EndDate));
+        Assert.Equal((new DateOnly(2025, 4, 1), new DateOnly(2026, 3, 31)), (fyFromDec.HistoryStart, fyFromDec.HistoryEnd));
+        Assert.Equal(12, ProductionForecast.Months(fyFromDec).Length);
+
+        // In February 2027, FY 2027-04-01 has still not started, while FY 2026-04..2027-03 is not yet closed.
+        var febToday = new DateOnly(2027, 2, 15);
+        Assert.Equal(new DateOnly(2027, 4, 1), ProductionForecast.Next("year", febToday, fiscalYearStartMonth: 4));
+        var fyFromFeb = ProductionForecast.Period(new("year", new(2027, 4, 1)), febToday, fiscalYearStartMonth: 4);
+        Assert.Equal((new DateOnly(2025, 4, 1), new DateOnly(2026, 3, 31)), (fyFromFeb.HistoryStart, fyFromFeb.HistoryEnd));
+
+        // Once April 2027 begins, the next unstarted fiscal year is 2028-04-01 and 2026-04..2027-03 is closed.
+        var aprToday = new DateOnly(2027, 4, 1);
+        Assert.Equal(new DateOnly(2028, 4, 1), ProductionForecast.Next("year", aprToday, fiscalYearStartMonth: 4));
+        var fyFromApr = ProductionForecast.Period(new("year", new(2028, 4, 1)), aprToday, fiscalYearStartMonth: 4);
+        Assert.Equal((new DateOnly(2026, 4, 1), new DateOnly(2027, 3, 31)), (fyFromApr.HistoryStart, fyFromApr.HistoryEnd));
+
+        // Reject calendar January start when fiscal year starts in April, and reject out-of-range fiscal months.
+        Assert.Throws<InventoryOperationException>(() =>
+            ProductionForecast.Period(new("year", new(2028, 1, 1)), decToday, fiscalYearStartMonth: 4));
+        Assert.Throws<InventoryOperationException>(() =>
+            ProductionForecast.Period(new("year", new(2027, 4, 1)), decToday, fiscalYearStartMonth: 13));
+    }
+
     [Theory]
     [InlineData("week", "2028-01-01", "2027-11-01")]
     [InlineData("month", "2027-12-01", "2027-11-01")]

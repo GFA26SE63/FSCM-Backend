@@ -40,14 +40,14 @@ public sealed partial class ProductionPlanService
     // Outside the target year, honour existing commitments without inventing entire years
     // of production. ProductionSupply accounts for consumption during uncovered gaps.
     private static DateOnly[] PriorPeriods(ProductionPlan plan, DateOnly today, Dictionary<DateOnly, Guid> versions,
-        Dictionary<DateOnly, Guid> days)
+        Dictionary<DateOnly, Guid> days, int fiscalYearStartMonth = 1)
     {
         var first = ProductionForecast.Next("month", today);
         var target = MonthOf(plan.StartDate);
-        var jan = new DateOnly(plan.StartDate.Year, 1, 1);
+        var fyStart = ProductionForecast.FiscalYearStart(plan.StartDate, fiscalYearStartMonth);
         var periods = new SortedSet<DateOnly>(versions.Keys.Where(m => m < target));
         periods.UnionWith(days.Keys.Where(d => d >= first && d < target).Select(MonthOf));
-        for (var m = first > jan ? first : jan; m < target; m = m.AddMonths(1))
+        for (var m = first > fyStart ? first : fyStart; m < target; m = m.AddMonths(1))
             periods.Add(m);
         return periods.ToArray();
     }

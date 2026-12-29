@@ -17,6 +17,7 @@ public interface IProductionDemandReader
 
 public sealed record GenerateProductionPlan(string Period, DateOnly StartDate, DateOnly? HistoryStart = null,
     DateOnly? EndDate = null);
+public sealed record ProductionPlanSettings(int FiscalYearStartMonth);
 public sealed record ProductionChange(DateOnly Month, Guid ProductId, Guid WarehouseId, int PlannedCartons);
 public sealed record AdjustProductionPlan(ProductionChange[] Changes, string Reason);
 public sealed record RejectProductionPlan(string Reason);
