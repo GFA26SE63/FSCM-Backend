@@ -1,9 +1,12 @@
 using System.Text.Json;
+using FSCM.Application.Features.ProductionPlanning;
 
 namespace FSCM.Application.Features.WarehouseConfiguration;
 
 public sealed record AllocationRecoverySettings(bool Enabled);
-public sealed record ProductionPlanningSettings(bool Enabled, string Period, int FiscalYearStartMonth = 1);
+// Period and FiscalYearStartMonth are kept only for deserializing older configuration rows.
+public sealed record ProductionPlanningSettings(bool Enabled, FiscalYearSetting[]? FiscalYears = null,
+    string? Period = null, int FiscalYearStartMonth = 1);
 public sealed record DateTrackerSettings(bool Enabled, string TimeZone, string RunAtLocalTime);
 public sealed record InventoryOutboxSettings(bool Enabled, int PollIntervalSeconds, int BatchSize);
 public sealed record OrderDeadlineSettings(bool Enabled, int PollIntervalMinutes, int PrepaidPaymentWindowDays);
@@ -36,12 +39,12 @@ public sealed class BackgroundJobSettings(IWarehouseConfigurationStore store)
                     _ = value.Deserialize<AllocationRecoverySettings>(JsonOptions);
                     break;
                 case ProductionPlanningKey:
-                    var planning = value.Deserialize<ProductionPlanningSettings>(JsonOptions);
-                    if (planning?.Period is not ("month" or "year") || planning.FiscalYearStartMonth is < 1 or > 12)
+                    if (!value.TryGetProperty("fiscalYears", out var years) || years.ValueKind != JsonValueKind.Array)
                         throw new FormatException();
-                    if (value.TryGetProperty("fiscalYearStartMonth", out var fiscalMonth) &&
-                        (fiscalMonth.ValueKind != JsonValueKind.Number || !fiscalMonth.TryGetInt32(out _)))
-                        throw new FormatException();
+                    var planning = value.Deserialize<ProductionPlanningSettings>(JsonOptions)
+                        ?? throw new FormatException();
+                    FiscalCalendar.Normalize(planning.FiscalYears, out var fiscalError);
+                    if (fiscalError is not null) throw WarehouseConfigurationOperationException.Validation(fiscalError);
                     break;
                 case DateTrackerKey:
                     var date = value.Deserialize<DateTrackerSettings>(JsonOptions)!;
@@ -62,7 +65,7 @@ public sealed class BackgroundJobSettings(IWarehouseConfigurationStore store)
             var properties = key switch
             {
                 AllocationRecoveryKey => new[] { "enabled" },
-                ProductionPlanningKey => new[] { "enabled", "period" },
+                ProductionPlanningKey => new[] { "enabled", "fiscalYears" },
                 DateTrackerKey => new[] { "enabled", "timeZone", "runAtLocalTime" },
                 InventoryOutboxKey => new[] { "enabled", "pollIntervalSeconds", "batchSize" },
                 _ => new[] { "enabled", "pollIntervalMinutes", "prepaidPaymentWindowDays" }

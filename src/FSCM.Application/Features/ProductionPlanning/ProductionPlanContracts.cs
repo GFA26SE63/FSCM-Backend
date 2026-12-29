@@ -12,12 +12,15 @@ public sealed record ProductionDemand(DateOnly Month, Guid ProductId, string Sku
 public interface IProductionDemandReader
 {
     Task<ProductionDemand[]> ReadAsync(DateOnly start, DateOnly endExclusive, CancellationToken ct,
-        Guid? productId = null, Guid? warehouseId = null);
+        Guid? productId = null, Guid? warehouseId = null, DateTimeOffset? lockedAt = null);
 }
 
-public sealed record GenerateProductionPlan(string Period, DateOnly StartDate, DateOnly? HistoryStart = null,
-    DateOnly? EndDate = null);
-public sealed record ProductionPlanSettings(int FiscalYearStartMonth);
+public sealed record GenerateProductionPlan(string? FiscalYearCode = null, string? Period = null);
+public sealed record FiscalYearOption(
+    string Code, DateOnly StartDate, DateOnly EndDate, DateTimeOffset ClosingAt, bool Closed,
+    string? PreviousCode, DateOnly? PreviousEndDate, DateTimeOffset? PreviousClosingAt,
+    DateOnly? PlanStartDate, bool CanPlan, string? Blocker);
+public sealed record ProductionPlanSettings(bool Enabled, FiscalYearOption[] FiscalYears);
 public sealed record ProductionChange(DateOnly Month, Guid ProductId, Guid WarehouseId, int PlannedCartons);
 public sealed record AdjustProductionPlan(ProductionChange[] Changes, string Reason);
 public sealed record RejectProductionPlan(string Reason);

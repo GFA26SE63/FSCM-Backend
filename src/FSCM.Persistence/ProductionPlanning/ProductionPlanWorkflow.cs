@@ -26,22 +26,49 @@ public sealed partial class ProductionPlanService
 
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 
-    private async Task<int> ReadFiscalYearStartMonthAsync(CancellationToken ct)
+    private async Task<ProductionPlanningSettings> ReadPlanningSettingsAsync(CancellationToken ct)
     {
         var json = await db.SystemConfigurationRecords.AsNoTracking()
             .Where(x => x.IsActive && x.ConfigKey == BackgroundJobSettings.ProductionPlanningKey)
             .Select(x => x.ConfigValue)
             .SingleOrDefaultAsync(ct);
-        if (!string.IsNullOrWhiteSpace(json))
-        {
-            var configured = JsonSerializer.Deserialize<ProductionPlanningSettings>(json, WebJson);
-            if (configured?.FiscalYearStartMonth is >= 1 and <= 12) return configured.FiscalYearStartMonth;
-        }
-        return settings?.Value.FiscalYearStartMonth is >= 1 and <= 12 ? settings.Value.FiscalYearStartMonth : 1;
+        if (string.IsNullOrWhiteSpace(json)) return new(false, []);
+        return JsonSerializer.Deserialize<ProductionPlanningSettings>(json, WebJson) ?? new(false, []);
     }
 
-    public async Task<ProductionPlanSettings> SettingsAsync(CancellationToken ct) =>
-        new(await ReadFiscalYearStartMonthAsync(ct));
+    public async Task<ProductionPlanSettings> SettingsAsync(CancellationToken ct)
+    {
+        var config = await ReadPlanningSettingsAsync(ct);
+        var years = FiscalCalendar.Normalize(config.FiscalYears, out _);
+        if (years.Length == 0) return new(config.Enabled, []);
+        var now = clock.GetUtcNow();
+        var today = Today;
+        var minStart = years[0].StartDate;
+        var maxEnd = years[^1].EndDate;
+        var active = await Plans.AsNoTracking()
+            .Where(x => x.Period == "year" && x.StartDate <= maxEnd && x.EndDate >= minStart &&
+                (x.Status == ProductionPlan.Published || x.Status == ProductionPlan.Pending))
+            .Select(x => new { x.StartDate, x.EndDate, x.Status })
+            .ToArrayAsync(ct);
+        var options = years.Select(year =>
+        {
+            var previous = FiscalCalendar.Previous(years, year);
+            var closed = FiscalCalendar.IsClosed(year, now);
+            var blocker = FiscalCalendar.Blocker(years, year, now, today);
+            if (blocker is null)
+            {
+                var existing = active.FirstOrDefault(p => p.StartDate <= year.EndDate && p.EndDate >= year.StartDate);
+                if (existing is not null)
+                    blocker = existing.Status == ProductionPlan.Published
+                        ? $"Năm tài chính {year.Code} đã có lịch sản xuất được công bố."
+                        : $"Năm tài chính {year.Code} đang có kế hoạch chờ duyệt.";
+            }
+            DateOnly? start = blocker is null ? (year.StartDate > today ? year.StartDate : today.AddDays(1)) : null;
+            return new FiscalYearOption(year.Code, year.StartDate, year.EndDate, year.ClosingAt, closed,
+                previous?.Code, previous?.EndDate, previous?.ClosingAt, start, blocker is null, blocker);
+        }).ToArray();
+        return new(config.Enabled, options);
+    }
 
     public async Task<ProductionPlanDetail> GenerateAsync(GenerateProductionPlan request, ProductionPlanner actor, CancellationToken ct)
     {
@@ -52,37 +79,67 @@ public sealed partial class ProductionPlanService
         return await GetAsync(id.Value, ct);
     }
 
-    public async Task<Guid?> GenerateNextAsync(string period, CancellationToken ct)
+    public async Task<Guid?> GenerateNextAsync(CancellationToken ct)
     {
-        var fiscalMonth = await ReadFiscalYearStartMonthAsync(ct);
-        return await GenerateCoreAsync(new(period, ProductionForecast.Next(period, Today, fiscalMonth)), null, ct, fiscalMonth);
+        var config = await ReadPlanningSettingsAsync(ct);
+        if (!config.Enabled) return null;
+        var years = FiscalCalendar.Normalize(config.FiscalYears, out _);
+        var now = clock.GetUtcNow();
+        var today = Today;
+        Guid? created = null;
+        foreach (var target in years)
+        {
+            if (FiscalCalendar.Blocker(years, target, now, today) is not null) continue;
+            var id = await GenerateCoreAsync(new(target.Code), null, ct, config);
+            if (id.HasValue) created ??= id;
+        }
+        return created;
     }
 
     private async Task<Guid?> GenerateCoreAsync(GenerateProductionPlan request, ProductionPlanner? actor, CancellationToken ct,
-        int? configuredFiscalMonth = null)
+        ProductionPlanningSettings? preloaded = null)
     {
+        if (!string.IsNullOrWhiteSpace(request.Period) && request.Period != "year")
+            throw InventoryOperationException.Validation("Hệ thống chỉ hỗ trợ lập kế hoạch theo năm tài chính đã cấu hình.");
+        var config = preloaded ?? await ReadPlanningSettingsAsync(ct);
+        var years = FiscalCalendar.Normalize(config.FiscalYears, out _);
+        var now = clock.GetUtcNow();
+        var plan = FiscalCalendar.Plan(years, request.FiscalYearCode ?? "", now, out var fiscalCutoff);
         var today = Today;
-        var fiscalMonth = configuredFiscalMonth ?? await ReadFiscalYearStartMonthAsync(ct);
-        var plan = ProductionForecast.Period(request, today, fiscalMonth);
         return await WriteAsync<Guid?>(async () =>
         {
             if (await Plans.AnyAsync(x => x.Id == plan.Id, ct)) return plan.Id;
-            // The scheduler never replaces a manual decision or a proposal under review.
-            if (actor is null && await Plans.AnyAsync(x => x.StartDate <= plan.StartDate && x.EndDate >= plan.EndDate &&
-                (x.Status == ProductionPlan.Published || x.Status == ProductionPlan.Pending ||
-                 x.Status == ProductionPlan.Rejected && x.Period == plan.Period), ct))
-                return null;
+            var existing = await Plans.Where(x => x.Period == "year" &&
+                    x.StartDate <= fiscalCutoff.Target.EndDate && x.EndDate >= fiscalCutoff.Target.StartDate)
+                .Select(x => new { x.Status, x.Revision })
+                .ToArrayAsync(ct);
+            // The scheduler runs once when the previous year closes and never retries rejected years.
+            if (actor is null)
+            {
+                if (existing.Any(x => x.Status is ProductionPlan.Published or ProductionPlan.Pending or ProductionPlan.Rejected))
+                    return null;
+            }
+            else
+            {
+                if (existing.Any(x => x.Status == ProductionPlan.Published))
+                    throw InventoryOperationException.Conflict(
+                        $"Năm tài chính {fiscalCutoff.Target.Code} đã có lịch sản xuất được công bố. Chỉnh sửa trực tiếp từ bản hiện tại.");
+                if (existing.Any(x => x.Status == ProductionPlan.Pending))
+                    throw InventoryOperationException.Conflict(
+                        $"Năm tài chính {fiscalCutoff.Target.Code} đang có kế hoạch chờ duyệt. Duyệt, từ chối hoặc chỉnh sửa bản đang chờ.");
+            }
             var options = (settings?.Value ?? new ProductionPlanningOptions()) with {
-                FiscalYearStartMonth = fiscalMonth,
                 Holidays = await ReadHolidaysAsync(plan.StartDate, plan.EndDate, ct)
             };
             var lines = options.Enabled
-                ? await BuildV2Async(plan, today, options, ct)
-                : ProductionForecast.Build(plan, await demand.ReadAsync(plan.HistoryStart, plan.HistoryEnd.AddDays(1), ct), options.Holidays);
+                ? await BuildV2Async(plan, today, options, fiscalCutoff, ct)
+                : ProductionForecast.Build(plan, await demand.ReadAsync(
+                    plan.HistoryStart, plan.HistoryEnd.AddDays(1), ct, lockedAt: fiscalCutoff.LockedAt), options.Holidays);
             if (lines.Length == 0) return null;
             await CapturePublicationAsync(plan, lines, ct);
             plan.CreatedAt = clock.GetUtcNow();
-            await SaveRevisionAsync(plan, lines, actor, ct);
+            var floor = existing.Length == 0 ? 0 : existing.Max(x => x.Revision);
+            await SaveRevisionAsync(plan, lines, actor, ct, floor);
             return plan.Id;
         }, ct);
     }
@@ -198,9 +255,10 @@ public sealed partial class ProductionPlanService
         if (lines.Any(x => x.PreviousCartons.HasValue && overridden.Contains(x.Month))) throw Stale();
     }
 
-    private async Task SaveRevisionAsync(ProductionPlan plan, ProductionPlanLine[] lines, ProductionPlanner? actor, CancellationToken ct)
+    private async Task SaveRevisionAsync(ProductionPlan plan, ProductionPlanLine[] lines, ProductionPlanner? actor,
+        CancellationToken ct, int minimumRevision = 0)
     {
-        plan.Revision = 1 + (await SamePeriod(plan).MaxAsync(x => (int?)x.Revision, ct) ?? 0);
+        plan.Revision = 1 + Math.Max(minimumRevision, await SamePeriod(plan).MaxAsync(x => (int?)x.Revision, ct) ?? 0);
         plan.Status = actor?.Role == SystemRoles.Operator || plan.Blocked || plan.Warnings.Length > 0
             ? ProductionPlan.Pending : ProductionPlan.Published;
         if (plan.Status == ProductionPlan.Published) plan.PublishedAt = await PublicationTimeAsync(plan, plan.CreatedAt, ct);

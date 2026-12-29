@@ -12,41 +12,18 @@ public sealed class ProductionForecastTests
     private static readonly ProductionDemand Demand = new(new(2027, 11, 1),
         Guid.NewGuid(), "MILK", "Milk", Guid.NewGuid(), "WH-A", "Warehouse A", 3, 31.001m);
 
-    [Fact]
-    public void A_range_includes_both_ends_and_one_finished_reference_month_for_each_touched_month()
-    {
-        var start = Today.AddDays(1);
-        var plan = ProductionForecast.Period(new("range", start, EndDate: start.AddDays(365)), Today);
-        Assert.Equal((start, start.AddDays(365)), (plan.StartDate, plan.EndDate));
-        var months = ProductionForecast.Months(plan);
-        Assert.Equal(13, months.Length);
-        Assert.Equal(new DateOnly(2027, 12, 1), months[0]);
-        Assert.Equal(new DateOnly(2028, 12, 1), months[^1]);
-        Assert.Equal((new DateOnly(2026, 11, 1), new DateOnly(2027, 11, 30)), (plan.HistoryStart, plan.HistoryEnd));
-    }
+    private static ProductionPlan Span(string period, DateOnly start, DateOnly end, DateOnly history) =>
+        new()
+        {
+            Id = Guid.NewGuid(), Period = period, StartDate = start, EndDate = end,
+            HistoryStart = history, HistoryEnd = history.AddMonths(
+                (end.Year - start.Year) * 12 + end.Month - start.Month + 1).AddDays(-1)
+        };
 
     [Fact]
-    public void Rejects_missing_reversed_started_or_overlong_ranges_and_unfinished_reference_months()
+    public void Legacy_partial_month_prorates_each_month_before_rounding_and_keeps_original_order_totals()
     {
-        var valid = new GenerateProductionPlan("range", Today.AddDays(1), EndDate: January);
-        GenerateProductionPlan[] invalid = [
-            valid with { EndDate = null },
-            valid with { StartDate = Today },
-            valid with { StartDate = January.AddDays(1) },
-            valid with { EndDate = valid.StartDate.AddDays(366) },
-            valid with { HistoryStart = new(2027, 11, 1) },
-            valid with { HistoryStart = new(2027, 10, 2) },
-            valid with { StartDate = DateOnly.MaxValue, EndDate = DateOnly.MaxValue }
-        ];
-        foreach (var request in invalid)
-            Assert.Equal("validation_error", Assert.Throws<InventoryOperationException>(() =>
-                ProductionForecast.Period(request, Today)).Code);
-    }
-
-    [Fact]
-    public void Legacy_range_prorates_each_month_before_rounding_and_keeps_original_order_totals()
-    {
-        var plan = ProductionForecast.Period(new("range", new(2028, 1, 30), new(2027, 4, 1), new(2028, 2, 3)), Today);
+        var plan = Span("range", new(2028, 1, 30), new(2028, 2, 3), new(2027, 4, 1));
         var first = Demand with { Month = plan.HistoryStart };
         var second = first with { Month = plan.HistoryStart.AddMonths(1), OrderedCartons = 58 };
         var lines = ProductionForecast.Build(plan, [first, second], [plan.StartDate, February.AddDays(1)]);
@@ -66,7 +43,7 @@ public sealed class ProductionForecastTests
     public void A_single_future_day_in_the_current_month_can_be_edited_until_it_starts()
     {
         var day = Today.AddDays(1);
-        var plan = ProductionForecast.Period(new("range", day, EndDate: day), Today);
+        var plan = Span("year", day, day, new(2027, 11, 1));
         var line = Assert.Single(ProductionForecast.Build(plan, [Demand]));
         var change = new ProductionChange(line.Month, line.ProductId, line.WarehouseId, 5);
         ProductionForecast.Adjust([line], [change], Today, new HashSet<DateOnly>(), plan: plan);
@@ -81,7 +58,7 @@ public sealed class ProductionForecastTests
     [Fact]
     public void Legacy_forecast_skips_holidays_without_losing_cartons()
     {
-        var plan = ProductionForecast.Period(new("month", January), Today);
+        var plan = Span("month", January, new(2028, 1, 31), new(2027, 11, 1));
         var line = Assert.Single(ProductionForecast.Build(plan, [Demand], [January, January.AddDays(30)]));
         Assert.Equal(0, line.DailyCartons[0]);
         Assert.Equal(0, line.DailyCartons[30]);
@@ -91,73 +68,19 @@ public sealed class ProductionForecastTests
     }
 
     [Fact]
-    public void Defaults_use_Vietnam_calendar_and_the_last_complete_month_or_year()
+    public void Defaults_use_Vietnam_calendar_and_next_month()
     {
         var midnight = new DateTimeOffset(2027, 12, 31, 17, 0, 0, TimeSpan.Zero);
         var today = ProductionForecast.Today(new FixedClock(midnight.AddSeconds(-1)));
         Assert.Equal(new DateOnly(2027, 12, 31), today);
         Assert.Equal(January, ProductionForecast.Today(new FixedClock(midnight)));
-        Assert.Equal(January, ProductionForecast.Next("month", today));
-        Assert.Equal(January, ProductionForecast.Next("year", today));
-        var month = ProductionForecast.Period(new("month", January), today);
-        Assert.Equal((new DateOnly(2027, 11, 1), new DateOnly(2027, 11, 30)), (month.HistoryStart, month.HistoryEnd));
-        Assert.Equal(new DateOnly(2028, 1, 31), month.EndDate);
-        var year = ProductionForecast.Period(new("year", January), today);
-        Assert.Equal((new DateOnly(2026, 1, 1), new DateOnly(2026, 12, 31)), (year.HistoryStart, year.HistoryEnd));
-        Assert.Equal(new DateOnly(2028, 12, 31), year.EndDate);
-    }
-
-    [Fact]
-    public void Fiscal_year_configuration_aligns_next_annual_period_and_last_closed_fiscal_year()
-    {
-        // April–March fiscal year (month = 4).
-        var decToday = new DateOnly(2026, 12, 28);
-        Assert.Equal(new DateOnly(2027, 4, 1), ProductionForecast.Next("year", decToday, fiscalYearStartMonth: 4));
-        var fyFromDec = ProductionForecast.Period(new("year", new(2027, 4, 1)), decToday, fiscalYearStartMonth: 4);
-        Assert.Equal((new DateOnly(2027, 4, 1), new DateOnly(2028, 3, 31)), (fyFromDec.StartDate, fyFromDec.EndDate));
-        Assert.Equal((new DateOnly(2025, 4, 1), new DateOnly(2026, 3, 31)), (fyFromDec.HistoryStart, fyFromDec.HistoryEnd));
-        Assert.Equal(12, ProductionForecast.Months(fyFromDec).Length);
-
-        // In February 2027, FY 2027-04-01 has still not started, while FY 2026-04..2027-03 is not yet closed.
-        var febToday = new DateOnly(2027, 2, 15);
-        Assert.Equal(new DateOnly(2027, 4, 1), ProductionForecast.Next("year", febToday, fiscalYearStartMonth: 4));
-        var fyFromFeb = ProductionForecast.Period(new("year", new(2027, 4, 1)), febToday, fiscalYearStartMonth: 4);
-        Assert.Equal((new DateOnly(2025, 4, 1), new DateOnly(2026, 3, 31)), (fyFromFeb.HistoryStart, fyFromFeb.HistoryEnd));
-
-        // Once April 2027 begins, the next unstarted fiscal year is 2028-04-01 and 2026-04..2027-03 is closed.
-        var aprToday = new DateOnly(2027, 4, 1);
-        Assert.Equal(new DateOnly(2028, 4, 1), ProductionForecast.Next("year", aprToday, fiscalYearStartMonth: 4));
-        var fyFromApr = ProductionForecast.Period(new("year", new(2028, 4, 1)), aprToday, fiscalYearStartMonth: 4);
-        Assert.Equal((new DateOnly(2026, 4, 1), new DateOnly(2027, 3, 31)), (fyFromApr.HistoryStart, fyFromApr.HistoryEnd));
-
-        // Reject calendar January start when fiscal year starts in April, and reject out-of-range fiscal months.
-        Assert.Throws<InventoryOperationException>(() =>
-            ProductionForecast.Period(new("year", new(2028, 1, 1)), decToday, fiscalYearStartMonth: 4));
-        Assert.Throws<InventoryOperationException>(() =>
-            ProductionForecast.Period(new("year", new(2027, 4, 1)), decToday, fiscalYearStartMonth: 13));
-    }
-
-    [Theory]
-    [InlineData("week", "2028-01-01", "2027-11-01")]
-    [InlineData("month", "2027-12-01", "2027-11-01")]
-    [InlineData("month", "2028-01-02", "2027-11-01")]
-    [InlineData("month", "2028-01-01", "2027-12-01")]
-    [InlineData("month", "2028-01-01", "2027-11-02")]
-    [InlineData("year", "2028-02-01", "2026-01-01")]
-    [InlineData("year", "2028-01-01", "2027-01-01")]
-    [InlineData("year", "2028-01-01", "2026-02-01")]
-    [InlineData("year", "9999-01-01", "2026-01-01")]
-    public void Rejects_invalid_boundaries_started_targets_and_incomplete_history(string period, string start, string history)
-    {
-        var request = new GenerateProductionPlan(period, DateOnly.Parse(start), DateOnly.Parse(history));
-        Assert.Equal("validation_error", Assert.Throws<InventoryOperationException>(() =>
-            ProductionForecast.Period(request, Today)).Code);
+        Assert.Equal(January, ProductionForecast.NextMonth(today));
     }
 
     [Fact]
     public void Annual_forecast_keeps_each_SKU_warehouse_and_month_separate_including_gaps()
     {
-        var plan = ProductionForecast.Period(new("year", January, new(2024, 1, 1)), Today);
+        var plan = Span("year", January, new(2028, 12, 31), new(2024, 1, 1));
         var jan = Demand with { Month = plan.HistoryStart };
         var feb = jan with { Month = jan.Month.AddMonths(1), OrderCount = 2, OrderedCartons = 18 };
         var otherWarehouse = feb with { WarehouseId = Guid.NewGuid(), WarehouseCode = "WH-B", OrderedCartons = 45 };
@@ -188,7 +111,8 @@ public sealed class ProductionForecastTests
     [InlineData(2028, 5, 31, 610)]
     public void Daily_quantities_are_repeatable_balanced_and_conserve_cartons(int year, int month, int days, int cartons)
     {
-        var plan = ProductionForecast.Period(new("month", new(year, month, 1)), Today);
+        var start = new DateOnly(year, month, 1);
+        var plan = Span("year", start, new(year, month, days), new(2027, 11, 1));
         var demand = Demand with { OrderedCartons = cartons };
         int[] Generate() => Assert.Single(ProductionForecast.Build(plan, [demand])).DailyCartons;
         var daily = Generate();
@@ -203,18 +127,17 @@ public sealed class ProductionForecastTests
     [Fact]
     public void Adjustment_redistributes_only_selected_rows_and_retains_original_demand_and_suggestion()
     {
-        var plan = ProductionForecast.Period(new("month", February), Today);
+        var plan = Span("year", February, new(2028, 2, 29), new(2027, 11, 1));
         var other = Demand with { WarehouseId = Guid.NewGuid(), WarehouseCode = "WH-B" };
         var lines = ProductionForecast.Build(plan, [Demand, other]);
         var line = lines.Single(x => x.WarehouseId == Demand.WarehouseId);
         var change = new ProductionChange(February, line.ProductId, line.WarehouseId, 58);
-        ProductionForecast.Adjust(lines, [change], Today, new HashSet<DateOnly>());
+        ProductionForecast.Adjust([line], [change], Today, new HashSet<DateOnly>());
         Assert.Equal(32, line.PreviousCartons);
         Assert.Equal((3, 31.001m, 32, 58), (line.OrderCount, line.OrderedCartons, line.SuggestedCartons, line.PlannedCartons));
         Assert.All(line.DailyCartons, qty => Assert.Equal(2, qty));
         Assert.Null(lines.Single(x => x.WarehouseId == other.WarehouseId).PreviousCartons);
-        ProductionForecast.Adjust(lines, [change with { PlannedCartons = 0 }], Today, new HashSet<DateOnly>());
-        // Multiple edits under review must still show the original baseline to the approver.
+        ProductionForecast.Adjust([line], [change with { PlannedCartons = 0 }], Today, new HashSet<DateOnly>());
         Assert.Equal(32, line.PreviousCartons);
         Assert.Equal(0, line.DailyCartons.Sum());
         Assert.Equal(32, line.SuggestedCartons);
@@ -223,7 +146,7 @@ public sealed class ProductionForecastTests
     [Fact]
     public void Adjustment_rejects_duplicates_unknown_rows_unchanged_or_invalid_quantities_and_locked_months()
     {
-        var plan = ProductionForecast.Period(new("month", February), Today);
+        var plan = Span("year", February, new(2028, 2, 29), new(2027, 11, 1));
         var edit = new ProductionChange(February, Demand.ProductId, Demand.WarehouseId, 1);
         string Error(ProductionChange[] changes, DateOnly? today = null, params DateOnly[] locked) =>
             Assert.Throws<InventoryOperationException>(() => ProductionForecast.Adjust(

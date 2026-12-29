@@ -12,7 +12,7 @@ public sealed partial class ProductionPlanService
     private async Task<(Dictionary<DateOnly, Guid> Months, Dictionary<DateOnly, Guid> Days)>
         PublishedInputsAsync(ProductionPlan plan, DateOnly asOf, CancellationToken ct)
     {
-        var first = ProductionForecast.Next("month", asOf);
+        var first = ProductionForecast.NextMonth(asOf);
         var target = MonthOf(plan.StartDate);
         var end = plan.Period == "year" ? plan.EndDate.AddDays(1) : plan.StartDate;
         var published = await Headers.Where(p => p.Status == ProductionPlan.Published &&
@@ -40,14 +40,13 @@ public sealed partial class ProductionPlanService
     // Outside the target year, honour existing commitments without inventing entire years
     // of production. ProductionSupply accounts for consumption during uncovered gaps.
     private static DateOnly[] PriorPeriods(ProductionPlan plan, DateOnly today, Dictionary<DateOnly, Guid> versions,
-        Dictionary<DateOnly, Guid> days, int fiscalYearStartMonth = 1)
+        Dictionary<DateOnly, Guid> days, DateOnly fiscalStart)
     {
-        var first = ProductionForecast.Next("month", today);
+        var first = ProductionForecast.NextMonth(today);
         var target = MonthOf(plan.StartDate);
-        var fyStart = ProductionForecast.FiscalYearStart(plan.StartDate, fiscalYearStartMonth);
         var periods = new SortedSet<DateOnly>(versions.Keys.Where(m => m < target));
         periods.UnionWith(days.Keys.Where(d => d >= first && d < target).Select(MonthOf));
-        for (var m = first > fyStart ? first : fyStart; m < target; m = m.AddMonths(1))
+        for (var m = first > fiscalStart ? first : fiscalStart; m < target; m = m.AddMonths(1))
             periods.Add(m);
         return periods.ToArray();
     }
@@ -86,7 +85,7 @@ public sealed partial class ProductionPlanService
         foreach (var (month, id) in policy.MonthVersions.Where(x => x.Key < target))
             for (var day = month; day < month.AddMonths(1); day = day.AddDays(1))
                 calendar[day] = id;
-        var first = ProductionForecast.Next("month", policy.Inventory.Today);
+        var first = ProductionForecast.NextMonth(policy.Inventory.Today);
         foreach (var (day, id) in policy.DayVersions ?? [])
             if (day >= first && day < target) calendar[day] = id;
         if (calendar.Count == 0) return [.. prior];
@@ -113,7 +112,7 @@ public sealed partial class ProductionPlanService
     {
         var inventory = policy.Inventory;
         if (policy.DayVersions is not { Count: > 0 } days) return inventory;
-        var first = ProductionForecast.Next("month", inventory.Today);
+        var first = ProductionForecast.NextMonth(inventory.Today);
         var target = MonthOf(plan.StartDate);
         var prefix = days.Where(x => x.Key < plan.StartDate && (x.Key < first || x.Key >= target)).ToDictionary();
         if (prefix.Count == 0) return inventory;
