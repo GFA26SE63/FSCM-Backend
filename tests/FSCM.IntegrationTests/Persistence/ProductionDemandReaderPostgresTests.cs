@@ -198,7 +198,9 @@ public sealed class ProductionDemandReaderPostgresTests
                 settings: Microsoft.Extensions.Options.Options.Create(new ProductionPlanningOptions { Enabled = false }));
             var result = await legacyPlanner.GenerateAsync(new("FY2026"),
                 new ProductionPlanner(admin.Id, admin.FullName, admin.Role), default);
-            Assert.Equal(21, result.Run.PlannedCartons);
+            Assert.Equal(21, result.Lines.Where(x => x.Month == new DateOnly(2026, 1, 1)).Sum(x => x.PlannedCartons));
+            Assert.Equal(6, result.Lines.Where(x => x.Month == new DateOnly(2026, 12, 1) && x.WarehouseId == b.WarehouseId)
+                .Sum(x => x.PlannedCartons));
             Assert.Equal(2, result.Lines.Count(x => x.Month == new DateOnly(2026, 1, 1)));
             var production = await legacyPlanner.ScheduleAsync(new DateOnly(2026, 1, 1), new DateOnly(2026, 1, 31), default);
             Assert.Equal(13, production.Where(x => x.WarehouseId == a.WarehouseId).Sum(x => x.CartonCount));

@@ -201,6 +201,8 @@ public sealed class ProductionPlanWorkflowTests
                 {
                     services.AddScoped(_ => new AppDbContext(options));
                     services.AddScoped<IWarehouseConfigurationStore, WarehouseConfigurationStore>();
+                    services.AddScoped(sp => new WarehouseConfigurationService(
+                        sp.GetRequiredService<IWarehouseConfigurationStore>(), clock));
                     services.AddScoped(sp => new ProductionPlanService(sp.GetRequiredService<AppDbContext>(), source, clock, settings: legacy));
                 });
             });
@@ -493,7 +495,7 @@ public sealed class ProductionPlanWorkflowTests
             }
             source.Cartons = 31;
             var second = await Run(planner, Path, new GenerateProductionPlan("FY2028"));
-            Assert.Equal(2, second.Run.Revision);
+            Assert.Equal(rejected.Run.Revision + 1, second.Run.Revision);
             Assert.Equal(34, second.Lines.Single(x => x.Month == jan).SuggestedCartons);
 
             var revised = await Run(planner, $"{Path}/{second.Run.Id}/adjust", Change(jan, 40));
