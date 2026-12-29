@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FSCM.Application.Features.ProductionPlanning;
+using FSCM.Domain.Entities;
 
 namespace FSCM.UnitTests.ProductionPlanning;
 
@@ -25,8 +26,7 @@ public sealed class DemandForecastV2Tests
     [Fact]
     public void A_partial_month_scales_each_candidate_but_keeps_training_and_monthly_evidence()
     {
-        var plan = ProductionForecast.Period(new("range", Target.AddDays(20), EndDate: Target.AddMonths(1)),
-            Cutoff.AddDays(1));
+        var plan = new ProductionPlan { Id = Guid.NewGuid(), Period = "year", StartDate = Target.AddDays(20), EndDate = Target.AddMonths(1) };
         var original = Predict(Months(31, 31, 31, 31, 31, 31));
         var forecast = ProductionForecast.Prorate(plan, Target, original);
         Assert.Equal(11m, forecast.Forecast);

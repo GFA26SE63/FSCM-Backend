@@ -9,9 +9,9 @@ public sealed class ProductionPlanWorker(IServiceScopeFactory scopes, TimeProvid
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Read settings like the other FSCM jobs. Check coverage once per Vietnam
-        // day, on startup, or immediately after the period is changed or re-enabled.
-        (DateOnly Day, string Period, int FiscalYearStartMonth)? lastCheck = null;
+        // Read settings like the other FSCM jobs. Check once per Vietnam day, when
+        // configuration changes, or when a configured fiscal year crosses its closing time.
+        (DateOnly Day, string Fingerprint)? lastCheck = null;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15), clock);
         do
         {
@@ -20,12 +20,16 @@ public sealed class ProductionPlanWorker(IServiceScopeFactory scopes, TimeProvid
                 await using var scope = scopes.CreateAsyncScope();
                 var settings = await scope.ServiceProvider.GetRequiredService<BackgroundJobSettings>()
                     .ReadAsync<ProductionPlanningSettings>(BackgroundJobSettings.ProductionPlanningKey, stoppingToken);
-                var current = (ProductionForecast.Today(clock), settings.Period, settings.FiscalYearStartMonth);
-                if (!settings.Enabled) lastCheck = null;
+                var now = clock.GetUtcNow();
+                var years = FiscalCalendar.Normalize(settings.FiscalYears, out _);
+                var fingerprint = string.Join('|', years.Select(y =>
+                    $"{y.Code}:{y.StartDate:O}:{y.EndDate:O}:{y.ClosingAt:O}:{FiscalCalendar.IsClosed(y, now)}"));
+                var current = (ProductionForecast.Today(clock), fingerprint);
+                if (!settings.Enabled || years.Length == 0) lastCheck = null;
                 else if (lastCheck != current)
                 {
                     var id = await scope.ServiceProvider.GetRequiredService<ProductionPlanService>()
-                        .GenerateNextAsync(settings.Period, stoppingToken);
+                        .GenerateNextAsync(stoppingToken);
                     lastCheck = current;
                     if (id.HasValue) logger.LogInformation("Published automatic production plan {RunId}", id);
                 }

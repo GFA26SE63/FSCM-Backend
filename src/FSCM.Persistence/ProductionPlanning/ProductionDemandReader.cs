@@ -15,16 +15,18 @@ public sealed class ProductionDemandReader(AppDbContext db) : IProductionDemandR
         new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(VietnamHours)).ToUniversalTime();
 
     public async Task<ProductionDemand[]> ReadAsync(DateOnly start, DateOnly endExclusive, CancellationToken ct,
-        Guid? productId = null, Guid? warehouseId = null)
+        Guid? productId = null, Guid? warehouseId = null, DateTimeOffset? lockedAt = null)
     {
         var since = MidnightUtc(start);
         var until = MidnightUtc(endExclusive);
+        var lockUtc = lockedAt?.ToUniversalTime();
 
         // Quantities are already in cartons. A line can span warehouses and batches, so
         // counting the full ordered quantity for each allocation would inflate demand.
         var current = from a in db.AllocationRecords
                       where a.AllocatedQuantity > 0 &&
                             (a.Status == AllocationInventoryStatuses.Reserved || a.Status == AllocationInventoryStatuses.Issued)
+                      where !lockUtc.HasValue || a.CreatedAt < lockUtc.Value
                       // Stopping a backorder can release its hold without updating the allocation.
                       where !db.ReservationRecords.Any(r => r.AllocationId == a.Id &&
                           (r.Status == ReservationStatuses.Released || r.Status == ReservationStatuses.Expired))
@@ -36,6 +38,7 @@ public sealed class ProductionDemandReader(AppDbContext db) : IProductionDemandR
                      join l in db.AllocationRunLineRecords on a.AllocationRunLineId equals l.Id
                      join r in db.ReservationRecords on a.Id equals r.AllocationRunAllocationId
                      where a.Quantity > 0 && (r.Status == ReservationStatuses.Active || r.Status == ReservationStatuses.Consumed)
+                     where !lockUtc.HasValue || (a.CreatedAt < lockUtc.Value && r.ReservedAt < lockUtc.Value)
                      where !current.Any(c => c.SalesOrderLineId == l.SalesOrderLineId)
                      select new { l.SalesOrderLineId, a.WarehouseId, Cartons = a.Quantity };
 
@@ -46,6 +49,7 @@ public sealed class ProductionDemandReader(AppDbContext db) : IProductionDemandR
             join root in db.SalesOrderRecords on (o.ParentSalesOrderId ?? o.Id) equals root.Id
             where !o.IsDemandOrder && root.ParentSalesOrderId == null && root.Status != OrderStatuses.Withdrawn
             where root.AcceptedAt >= since && root.AcceptedAt < until
+            where !lockUtc.HasValue || (root.AcceptedAt < lockUtc.Value && o.AcceptedAt < lockUtc.Value)
             where o.Status == OrderStatuses.ConvertedToPo || o.Status == OrderStatuses.Picking ||
                   o.Status == OrderStatuses.Issued || o.Status == OrderStatuses.Delivering ||
                   o.Status == OrderStatuses.Delivered || o.Status == OrderStatuses.Completed

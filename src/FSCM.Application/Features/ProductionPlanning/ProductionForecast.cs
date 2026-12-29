@@ -9,59 +9,7 @@ public static class ProductionForecast
     public static DateOnly Today(TimeProvider clock) =>
         DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromHours(7)).DateTime);
 
-    public static DateOnly FiscalYearStart(DateOnly date, int fiscalYearStartMonth = 1)
-    {
-        if (fiscalYearStartMonth is < 1 or > 12)
-            throw InventoryOperationException.Validation("Tháng bắt đầu năm tài chính phải từ 1 đến 12.");
-        var year = date.Month >= fiscalYearStartMonth ? date.Year : date.Year - 1;
-        return year < 1 ? DateOnly.MinValue : new DateOnly(year, fiscalYearStartMonth, 1);
-    }
-
-    public static DateOnly Next(string period, DateOnly today, int fiscalYearStartMonth = 1) => period switch
-    {
-        "month" => new DateOnly(today.Year, today.Month, 1).AddMonths(1),
-        "year" => FiscalYearStart(today, fiscalYearStartMonth).AddYears(1),
-        _ => throw InventoryOperationException.Validation("Chọn kỳ sản xuất theo tháng hoặc năm.")
-    };
-
-    public static ProductionPlan Period(GenerateProductionPlan request, DateOnly today, int fiscalYearStartMonth = 1)
-    {
-        if (fiscalYearStartMonth is < 1 or > 12)
-            throw InventoryOperationException.Validation("Tháng bắt đầu năm tài chính phải từ 1 đến 12.");
-        var start = request.StartDate;
-        DateOnly end, latestHistory;
-        int count;
-        if (request.Period == "range")
-        {
-            if (request.EndDate is not { } last || start <= today || last < start || last.Year == 9999 ||
-                last.DayNumber - start.DayNumber >= 366)
-                throw InventoryOperationException.Validation(
-                    "Chọn khoảng sản xuất từ ngày mai, dài từ 1 đến 366 ngày, tính cả ngày kết thúc.");
-            end = last;
-            count = MonthCount(start, end);
-            latestHistory = new DateOnly(today.Year, today.Month, 1).AddMonths(-count);
-        }
-        else
-        {
-            var next = Next(request.Period, today, fiscalYearStartMonth);
-            count = request.Period == "month" ? 1 : 12;
-            if (start.Day != 1 || count == 12 && start.Month != fiscalYearStartMonth || start < next ||
-                start.Year == 9999 || start.AddMonths(count - 1).Year >= 9999)
-                throw InventoryOperationException.Validation("Chọn ngày đầu của tháng hoặc năm sản xuất trong tương lai.");
-            end = start.AddMonths(count).AddDays(-1);
-            latestHistory = count == 1
-                ? next.AddMonths(-2)
-                : FiscalYearStart(new DateOnly(today.Year, today.Month, 1).AddMonths(-12), fiscalYearStartMonth);
-        }
-        var history = request.HistoryStart ?? latestHistory;
-        if (history.Day != 1 || request.Period == "year" && history.Month != fiscalYearStartMonth ||
-            history > latestHistory || history == DateOnly.MinValue)
-            throw InventoryOperationException.Validation("Kỳ đối chiếu phải gồm các tháng hoặc năm đã kết thúc.");
-        return new ProductionPlan {
-            Id = Guid.NewGuid(), Period = request.Period, StartDate = start, EndDate = end,
-            HistoryStart = history, HistoryEnd = history.AddMonths(count).AddDays(-1)
-        };
-    }
+    public static DateOnly NextMonth(DateOnly today) => new DateOnly(today.Year, today.Month, 1).AddMonths(1);
 
     private static int MonthCount(DateOnly start, DateOnly end) =>
         (end.Year - start.Year) * 12 + end.Month - start.Month + 1;

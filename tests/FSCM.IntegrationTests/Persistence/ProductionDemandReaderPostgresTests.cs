@@ -161,44 +161,78 @@ public sealed class ProductionDemandReaderPostgresTests
             Assert.Equal(4m, Assert.Single(other.Orders!, x => x.OrderId == root.SalesOrderId).Cartons);
             Assert.DoesNotContain(other.Orders!, x => x.OrderId == withdrawn.SalesOrderId);
 
-            // Exercise the registered reader through generation and the factory projection.
+            // Exercise the registered reader through generation and the factory projection, plus closing-time lock.
+            var lateOrder = Line(start.AddMonths(1), OrderStatuses.Completed, 9);
+            var lateAlloc = Allocate(lateOrder, b, 9);
+            lateAlloc.CreatedAt = new DateTimeOffset(2026, 1, 5, 10, 0, 0, TimeSpan.Zero); // 17:00+07 on 05/01/2026
+            var graceOrder = Line(new DateTimeOffset(2025, 12, 31, 15, 0, 0, TimeSpan.Zero), OrderStatuses.Completed, 6);
+            var graceAlloc = Allocate(graceOrder, b, 6);
+            graceAlloc.CreatedAt = new DateTimeOffset(2026, 1, 3, 10, 0, 0, TimeSpan.Zero);
+            var lateWave = Line(new DateTimeOffset(2025, 12, 31, 14, 0, 0, TimeSpan.Zero), OrderStatuses.Delivered, 4);
+            AddWave(db, lateWave, b, 4);
+            await db.SaveChangesAsync();
+            var lateWaveAlloc = await db.AllocationRunAllocationRecords.SingleAsync(x => x.AllocationRunLineId ==
+                db.AllocationRunLineRecords.Single(l => l.SalesOrderLineId == lateWave.Id).Id);
+            lateWaveAlloc.CreatedAt = new DateTimeOffset(2026, 1, 5, 10, 0, 0, TimeSpan.Zero);
+            await db.SaveChangesAsync();
+
+            var closing2025 = new DateTimeOffset(2026, 1, 5, 17, 0, 0, TimeSpan.FromHours(7));
+            var unlockedDec = await reader.ReadAsync(new(2025, 12, 1), new(2026, 1, 1), default);
+            Assert.Equal(10m, unlockedDec.Single(x => x.WarehouseId == b.WarehouseId).OrderedCartons);
+            var lockedDec = await reader.ReadAsync(new(2025, 12, 1), new(2026, 1, 1), default, lockedAt: closing2025);
+            Assert.Equal(6m, lockedDec.Single(x => x.WarehouseId == b.WarehouseId).OrderedCartons);
+            var lockedFeb = await reader.ReadAsync(feb, feb.AddMonths(1), default, lockedAt: closing2025);
+            Assert.Equal(7m, Assert.Single(lockedFeb).OrderedCartons);
+
+            // Configure fiscal years via system configuration and verify V1 + V2 annual planning.
+            await db.SystemConfigurationRecords.Where(x => x.ConfigKey == "jobs.production_planning" && x.IsActive)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.ConfigValue, """
+                    {"enabled":true,"fiscalYears":[
+                      {"code":"FY2025","startDate":"2025-01-01","endDate":"2025-12-31","closingAt":"2025-12-31T17:00:00+07:00"},
+                      {"code":"FY2026","startDate":"2026-01-01","endDate":"2026-12-31","closingAt":"2026-12-31T18:00:00+07:00"},
+                      {"code":"FY2027","startDate":"2027-01-01","endDate":"2027-12-31","closingAt":"2028-01-05T17:00:00+07:00"}
+                    ]}
+                    """));
             var admin = await db.UserAccountRecords.FirstAsync(x => x.Role == SystemRoles.Admin);
-            var planner = scope.ServiceProvider.GetRequiredService<ProductionPlanService>();
-            var targetMonth = ProductionForecast.Next("month", ProductionForecast.Today(TimeProvider.System));
-            var result = await planner.GenerateAsync(new("month", targetMonth, jan),
+            var legacyPlanner = new ProductionPlanService(db, reader, new Fy2026Clock(),
+                settings: Microsoft.Extensions.Options.Options.Create(new ProductionPlanningOptions { Enabled = false }));
+            var result = await legacyPlanner.GenerateAsync(new("FY2026"),
                 new ProductionPlanner(admin.Id, admin.FullName, admin.Role), default);
-            Assert.Equal(21, result.Run.PlannedCartons);
-            Assert.Equal(2, result.Lines.Length);
-            var production = await planner.ScheduleAsync(targetMonth, result.Run.EndDate, default);
+            Assert.Equal(21, result.Lines.Where(x => x.Month == new DateOnly(2026, 1, 1)).Sum(x => x.PlannedCartons));
+            Assert.Equal(2, result.Lines.Count(x => x.Month == new DateOnly(2026, 1, 1)));
+            Assert.Equal(7m, result.Lines.Single(x => x.Month == new DateOnly(2026, 2, 1) && x.WarehouseId == a.WarehouseId).OrderedCartons);
+            Assert.Equal(0m, result.Lines.Single(x => x.Month == new DateOnly(2026, 2, 1) && x.WarehouseId == b.WarehouseId).OrderedCartons);
+            Assert.DoesNotContain(result.Lines, x => x.Month == new DateOnly(2026, 12, 1) && x.OrderedCartons > 0);
+            var production = await legacyPlanner.ScheduleAsync(new DateOnly(2026, 1, 1), new DateOnly(2026, 1, 31), default);
             Assert.Equal(13, production.Where(x => x.WarehouseId == a.WarehouseId).Sum(x => x.CartonCount));
             Assert.Equal(8, production.Where(x => x.WarehouseId == b.WarehouseId).Sum(x => x.CartonCount));
 
-            var frozen = await planner.OrdersAsync(result.Run.Id, product.Id, a.WarehouseId, targetMonth, default);
+            var targetJan = new DateOnly(2026, 1, 1);
+            var frozen = await legacyPlanner.OrdersAsync(result.Run.Id, product.Id, a.WarehouseId, targetJan, default);
             Assert.False(frozen.Reconstructed);
             Assert.Equal(byOrder.Values.OrderBy(x => x.OrderId), frozen.Orders.OrderBy(x => x.OrderId));
 
-            // Reuse the exact same SO data through V2 at a fixed cutoff. The original
-            // reference remains auditable even after the pair has gone quiet for a year.
+            // Reuse locked 24-month data through V2 for FY2027 after FY2026 closes.
             var v2 = new ProductionPlanService(db, reader, new DecemberClock());
-            var forecast = await v2.GenerateAsync(new("month", new DateOnly(2027, 1, 1), jan),
+            var forecast = await v2.GenerateAsync(new("FY2027"),
                 new ProductionPlanner(admin.Id, admin.FullName, admin.Role), default);
             Assert.Equal(2, forecast.Run.AlgorithmVersion);
             Assert.Equal(ProductionPlan.Pending, forecast.Run.Status);
-            Assert.Equal(21m, forecast.Lines.Sum(x => x.OrderedCartons));
-            Assert.Equal(0, forecast.Run.PlannedCartons);
+            Assert.Equal(new DateOnly(2026, 12, 31), forecast.Run.ForecastAsOf);
             var history = await v2.AnalysisAsync(forecast.Run.Id, product.Id, default);
             Assert.Equal(21m, history.History.Where(x => x.Month == jan).Sum(x => x.OrderedCartons));
-            Assert.Equal(7m, history.History.Single(x => x.Month == feb).OrderedCartons);
+            Assert.Equal(7m, history.History.Single(x => x.Month == feb && x.WarehouseId == a.WarehouseId).OrderedCartons);
+            Assert.Equal(9m, history.History.Single(x => x.Month == feb && x.WarehouseId == b.WarehouseId).OrderedCartons);
+            Assert.Equal(10m, history.History.Single(x => x.Month == new DateOnly(2025, 12, 1) && x.WarehouseId == b.WarehouseId).OrderedCartons);
             Assert.All(history.Lines, x => Assert.Equal("low", x.Forecast.Confidence));
 
-            // A plan made before order snapshots were available only has totals. Its history
-            // month differs from the selected production month and must be used for lookup.
+            // Reconstruct legacy orders for rows without saved order snapshots.
             var cleared = await db.Set<ProductionPlanLine>()
                 .Where(x => x.PlanId == result.Run.Id && x.WarehouseId == b.WarehouseId)
                 .ExecuteUpdateAsync(set => set.SetProperty(x => x.SourceOrdersJson, (string?)null));
-            Assert.Equal(1, cleared);
+            Assert.Equal(12, cleared);
             db.ChangeTracker.Clear();
-            var rebuilt = await planner.OrdersAsync(result.Run.Id, product.Id, b.WarehouseId, targetMonth, default);
+            var rebuilt = await legacyPlanner.OrdersAsync(result.Run.Id, product.Id, b.WarehouseId, targetJan, default);
             Assert.True(rebuilt.Reconstructed);
             Assert.Equal(other.Orders!.OrderBy(x => x.OrderId), rebuilt.Orders.OrderBy(x => x.OrderId));
             Assert.Equal(8m, rebuilt.Orders.Sum(x => x.Cartons));
@@ -209,11 +243,11 @@ public sealed class ProductionDemandReaderPostgresTests
             (await db.ProductRecords.SingleAsync(x => x.Id == product.Id)).Status = ProductStatuses.Inactive;
             await db.SaveChangesAsync();
             Assert.Empty(await reader.ReadAsync(jan, feb, default));
-            Assert.Equal(21, (await planner.GetAsync(result.Run.Id, default)).Run.PlannedCartons);
-            var archived = await planner.OrdersAsync(result.Run.Id, product.Id, a.WarehouseId, targetMonth, default);
+            Assert.Equal(33, (await legacyPlanner.GetAsync(result.Run.Id, default)).Run.PlannedCartons);
+            var archived = await legacyPlanner.OrdersAsync(result.Run.Id, product.Id, a.WarehouseId, targetJan, default);
             Assert.False(archived.Reconstructed);
             Assert.Equal(frozen.Orders, archived.Orders);
-            var legacyAfterArchive = await planner.OrdersAsync(result.Run.Id, product.Id, b.WarehouseId, null, default);
+            var legacyAfterArchive = await legacyPlanner.OrdersAsync(result.Run.Id, product.Id, b.WarehouseId, targetJan, default);
             Assert.True(legacyAfterArchive.Reconstructed);
             Assert.Equal(rebuilt.Orders, legacyAfterArchive.Orders);
         }
@@ -223,9 +257,14 @@ public sealed class ProductionDemandReaderPostgresTests
         }
     }
 
+    private sealed class Fy2026Clock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(2025, 12, 31, 11, 0, 0, TimeSpan.Zero); // 18:00+07 on 31/12/2025
+    }
+
     private sealed class DecemberClock : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => new(2026, 12, 15, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero); // 19:00+07 on 31/12/2026
     }
 
     private static void AddWave(AppDbContext db, SalesOrderLine line, Batch batch, decimal cartons)

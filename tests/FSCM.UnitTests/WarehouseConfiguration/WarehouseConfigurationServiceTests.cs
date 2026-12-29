@@ -172,12 +172,12 @@ public sealed class WarehouseConfigurationServiceTests
     [InlineData(BackgroundJobSettings.OrderDeadlineKey, """{"enabled":true,"pollIntervalMinutes":5,"prepaidPaymentWindowDays":0}""")]
     [InlineData(BackgroundJobSettings.OrderDeadlineKey, """{"enabled":true,"pollIntervalMinutes":5}""")]
     [InlineData(BackgroundJobSettings.AllocationRecoveryKey, """{"enabled":"true"}""")]
-    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true,"period":"week"}""")]
+    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true,"period":"year"}""")]
     [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true}""")]
-    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"period":"year"}""")]
-    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true,"period":"year","fiscalYearStartMonth":0}""")]
-    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true,"period":"year","fiscalYearStartMonth":13}""")]
-    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true,"period":"year","fiscalYearStartMonth":"4"}""")]
+    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"fiscalYears":[]}""")]
+    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true,"fiscalYears":[{"code":"FY2026","startDate":"2026-01-02","endDate":"2026-12-31","closingAt":"2027-01-05T17:00:00+07:00"}]}""")]
+    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true,"fiscalYears":[{"code":"FY2026","startDate":"2026-01-01","endDate":"2026-12-31","closingAt":"2026-12-30T17:00:00+07:00"}]}""")]
+    [InlineData(BackgroundJobSettings.ProductionPlanningKey, """{"enabled":true,"fiscalYears":[{"code":"FY2026","startDate":"2026-01-01","endDate":"2026-12-31"}]}""")]
     public async Task Invalid_job_settings_are_rejected_before_any_version_is_written(string key, string json)
     {
         var fixture = new Fixture();
@@ -189,17 +189,30 @@ public sealed class WarehouseConfigurationServiceTests
     }
 
     [Fact]
-    public async Task Production_planning_can_switch_period_and_be_disabled_live()
+    public async Task Production_planning_saves_fiscal_years_and_protects_closed_years_from_modification()
     {
         var fixture = new Fixture();
         var reader = new BackgroundJobSettings(fixture.Store);
         var key = BackgroundJobSettings.ProductionPlanningKey;
-        await fixture.Service.UpdateConfigurationAsync(key, """{"enabled":true,"period":"month"}""", Guid.NewGuid(), default);
-        Assert.Equal(new ProductionPlanningSettings(true, "month"), await reader.ReadAsync<ProductionPlanningSettings>(key, default));
-        await fixture.Service.UpdateConfigurationAsync(key, """{"enabled":false,"period":"year"}""", Guid.NewGuid(), default);
-        Assert.Equal(new ProductionPlanningSettings(false, "year", 1), await reader.ReadAsync<ProductionPlanningSettings>(key, default));
-        await fixture.Service.UpdateConfigurationAsync(key, """{"enabled":true,"period":"year","fiscalYearStartMonth":4}""", Guid.NewGuid(), default);
-        Assert.Equal(new ProductionPlanningSettings(true, "year", 4), await reader.ReadAsync<ProductionPlanningSettings>(key, default));
+        var pastClosing = Now.AddHours(-1).ToOffset(TimeSpan.FromHours(7)).ToString("O");
+        var futureClosing = Now.AddYears(1).ToOffset(TimeSpan.FromHours(7)).ToString("O");
+
+        await fixture.Service.UpdateConfigurationAsync(key,
+            $$"""{"enabled":true,"fiscalYears":[{"code":"fy2025","startDate":"2025-01-01","endDate":"2025-12-31","closingAt":"{{pastClosing}}"}]}""",
+            Guid.NewGuid(), default);
+        var saved = await reader.ReadAsync<ProductionPlanningSettings>(key, default);
+        Assert.True(saved.Enabled);
+        Assert.Single(saved.FiscalYears!);
+
+        // Updating an already-closed year fails with conflict, while adding an open year succeeds.
+        await Assert.ThrowsAsync<WarehouseConfigurationOperationException>(() =>
+            fixture.Service.UpdateConfigurationAsync(key, """{"enabled":true,"fiscalYears":[]}""", Guid.NewGuid(), default));
+        await fixture.Service.UpdateConfigurationAsync(key,
+            $$"""{"enabled":false,"fiscalYears":[{"code":"FY2025","startDate":"2025-01-01","endDate":"2025-12-31","closingAt":"{{pastClosing}}"},{"code":"FY2026","startDate":"2026-01-01","endDate":"2026-12-31","closingAt":"{{futureClosing}}"}]}""",
+            Guid.NewGuid(), default);
+        var expanded = await reader.ReadAsync<ProductionPlanningSettings>(key, default);
+        Assert.False(expanded.Enabled);
+        Assert.Equal(2, expanded.FiscalYears!.Length);
     }
 
     [Fact]

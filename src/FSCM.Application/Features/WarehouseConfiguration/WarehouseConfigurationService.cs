@@ -380,6 +380,8 @@ public sealed partial class WarehouseConfigurationService(
         {
             var history = histories[value.Key];
             var current = history.SingleOrDefault(item => item.IsActive);
+            if (value.Key == BackgroundJobSettings.ProductionPlanningKey && current is not null)
+                EnsureClosedFiscalYearsUnchanged(current.ConfigValue, value.Json, now);
             if (current is not null && JsonEquivalent(current.ConfigValue, value.Json))
             {
                 results.Add(ToConfigurationResult(current));
@@ -443,6 +445,21 @@ public sealed partial class WarehouseConfigurationService(
             if (index > 0 && rule.MinDistanceMeters <= ordered[index - 1].MaxDistanceMeters)
                 throw WarehouseConfigurationOperationException.Validation("Active transit-time distance ranges cannot overlap.");
         }
+    }
+
+    private static void EnsureClosedFiscalYearsUnchanged(string beforeJson, string afterJson, DateTimeOffset now)
+    {
+        static FiscalYearSetting[] Read(string json)
+        {
+            try
+            {
+                return FiscalCalendar.Normalize(JsonSerializer.Deserialize<ProductionPlanningSettings>(json,
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web))?.FiscalYears, out _);
+            }
+            catch (JsonException) { return []; }
+        }
+        if (FiscalCalendar.ClosedYearChange(Read(beforeJson), Read(afterJson), now) is { } error)
+            throw WarehouseConfigurationOperationException.Conflict(error);
     }
 
     private static string NormalizeConfigurationKey(string key)

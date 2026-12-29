@@ -42,17 +42,18 @@ public sealed partial class ProductionPlanService
         JsonSerializer.Deserialize<Evidence>(line.AnalysisJson!) ?? throw new InvalidOperationException("Missing V2 evidence.");
 
     private async Task<ProductionPlanLine[]> BuildV2Async(ProductionPlan plan, DateOnly today,
-        ProductionPlanningOptions options, CancellationToken ct)
+        ProductionPlanningOptions options, FiscalCutoff fiscalCutoff, CancellationToken ct)
     {
         options.Validate();
-        var end = new DateOnly(today.Year, today.Month, 1);
+        var end = fiscalCutoff.DataEndExclusive;
         var start = end.AddMonths(-24);
-        var sales = await demand.ReadAsync(start, end, ct);
+        var sales = await demand.ReadAsync(start, end, ct, lockedAt: fiscalCutoff.LockedAt);
         if (sales.Length == 0) return [];
         // An older explicit reference remains available in the original SO column, but never
         // expands training history or smuggles unfinished months into the trend chart.
         var legacy = plan.HistoryStart < start
-            ? await demand.ReadAsync(plan.HistoryStart, plan.HistoryEnd < start ? plan.HistoryEnd.AddDays(1) : start, ct)
+            ? await demand.ReadAsync(plan.HistoryStart, plan.HistoryEnd < start ? plan.HistoryEnd.AddDays(1) : start, ct,
+                lockedAt: fiscalCutoff.LockedAt)
             : [];
         var byKey = sales.Concat(legacy).ToDictionary(x => (x.Month, x.ProductId, x.WarehouseId));
         var cutoff = end.AddDays(-1);
@@ -84,7 +85,7 @@ public sealed partial class ProductionPlanService
             ShelfLife = inventory.ShelfLife.Where(x => products.Contains(x.Key)).ToDictionary()
         });
         var prior = new List<ProductionSupplyRequest>();
-        var bridge = PriorPeriods(plan, today, overrides, days, options.FiscalYearStartMonth);
+        var bridge = PriorPeriods(plan, today, overrides, days, fiscalCutoff.Target.StartDate);
         var targets = ProductionForecast.Months(plan);
         var predictions = new Dictionary<ProductionPlanLine, Prediction>();
         foreach (var pair in sales.GroupBy(x => (x.ProductId, x.WarehouseId)))
@@ -276,7 +277,7 @@ public sealed partial class ProductionPlanService
         CheckVersions(policy.MonthVersions, versions, plan.StartDate);
         CheckVersions(policy.DayVersions ?? [], days, plan.StartDate);
         // Keep the calendar of months that have already started when revising an annual plan.
-        var refreshFrom = plan.StartDate > Today ? plan.StartDate : ProductionForecast.Next("month", Today);
+        var refreshFrom = plan.StartDate > Today ? plan.StartDate : ProductionForecast.NextMonth(Today);
         var calendar = policy.Options.Holidays.Where(day => day < refreshFrom)
             .Concat(holidays.Where(day => day >= refreshFrom)).ToArray();
         policy = policy with { MonthVersions = versions, DayVersions = days,

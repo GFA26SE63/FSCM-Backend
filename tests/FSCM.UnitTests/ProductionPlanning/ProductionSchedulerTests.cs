@@ -50,7 +50,7 @@ public sealed class ProductionSchedulerTests
     [Fact]
     public void A_range_shares_only_selected_working_days_and_can_ship_after_month_end()
     {
-        var plan = ProductionForecast.Period(new("range", new(2027, 2, 25), EndDate: new(2027, 2, 28)), February);
+        var plan = new ProductionPlan { Id = Guid.NewGuid(), Period = "range", StartDate = new(2027, 2, 25), EndDate = new(2027, 2, 28) };
         var options = Capacity(2);
         options.DaysOff = [DayOfWeek.Saturday];
         options.Holidays = [new(2027, 2, 26)];

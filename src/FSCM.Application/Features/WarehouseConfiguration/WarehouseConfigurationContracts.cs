@@ -130,7 +130,7 @@ public static class BusinessConfigurationKeys
             [EmailTemplates.PasswordResetKey] = new("object", "Email đặt lại mật khẩu"),
             [FSCM.Application.Features.Identity.PasswordResetPolicy.Key] = new("object", "Quy tắc gửi email đặt lại mật khẩu"),
             [BackgroundJobSettings.AllocationRecoveryKey] = new("object", "Tự động phục hồi phân bổ bị gián đoạn"),
-            [BackgroundJobSettings.ProductionPlanningKey] = new("object", "Tự động lập kế hoạch sản xuất theo tháng hoặc năm"),
+            [BackgroundJobSettings.ProductionPlanningKey] = new("object", "Tự động lập kế hoạch sản xuất theo năm tài chính và mốc chốt sổ"),
             [ProductionHolidays] = new("array", "Ngày nghỉ sản xuất"),
             [DisabledProductionHolidays] = new("array", "Ngày nghỉ sản xuất đã tắt"),
             [DisabledCreditTermDays] = new("array", "Kỳ hạn công nợ đã tắt"),
