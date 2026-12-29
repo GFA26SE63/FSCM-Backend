@@ -509,10 +509,13 @@ public sealed class ProductionPlanWorkflowTests
             Assert.Equal(feb, frozen.Lines.Single(x => x.Month == feb).StockAsOf);
             Assert.Equal(9m, frozen.Lines.Single(x => x.Month == feb).Supply.OpeningStock);
             Assert.Equal(26, frozen.Lines.Single(x => x.Month == feb).SuggestedCartons);
+            Assert.True(revised.Lines.Single(x => x.Month == feb).Recalculated);
+            Assert.Equal(32, revised.Lines.Single(x => x.Month == feb).PreviousCartons);
 
             var manualEdit = await Run(planner, $"{Path}/{revised.Run.Id}/adjust", Change(feb, 36));
             Assert.False(manualEdit.Lines.Single(x => x.Month == feb).Recalculated);
-            Assert.Equal(26, manualEdit.Lines.Single(x => x.Month == feb).PreviousCartons);
+            Assert.Equal(26, manualEdit.Lines.Single(x => x.Month == feb).SuggestedCartons);
+            Assert.Equal(32, manualEdit.Lines.Single(x => x.Month == feb).PreviousCartons);
             Assert.True(manualEdit.Lines.Single(x => x.Month == feb.AddMonths(1)).Recalculated);
             Assert.Equal(20, manualEdit.Lines.Single(x => x.Month == feb.AddMonths(1)).PlannedCartons);
             Assert.False(manualEdit.Run.Blocked);

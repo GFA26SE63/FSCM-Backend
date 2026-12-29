@@ -200,6 +200,9 @@ public sealed class ProductionDemandReaderPostgresTests
                 new ProductionPlanner(admin.Id, admin.FullName, admin.Role), default);
             Assert.Equal(21, result.Lines.Where(x => x.Month == new DateOnly(2026, 1, 1)).Sum(x => x.PlannedCartons));
             Assert.Equal(2, result.Lines.Count(x => x.Month == new DateOnly(2026, 1, 1)));
+            Assert.Equal(7m, result.Lines.Single(x => x.Month == new DateOnly(2026, 2, 1) && x.WarehouseId == a.WarehouseId).OrderedCartons);
+            Assert.Equal(0m, result.Lines.Single(x => x.Month == new DateOnly(2026, 2, 1) && x.WarehouseId == b.WarehouseId).OrderedCartons);
+            Assert.DoesNotContain(result.Lines, x => x.Month == new DateOnly(2026, 12, 1) && x.OrderedCartons > 0);
             var production = await legacyPlanner.ScheduleAsync(new DateOnly(2026, 1, 1), new DateOnly(2026, 1, 31), default);
             Assert.Equal(13, production.Where(x => x.WarehouseId == a.WarehouseId).Sum(x => x.CartonCount));
             Assert.Equal(8, production.Where(x => x.WarehouseId == b.WarehouseId).Sum(x => x.CartonCount));
@@ -218,8 +221,9 @@ public sealed class ProductionDemandReaderPostgresTests
             Assert.Equal(new DateOnly(2026, 12, 31), forecast.Run.ForecastAsOf);
             var history = await v2.AnalysisAsync(forecast.Run.Id, product.Id, default);
             Assert.Equal(21m, history.History.Where(x => x.Month == jan).Sum(x => x.OrderedCartons));
-            Assert.Equal(7m, history.History.Single(x => x.Month == feb).OrderedCartons);
-            Assert.Equal(6m, history.History.Single(x => x.Month == new DateOnly(2025, 12, 1) && x.WarehouseId == b.WarehouseId).OrderedCartons);
+            Assert.Equal(7m, history.History.Single(x => x.Month == feb && x.WarehouseId == a.WarehouseId).OrderedCartons);
+            Assert.Equal(9m, history.History.Single(x => x.Month == feb && x.WarehouseId == b.WarehouseId).OrderedCartons);
+            Assert.Equal(10m, history.History.Single(x => x.Month == new DateOnly(2025, 12, 1) && x.WarehouseId == b.WarehouseId).OrderedCartons);
             Assert.All(history.Lines, x => Assert.Equal("low", x.Forecast.Confidence));
 
             // Reconstruct legacy orders for rows without saved order snapshots.
