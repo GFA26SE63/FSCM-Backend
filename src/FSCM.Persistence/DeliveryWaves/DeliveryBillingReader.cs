@@ -108,6 +108,21 @@ internal static class DeliveryBillingReader
             let received = (from i in db.Set<DeliveryInvoice>() join l in db.Set<DeliveryInvoiceLine>() on i.Id equals l.InvoiceId
                 where i.SalesOrderId == line.SalesOrderId && l.ProductId == line.ProductId select (decimal?)l.Quantity).Sum() ?? 0
             select new { line.SalesOrderId, closed, Due = line.OrderedQuantity - received - closed };
+        // List tabs: "Active" = not yet delivered or closed, "History" = the rest.
+        if (filter is OrderListGroups.Active or OrderListGroups.History)
+        {
+            var activeStatuses = new[] { OrderStatuses.Allocating, OrderStatuses.AwaitingAllocationApproval,
+                OrderStatuses.Quoted, OrderStatuses.PaymentPending, OrderStatuses.ConvertedToPo,
+                OrderStatuses.Picking, OrderStatuses.Issued, OrderStatuses.Delivering };
+            // A demand order with a billing agreement follows its fulfillment, not its own status.
+            var active = orders.Where(o =>
+                o.IsDemandOrder && db.Set<DeliveryBillingAgreement>().Any(a => a.SalesOrderId == o.Id)
+                    ? o.Status != OrderStatuses.Withdrawn && balances.Any(b => b.SalesOrderId == o.Id && b.Due > 0)
+                    : activeStatuses.Contains(o.Status));
+            return filter == OrderListGroups.Active
+                ? active
+                : orders.Where(o => !active.Select(x => x.Id).Contains(o.Id));
+        }
         var matching = from agreement in db.Set<DeliveryBillingAgreement>()
             join o in db.SalesOrderRecords on agreement.SalesOrderId equals o.Id
             let done = !balances.Any(b => b.SalesOrderId == o.Id && b.Due > 0)

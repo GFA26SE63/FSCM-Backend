@@ -307,6 +307,13 @@ public sealed record OrderTimelineResult(
     IReadOnlyCollection<OrderStatusHistoryResult> Events,
     IReadOnlyCollection<OrderShipmentLinkResult> Shipments);
 
+/// <summary>Filter-only order groups for list tabs; never stored on an order.</summary>
+public static class OrderListGroups
+{
+    public const string Active = "Active";
+    public const string History = "History";
+}
+
 public static class OrderStatuses
 {
     public const string Allocating = "Allocating";
