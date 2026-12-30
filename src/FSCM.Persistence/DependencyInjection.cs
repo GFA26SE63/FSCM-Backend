@@ -104,6 +104,7 @@ public static class DependencyInjection
         services.AddScoped<MonthlySalesKpiStore>();
         services.AddScoped<IBusinessReportStore, BusinessReportStore>();
         services.AddScoped<IWarehouseLogisticsReportStore, WarehouseLogisticsReportStore>();
+        services.AddScoped<ProductionVarianceReportStore>();
         services.AddScoped<FSCM.Application.Features.Dashboard.IDashboardStore, FSCM.Persistence.Dashboard.DashboardStore>();
         services.AddScoped<IIdentityStore, IdentityStore>();
         services.AddScoped<FSCM.Application.Features.Roles.IRoleStore, FSCM.Persistence.Roles.RoleStore>();
