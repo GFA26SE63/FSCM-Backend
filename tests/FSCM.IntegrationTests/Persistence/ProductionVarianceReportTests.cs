@@ -60,14 +60,19 @@ public sealed class ProductionVarianceReportTests
     [PostgresWorkflowFact]
     public async Task Reads_winning_v2_and_range_overrides_merges_factory_actuals_and_degrades_when_factory_fails()
     {
-        await using var db = new AppDbContext(TestDatabase());
+        var dbOptions = TestDatabase();
+        await using var db = new AppDbContext(dbOptions);
         Assert.False(await db.Database.CanConnectAsync());
         try
         {
             await db.Database.MigrateAsync();
-            var wh1 = await db.WarehouseRecords.OrderBy(w => w.Code).FirstAsync();
-            var wh2 = await db.WarehouseRecords.Where(w => w.Id != wh1.Id).OrderBy(w => w.Code).FirstAsync();
-            var product = await db.ProductRecords.OrderBy(p => p.Sku).FirstAsync();
+            var now = DateTimeOffset.UtcNow;
+            var region = new Region { Id = Guid.NewGuid(), Code = "R-VAR", Name = "Variance Region", IsActive = true, CreatedAt = now, UpdatedAt = now };
+            var category = new ProductCategory { Id = Guid.NewGuid(), Code = "CAT-VAR", Name = "Variance Category", IsActive = true, CreatedAt = now, UpdatedAt = now };
+            var wh1 = new Warehouse { Id = Guid.NewGuid(), Code = "WH-A", Name = "Warehouse A", RegionId = region.Id, IsActive = true, CreatedAt = now, UpdatedAt = now };
+            var wh2 = new Warehouse { Id = Guid.NewGuid(), Code = "WH-B", Name = "Warehouse B", RegionId = region.Id, IsActive = true, CreatedAt = now, UpdatedAt = now };
+            var product = new Product { Id = Guid.NewGuid(), ProductCategoryId = category.Id, Sku = "SKU-VAR-01", Name = "Variance Milk", Unit = "Carton", Status = "Published", ShelfLifeHours = 1000, NearDateThresholdHours = 24, CreatedAt = now, UpdatedAt = now };
+            db.AddRange(region, category, wh1, wh2, product);
 
             var jan = new DateOnly(2028, 1, 1);
             var yearPlanId = Guid.NewGuid();
@@ -176,8 +181,9 @@ public sealed class ProductionVarianceReportTests
 
             using var api = identity.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
             {
-                services.AddScoped(_ => new AppDbContext(db.Database.GetDbConnection().ConnectionString is { } cs
-                    ? new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(cs).Options : TestDatabase()));
+                services.RemoveAll<AppDbContext>();
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.AddScoped(_ => new AppDbContext(dbOptions));
                 services.RemoveAll<IFactoryGateway>();
                 services.AddSingleton<IFactoryGateway>(gateway);
             }));
