@@ -41,6 +41,7 @@ public static class ApiPermissionCatalog
         new("BusinessConfigurations", "Update", "Admin"),
         new("BusinessReports", "Financial", "Admin", "Operator", "SalesManager"),
         new("BusinessReports", "PickingLotDifferences", "Admin", "Operator"),
+        new("BusinessReports", "ProductionVariance", "Admin", "Operator"),
         new("BusinessReports", "Receivables", "Admin", "Operator", "SalesManager"),
         new("BusinessReports", "Promotions", "Admin", "Operator", "SalesManager"),
         new("BusinessReports", "Loyalty", "Admin", "Operator", "SalesManager"),

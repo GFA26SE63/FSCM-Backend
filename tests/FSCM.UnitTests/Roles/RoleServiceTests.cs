@@ -21,6 +21,20 @@ public sealed class RoleServiceTests
             mapping.ScreenCode == "mobile-rt-order-create" && mapping.ApiCode == "api:Orders.SubmitOffline");
     }
 
+    [Fact]
+    public void Production_variance_report_is_restricted_to_admin_and_operator()
+    {
+        const string key = "api:BusinessReports.ProductionVariance";
+        var catalog = Assert.Single(ApiPermissionCatalog.All, x => x.Key == key);
+        Assert.Equal(["Admin", "Operator"], catalog.InitialRoles);
+        var mappings = ScreenOperationDependencies.InitialMappings()
+            .Where(x => x.ApiCode == key)
+            .Select(x => (x.BusinessRole, x.ScreenCode))
+            .OrderBy(x => x.BusinessRole)
+            .ToArray();
+        Assert.Equal([("Admin", "reports"), ("Operator", "reports")], mappings);
+    }
+
     private readonly FakeRoleStore _store = new();
     private readonly FixedTimeProvider _timeProvider = new(new DateTimeOffset(2026, 11, 22, 12, 0, 0, TimeSpan.Zero));
     private readonly RoleService _service;

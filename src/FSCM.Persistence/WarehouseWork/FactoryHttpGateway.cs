@@ -1,4 +1,5 @@
 using FSCM.Application.Features.ProductionPlanning;
+using FSCM.Application.Features.Reports;
 using System.Net.Http.Json;
 using System.Net;
 using System.Text.Json;
@@ -19,6 +20,8 @@ public interface IFactoryGateway
     Task<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply[]> ProductionSupplyAsync(DateOnly from, CancellationToken ct) =>
         Task.FromResult(Array.Empty<FSCM.Application.Features.DeliveryWaves.ProductionDeliverySupply>());
     Task<FactoryInboundPallet[]> DispatchedAsync(Guid[] warehouseIds, CancellationToken ct);
+    Task<FactoryProductionActualsReport> ProductionActualsAsync(DateOnly from, DateOnly to, CancellationToken ct) =>
+        Task.FromResult(new FactoryProductionActualsReport(from, to, [], []));
     Task<PalletManifest> ManifestAsync(string code, CancellationToken ct);
     Task<FactoryReplacementDispatch[]> ReplacementDispatchesAsync(Guid receiptId, CancellationToken ct);
     Task<FactorySourceTrace> TraceAsync(string code, CancellationToken ct);
@@ -78,6 +81,9 @@ public sealed class FactoryHttpGateway(HttpClient http, ProductionSupplyCache? c
         warehouseIds.Length == 0 ? Task.FromResult(Array.Empty<FactoryInboundPallet>()) :
         Send<FactoryInboundPallet[]>(HttpMethod.Get, "api/integration/dispatches?" +
             string.Join("&", warehouseIds.Distinct().Select(id => $"warehouseIds={id:D}")), null, ct);
+    public Task<FactoryProductionActualsReport> ProductionActualsAsync(DateOnly from, DateOnly to, CancellationToken ct) =>
+        Send<FactoryProductionActualsReport>(HttpMethod.Get,
+            $"api/integration/production-actuals?from={from:yyyy-MM-dd}&to={to:yyyy-MM-dd}", null, ct);
     public Task<FactorySourceTrace> TraceAsync(string code, CancellationToken ct) => Send<FactorySourceTrace>(HttpMethod.Get, $"api/integration/trace?code={Uri.EscapeDataString(code)}", null, ct);
     public async Task<Guid> AcknowledgeReceiptAsync(FactoryReceiptSync receipt, CancellationToken ct)
     {

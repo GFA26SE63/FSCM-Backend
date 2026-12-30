@@ -691,3 +691,166 @@ public interface IBusinessReportStore
     Task<FulfillmentReportResult> GetFulfillmentAsync(FulfillmentReportQuery query, Guid actorUserId, string actorRole, CancellationToken ct);
     Task<InventoryRiskReportResult> GetInventoryRiskAsync(InventoryRiskReportQuery query, Guid actorUserId, string actorRole, CancellationToken ct);
 }
+
+// 8. PRODUCTION PLAN VS ACTUAL VARIANCE REPORT
+public static class ProductionVarianceStatus
+{
+    public const string Short = "short";
+    public const string OnTarget = "on_target";
+    public const string Over = "over";
+    public const string Unscheduled = "unscheduled";
+    public const string Unavailable = "unavailable";
+}
+
+public sealed record ProductionVarianceReportQuery(
+    DateOnly FromDate,
+    DateOnly ToDate,
+    Guid? ProductId = null,
+    string? ProductionLine = null,
+    Guid? WarehouseId = null,
+    string? Status = null,
+    string? Search = null);
+
+public sealed record FactoryProductionActualLineRow(
+    DateOnly ProductionDate,
+    string ProductionLine,
+    string? ProductionLineName,
+    Guid ProductId,
+    string Sku,
+    string ProductName,
+    long BatchCount,
+    long PalletCount,
+    long ScheduledCartons,
+    long SupplementalCartons,
+    long PackedCartons,
+    long DispatchedCartons,
+    long ReceivedCartons);
+
+public sealed record FactoryProductionActualWarehouseRow(
+    DateOnly ProductionDate,
+    string ProductionLine,
+    Guid ProductId,
+    string Sku,
+    string ProductName,
+    Guid DestinationWarehouseId,
+    long DispatchedScheduledCartons,
+    long DispatchedSupplementalCartons,
+    long ReceivedScheduledCartons,
+    long ReceivedSupplementalCartons);
+
+public sealed record FactoryProductionActualsReport(
+    DateOnly FromDate,
+    DateOnly ToDate,
+    FactoryProductionActualLineRow[] Lines,
+    FactoryProductionActualWarehouseRow[] Warehouses);
+
+public sealed record ProductionVarianceSummary(
+    long ScheduledCartons,
+    long? ActualScheduledCartons,
+    long? ActualSupplementalCartons,
+    long? ActualTotalCartons,
+    long? VarianceCartons,
+    decimal? FulfillmentPercent,
+    long? DispatchedFromFactoryCartons,
+    long? ReceivedAtWarehouseCartons,
+    long? PackedAtFactoryCartons,
+    int? ShortSkuCount,
+    int? OnTargetSkuCount,
+    int? OverSkuCount,
+    int? UnscheduledSkuCount);
+
+public sealed record ProductionVarianceSkuRow(
+    Guid ProductId,
+    string Sku,
+    string ProductName,
+    long ScheduledCartons,
+    long? ActualScheduledCartons,
+    long? ActualSupplementalCartons,
+    long? ActualTotalCartons,
+    long? VarianceCartons,
+    decimal? FulfillmentPercent,
+    long? DispatchedCartons,
+    long? ReceivedCartons,
+    long? PackedCartons,
+    string Status);
+
+public sealed record ProductionVarianceDateRow(
+    DateOnly Date,
+    Guid ProductId,
+    string Sku,
+    string ProductName,
+    long ScheduledCartons,
+    long? ActualScheduledCartons,
+    long? ActualSupplementalCartons,
+    long? ActualTotalCartons,
+    long? VarianceCartons,
+    decimal? FulfillmentPercent,
+    long? DispatchedCartons,
+    long? ReceivedCartons,
+    long? PackedCartons,
+    string Status);
+
+public sealed record ProductionVarianceLineSummary(
+    string ProductionLine,
+    string ProductionLineName,
+    long ScheduledCartons,
+    long? ActualScheduledCartons,
+    long? ActualSupplementalCartons,
+    long? ActualTotalCartons,
+    long? VarianceCartons,
+    decimal? FulfillmentPercent,
+    long? PackedCartons,
+    long? DispatchedCartons,
+    long? ReceivedCartons,
+    string Status);
+
+public sealed record ProductionVarianceLineRow(
+    string ProductionLine,
+    string ProductionLineName,
+    Guid ProductId,
+    string Sku,
+    string ProductName,
+    long ScheduledCartons,
+    long? ActualScheduledCartons,
+    long? ActualSupplementalCartons,
+    long? ActualTotalCartons,
+    long? VarianceCartons,
+    decimal? FulfillmentPercent,
+    long? PackedCartons,
+    long? DispatchedCartons,
+    long? ReceivedCartons,
+    string Status);
+
+public sealed record ProductionVarianceWarehouseRow(
+    Guid WarehouseId,
+    string WarehouseCode,
+    string WarehouseName,
+    Guid ProductId,
+    string Sku,
+    string ProductName,
+    long ScheduledForWarehouseCartons,
+    long? DispatchedScheduledCartons,
+    long? DispatchedSupplementalCartons,
+    long? DispatchedTotalCartons,
+    long? ReceivedScheduledCartons,
+    long? ReceivedSupplementalCartons,
+    long? ReceivedTotalCartons,
+    long? InTransitCartons,
+    long? WarehouseVarianceCartons,
+    decimal? WarehouseFulfillmentPercent,
+    string Status);
+
+public sealed record ProductionVarianceLineOption(string Code, string Name);
+
+public sealed record ProductionVarianceReportResult(
+    DateOnly FromDate,
+    DateOnly ToDate,
+    bool FactoryAvailable,
+    ProductionVarianceSummary Summary,
+    ProductionVarianceSkuRow[] BySku,
+    ProductionVarianceDateRow[] ByDate,
+    ProductionVarianceLineSummary[] LineSummaries,
+    ProductionVarianceLineRow[] ByLine,
+    ProductionVarianceWarehouseRow[] ByWarehouse,
+    ProductionVarianceLineOption[] AvailableLines,
+    IReadOnlyCollection<string> Notes);
