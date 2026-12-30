@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using FSCM.Application.Features.Reports;
+using FSCM.Persistence.Reports;
 using FSCM.Persistence.WarehouseWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -43,6 +44,13 @@ public sealed class BusinessReportsController(BusinessReportService service) : C
     [HttpGet("inventory-risk")]
     public Task<InventoryRiskReportResult> InventoryRisk([FromQuery] InventoryRiskReportQuery query, CancellationToken ct) =>
         service.InventoryRisk(query, ActorId(), ActorRole(), ct);
+
+    [HttpGet("production-variance")]
+    public Task<ProductionVarianceReportResult> ProductionVariance(
+        [FromQuery] ProductionVarianceReportQuery query,
+        [FromServices] ProductionVarianceReportStore varianceStore,
+        CancellationToken ct) =>
+        varianceStore.ReadAsync(query, ActorRole(), ct);
 
     private Guid ActorId() => Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var uid)
         ? uid
