@@ -49,6 +49,22 @@ public sealed class RetailerReceivableServiceTests
         Assert.Equal(1, page.TotalPages);
     }
 
+    [Theory]
+    [InlineData("Open", "DH-000001")]
+    [InlineData(PaymentStatuses.Paid, "DH-000002")]
+    public async Task Splits_receivables_into_open_and_paid(string status, string expected)
+    {
+        var open = CreateView("DH-000001");
+        var paid = CreateView("DH-000002");
+        paid.Payment.Payment.Status = PaymentStatuses.Paid;
+        paid.Payment.Payment.ConfirmedAmount = paid.Payment.Payment.AdjustedAmount;
+
+        var page = await CreateService(open, paid).ListAsync(RetailerUserId,
+            new(status, null, null, null, null, 1, 100), default);
+
+        Assert.Equal(expected, Assert.Single(page.Items).OrderCode);
+    }
+
     [Fact]
     public async Task Refund_history_carries_a_signed_proof_url_but_never_an_unsafe_key()
     {

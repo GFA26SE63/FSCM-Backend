@@ -370,7 +370,8 @@ public sealed class OrderService(
         CancellationToken cancellationToken)
     {
         if (!string.IsNullOrWhiteSpace(query.Status) && !OrderStatusSet.Contains(query.Status) &&
-            !DeliveryWaves.DeliveryFulfillmentStatuses.IsKnown(query.Status))
+            !DeliveryWaves.DeliveryFulfillmentStatuses.IsKnown(query.Status) &&
+            query.Status is not (OrderListGroups.Active or OrderListGroups.History))
         {
             throw OrderOperationException.Validation("Order status filter is invalid.");
         }

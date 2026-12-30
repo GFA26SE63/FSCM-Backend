@@ -25,7 +25,9 @@ public sealed class RetailerReceivableService(
         if (!string.IsNullOrWhiteSpace(filter.Status))
         {
             var status = NormalizeStatus(filter.Status);
-            query = query.Where(item => item.Status == status);
+            query = status == OpenFilter
+                ? query.Where(item => item.Status != PaymentStatuses.Paid && item.Status != PaymentStatuses.Cancelled)
+                : query.Where(item => item.Status == status);
         }
         if (!string.IsNullOrWhiteSpace(filter.OrderCode))
         {
@@ -116,8 +118,12 @@ public sealed class RetailerReceivableService(
         if (!string.IsNullOrWhiteSpace(filter.Status)) NormalizeStatus(filter.Status);
     }
 
+    /// <summary>Filter-only group: every receivable still to be paid.</summary>
+    private const string OpenFilter = "Open";
+
     private static string NormalizeStatus(string value) => value.Trim() switch
     {
+        OpenFilter => OpenFilter,
         PaymentStatuses.Unpaid => PaymentStatuses.Unpaid,
         PaymentStatuses.PartiallyPaid => PaymentStatuses.PartiallyPaid,
         PaymentStatuses.Paid => PaymentStatuses.Paid,

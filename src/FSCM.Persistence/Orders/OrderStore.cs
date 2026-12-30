@@ -225,7 +225,8 @@ public sealed class OrderStore(AppDbContext dbContext) : IOrderStore
         var query = dbContext.SalesOrderRecords.AsNoTracking().AsQueryable();
         query = query.Where(x => x.ParentSalesOrderId == null);
         if (!string.IsNullOrWhiteSpace(filter.Status))
-            query = FSCM.Application.Features.DeliveryWaves.DeliveryFulfillmentStatuses.IsKnown(filter.Status)
+            query = FSCM.Application.Features.DeliveryWaves.DeliveryFulfillmentStatuses.IsKnown(filter.Status) ||
+                    filter.Status is OrderListGroups.Active or OrderListGroups.History
                 ? DeliveryWaves.DeliveryBillingReader.Filter(dbContext, query, filter.Status)
                 : query.Where(item => item.Status == filter.Status &&
                     !dbContext.Set<DeliveryBillingAgreement>().Any(x => x.SalesOrderId == item.Id));
