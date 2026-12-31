@@ -10,6 +10,8 @@ public sealed class RewardRedemptionConfiguration : IEntityTypeConfiguration<Rew
     {
         builder.ToTable("REWARD_REDEMPTION");
         builder.HasKey(entity => entity.Id);
+        builder.Property(entity => entity.Code).HasMaxLength(40);
+        builder.HasIndex(entity => entity.Code).IsUnique();
         builder.Property(entity => entity.Id).HasColumnType("uuid").IsRequired();
         builder.Property(entity => entity.RetailerId).HasColumnType("uuid").IsRequired();
         builder.Property(entity => entity.LoyaltyRewardId).HasColumnType("uuid").IsRequired();

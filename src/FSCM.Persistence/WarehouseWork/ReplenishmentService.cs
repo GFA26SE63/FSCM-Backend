@@ -20,7 +20,7 @@ public sealed record CreateManualReplenishmentRequest(Guid WarehouseId, Guid Pro
 public sealed record CreateReplenishmentBatchRequest(Guid[] ClaimIds, string? Note);
 /// <summary>Một ca giao bù/đổi hàng chờ giao. Suggested là số thùng còn thiếu sau khi trừ tồn kho theo thứ tự đơn.</summary>
 public sealed record ReplenishmentShortage(Guid ClaimId, string OrderCode, string Sku, string ProductName, Guid WarehouseId,
-    string WarehouseCode, decimal Outstanding, decimal Available, decimal Suggested, bool HasOpenRequest);
+    string WarehouseCode, decimal Outstanding, decimal Available, decimal Suggested, bool HasOpenRequest, Guid OrderId = default);
 public sealed record ReplenishmentWarehouseOption(Guid Id, string Code, string Name);
 public sealed record ReplenishmentProductOption(Guid Id, string Sku, string Name);
 public sealed record ReplenishmentOptions(ReplenishmentWarehouseOption[] Warehouses, ReplenishmentProductOption[] Products,
@@ -29,7 +29,7 @@ public sealed record ReplenishmentOptions(ReplenishmentWarehouseOption[] Warehou
 /// <summary>ClaimId và OrderCode để trống khi yêu cầu tạo thủ công (Source = Manual).</summary>
 public sealed record ReplenishmentView(Guid Id, string Code, string Source, Guid? ClaimId, string? OrderCode, string Sku,
     string ProductName, Guid WarehouseId, string WarehouseCode, decimal Quantity, string Status, string? Reason,
-    string? Note, string? ReviewNote, string? FactoryBatchCode, DateTimeOffset CreatedAt, DateTimeOffset? ReviewedAt, int Version);
+    string? Note, string? ReviewNote, string? FactoryBatchCode, DateTimeOffset CreatedAt, DateTimeOffset? ReviewedAt, int Version, Guid? OrderId = null);
 
 /// <summary>Yêu cầu sản xuất bù khi kho thiếu tồn để giao bù/đổi hàng theo khiếu nại.</summary>
 public sealed class ReplenishmentService(AppDbContext db, TimeProvider clock, ReplenishmentReasonSettings reasonSettings)
@@ -55,7 +55,7 @@ public sealed class ReplenishmentService(AppDbContext db, TimeProvider clock, Re
         select new ReplenishmentView(request.Id, request.Code, request.Source,
             replacement == null ? null : (Guid?)replacement.ReceiptDiscrepancyId, order == null ? null : order.OrderCode,
             product.Sku, product.Name, warehouse.Id, warehouse.Code, request.Quantity, request.Status, request.Reason,
-            request.Note, request.ReviewNote, request.FactoryBatchCode, request.CreatedAt, request.ReviewedAt, request.Version);
+            request.Note, request.ReviewNote, request.FactoryBatchCode, request.CreatedAt, request.ReviewedAt, request.Version, order == null ? null : order.Id);
 
     public Task<ReplenishmentView[]> ListAsync(Guid actor, string role, CancellationToken ct)
     {
@@ -81,7 +81,32 @@ public sealed class ReplenishmentService(AppDbContext db, TimeProvider clock, Re
             [.. await reasonSettings.ReasonsAsync(ct), ReplenishmentReasonSettings.OtherReason]);
     }
 
-    private sealed record DemandRow(Guid ClaimId, Guid CaseId, string OrderCode, Guid ProductId, string Sku, string ProductName,
+    private async Task<Dictionary<(Guid, Guid), decimal>> IssuableStockAsync(Guid[] warehouseIds, Guid[] productIds, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        var today = FactoryTraceabilityService.VietnamDate(now);
+        var batches = await (from batch in db.BatchRecords.AsNoTracking()
+            join balance in db.InventoryBalanceRecords.AsNoTracking() on batch.Id equals balance.BatchId
+            join warehouse in db.WarehouseRecords.AsNoTracking() on batch.WarehouseId equals warehouse.Id
+            where warehouseIds.Contains(warehouse.Id) && productIds.Contains(batch.ProductId) && warehouse.IsActive
+                && batch.ExpirationDate > today && batch.ExpiryStatus != "Expired"
+                && !db.RecallHeldBatches.Any(held => held.Id == batch.Id)
+                && !db.InventoryLockRecords.Any(held => held.BatchId == batch.Id && held.Status == "Active" &&
+                    (held.TargetCode == null || held.RequiresResolution))
+            select new {
+                batch.Id, batch.WarehouseId, batch.ProductId, balance.AvailableQuantity,
+                Locked = db.InventoryLockRecords.Where(held => held.BatchId == batch.Id && held.Status == "Active")
+                    .Sum(held => (decimal?)held.LockedQuantity) ?? 0m,
+                Cartons = db.BatchQrLabelRecords.Where(label => label.BatchId == batch.Id && label.CurrentWarehouseId == warehouse.Id &&
+                    label.Status == QrLabelStatuses.Available).Sum(label => (decimal?)label.Quantity) ?? 0m,
+            }).ToArrayAsync(ct);
+        var holds = await FSCM.Persistence.DeliveryWaves.DeliveryInventoryHolds.ReadAsync(db, null, ct, now, includeTentatives: true);
+        return batches.GroupBy(batch => (batch.WarehouseId, batch.ProductId)).ToDictionary(group => group.Key,
+            group => group.Sum(batch => ReplenishmentStockRules.IssuableCartons(batch.Cartons, batch.AvailableQuantity, batch.Locked,
+                holds.Where(hold => hold.BatchId == batch.Id).Sum(hold => hold.Quantity))));
+    }
+
+    private sealed record DemandRow(Guid ClaimId, Guid CaseId, Guid OrderId, string OrderCode, Guid ProductId, string Sku, string ProductName,
         Guid WarehouseId, string WarehouseCode, decimal Outstanding);
 
     /// <summary>
@@ -99,28 +124,23 @@ public sealed class ReplenishmentService(AppDbContext db, TimeProvider clock, Re
                     join product in db.ProductRecords.AsNoTracking() on batch.ProductId equals product.Id
                     join warehouse in db.WarehouseRecords.AsNoTracking() on replacement.WarehouseId equals warehouse.Id
                     where replacement.Status == "Approved" && claim.Status == "Approved" && claim.PhysicalHandlingCompleted
-                    select new { replacement, claim, order.OrderCode, product, warehouse };
+                    select new { replacement, claim, order.OrderCode, OrderId = order.Id, product, warehouse };
         if (role is not (SystemRoles.Admin or SystemRoles.Operator))
             query = query.Where(row => ReportingScopeQueries.ManagedWarehouses(db, actor).Any(wh => wh.Id == row.replacement.WarehouseId));
         var demands = (await query.Select(row => new
         {
-            row.claim.Id, CaseId = row.replacement.Id, row.OrderCode, ProductId = row.product.Id, row.product.Sku, ProductName = row.product.Name,
+            row.claim.Id, CaseId = row.replacement.Id, row.OrderId, row.OrderCode, ProductId = row.product.Id, row.product.Sku, ProductName = row.product.Name,
             row.warehouse.Code, WarehouseId = row.warehouse.Id,
             Outstanding = (row.claim.ZeroCollectionWaived ? row.claim.ApprovedQuantity ?? 0 : row.claim.HandledQuantity ?? row.claim.ApprovedQuantity ?? 0) -
                 db.ShipmentRecords.Where(part => part.ReplacementCaseId == row.replacement.Id).Sum(part => part.ReceivedQuantity)
         }).Where(row => row.Outstanding > 0).OrderBy(row => row.OrderCode).ThenBy(row => row.Id).ToArrayAsync(ct))
-            .Select(row => new DemandRow(row.Id, row.CaseId, row.OrderCode, row.ProductId, row.Sku, row.ProductName, row.WarehouseId, row.Code, row.Outstanding))
+            .Select(row => new DemandRow(row.Id, row.CaseId, row.OrderId, row.OrderCode, row.ProductId, row.Sku, row.ProductName, row.WarehouseId, row.Code, row.Outstanding))
             .ToArray();
         if (demands.Length == 0) return [];
 
         var warehouseIds = demands.Select(row => row.WarehouseId).Distinct().ToArray();
         var productIds = demands.Select(row => row.ProductId).Distinct().ToArray();
-        var stock = (await (from label in db.BatchQrLabelRecords.AsNoTracking()
-                            join batch in db.BatchRecords.AsNoTracking() on label.BatchId equals batch.Id
-                            where label.Status == QrLabelStatuses.Available && warehouseIds.Contains(label.CurrentWarehouseId) && productIds.Contains(batch.ProductId)
-                            group label by new { WarehouseId = label.CurrentWarehouseId, batch.ProductId } into g
-                            select new { g.Key.WarehouseId, g.Key.ProductId, Quantity = g.Sum(label => label.Quantity) }).ToArrayAsync(ct))
-            .ToDictionary(row => (row.WarehouseId, row.ProductId), row => row.Quantity);
+        var stock = await IssuableStockAsync(warehouseIds, productIds, ct);
         var openCases = (await Requests.AsNoTracking().Where(row => row.ReplacementCaseId != null && Open.Contains(row.Status))
             .Select(row => row.ReplacementCaseId!.Value).ToArrayAsync(ct)).ToHashSet();
 
@@ -132,7 +152,7 @@ public sealed class ReplenishmentService(AppDbContext db, TimeProvider clock, Re
             var covered = Math.Min(remaining.GetValueOrDefault(key), demand.Outstanding);
             remaining[key] = remaining.GetValueOrDefault(key) - covered;
             rows.Add(new(demand.ClaimId, demand.OrderCode, demand.Sku, demand.ProductName, demand.WarehouseId, demand.WarehouseCode,
-                demand.Outstanding, stock.GetValueOrDefault(key), demand.Outstanding - covered, openCases.Contains(demand.CaseId)));
+                demand.Outstanding, stock.GetValueOrDefault(key), demand.Outstanding - covered, openCases.Contains(demand.CaseId), demand.OrderId));
         }
         return [.. rows];
     }
@@ -237,11 +257,8 @@ public sealed class ReplenishmentService(AppDbContext db, TimeProvider clock, Re
             if (request.Quantity > outstanding)
                 throw InventoryOperationException.Validation($"Số thùng vượt phần còn phải giao bù ({outstanding}).");
             // Chỉ sản xuất khi kho thực sự thiếu: tồn khả dụng của SKU tại kho phải nhỏ hơn số thùng cần giao bù.
-            var available = await (from label in db.BatchQrLabelRecords
-                                   join batch in db.BatchRecords on label.BatchId equals batch.Id
-                                   where label.CurrentWarehouseId == source.Case.WarehouseId && label.Status == QrLabelStatuses.Available &&
-                                         batch.ProductId == source.ProductId
-                                   select label.Quantity).SumAsync(ct);
+            var available = (await IssuableStockAsync([source.Case.WarehouseId], [source.ProductId], ct))
+                .GetValueOrDefault((source.Case.WarehouseId, source.ProductId));
             if (available >= outstanding)
                 throw InventoryOperationException.Conflict("Kho còn đủ hàng để giao bù, hãy soạn hàng thay vì yêu cầu sản xuất.");
             if (await Requests.AnyAsync(row => row.ReplacementCaseId == source.Case.Id && Open.Contains(row.Status), ct))

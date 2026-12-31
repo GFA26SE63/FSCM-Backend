@@ -9,7 +9,7 @@ public sealed record RedemptionResult(
     int Quantity, int RedeemedPoints, string Status, int BalanceAfter,
     string ClientRequestId, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     string? RetailerCode = null, string? RetailerName = null, int? HeldPoints = null, bool QuantityIsEstimated = false,
-    Guid? RegionId = null, IReadOnlyCollection<Guid>? SalesGroupIds = null);
+    Guid? RegionId = null, IReadOnlyCollection<Guid>? SalesGroupIds = null, string? Code = null);
 
 public sealed record RedemptionView(RewardRedemption Redemption, LoyaltyReward Reward, int BalanceAfter,
     string? RetailerCode = null, string? RetailerName = null, int? HeldPoints = null,
