@@ -16,7 +16,7 @@ public sealed record SaveReplacementPickingRequest(int ExpectedVersion, string[]
 public sealed record ReplacementPickedCarton(string QrCode, decimal Quantity);
 public sealed record ReplacementPickingResult(int PickingVersion, ReplacementPickedCarton[] PickedCartons);
 public sealed record ReplacementIssueCandidate(Guid ClaimId, string OrderCode, string Sku, decimal OutstandingQuantity,
-    int Version, Guid WarehouseId, int PickingVersion, ReplacementPickedCarton[] PickedCartons);
+    int Version, Guid WarehouseId, int PickingVersion, ReplacementPickedCarton[] PickedCartons, DateTimeOffset CreatedAt = default, Guid OrderId = default);
 
 public sealed partial class WarehouseWorkService
 {
@@ -29,18 +29,18 @@ public sealed partial class WarehouseWorkService
                     join batch in db.BatchRecords on item.BatchId equals batch.Id
                     join product in db.ProductRecords on batch.ProductId equals product.Id
                     where replacement.Status == "Approved" && claim.Status == "Approved" && claim.PhysicalHandlingCompleted
-                    select new { replacement, claim, order.OrderCode, product.Sku };
+                    select new { replacement, claim, order.OrderCode, OrderId = order.Id, product.Sku };
         if (role is not (SystemRoles.Admin or SystemRoles.Operator))
             query = query.Where(row => ReportingScopeQueries.ManagedWarehouses(db, actor).Any(wh => wh.Id == row.replacement.WarehouseId));
         var open = await query.Select(row => new
         {
-            row.claim.Id, row.OrderCode, row.Sku, row.claim.Version,
+            row.claim.Id, row.OrderCode, row.OrderId, row.Sku, row.claim.Version, row.replacement.CreatedAt,
             row.replacement.WarehouseId, PickingVersion = row.replacement.Version, row.replacement.PickedCartonsJson,
             Outstanding = (row.claim.ZeroCollectionWaived ? row.claim.ApprovedQuantity ?? 0 : row.claim.HandledQuantity ?? row.claim.ApprovedQuantity ?? 0) - db.ShipmentRecords
                 .Where(part => part.ReplacementCaseId == row.replacement.Id).Sum(part => part.ReceivedQuantity)
         }).Where(row => row.Outstanding > 0).OrderBy(row => row.OrderCode).ThenBy(row => row.Id).ToArrayAsync(ct);
         return open.Select(row => new ReplacementIssueCandidate(row.Id, row.OrderCode, row.Sku, row.Outstanding,
-            row.Version, row.WarehouseId, row.PickingVersion, ReadReplacementPicking(row.PickedCartonsJson))).ToArray();
+            row.Version, row.WarehouseId, row.PickingVersion, ReadReplacementPicking(row.PickedCartonsJson), row.CreatedAt, row.OrderId)).ToArray();
     }
 
     public Task<ReplacementPickingResult> SaveReplacementPickingAsync(Guid claimId, SaveReplacementPickingRequest request,

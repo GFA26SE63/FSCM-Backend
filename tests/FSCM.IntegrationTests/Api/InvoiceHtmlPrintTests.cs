@@ -121,8 +121,11 @@ public sealed class InvoiceHtmlPrintTests
         var html = InvoiceHtmlRenderer.Render(new(header, [line]) {
             DeliveryAddress = "Địa chỉ <script>", CreditTermDays = 7, DueDate = new(2026, 12, 29),
             ReadAt = DateTimeOffset.Parse("2026-12-24T03:00:00Z") });
-        Assert.Contains("<button onclick='window.print()'>In / Lưu PDF</button>", html);
+        Assert.Contains("<div class='print-toolbar'><button class='print-button' type='button' onclick='window.print()'>", html);
+        Assert.Contains("aria-hidden='true'><path", html);
         Assert.Contains("@media print{button{display:none}}", html);
+        Assert.Contains("gap:6px;height:38px", html);
+        Assert.Contains("@media print{.print-toolbar{display:none}", html);
         Assert.Contains("22/12/2026 01:30", html);
         Assert.Contains(WebUtility.HtmlEncode(label), html);
         Assert.Contains("HSD tại POD: 88,5%", html);

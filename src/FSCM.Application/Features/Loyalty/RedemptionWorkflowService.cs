@@ -15,5 +15,5 @@ public sealed class RedemptionWorkflowService(IRedemptionWorkflowStore store, Ti
         view.Reward.Code, view.Reward.Name, view.Redemption.Quantity ?? view.Redemption.RedeemedPoints / (view.Redemption.RequiredPointsSnapshot ?? view.Reward.RequiredPoints),
         view.Redemption.RedeemedPoints, view.Redemption.Status, view.BalanceAfter,
         view.Redemption.ClientRequestId, view.Redemption.CreatedAt, view.Redemption.UpdatedAt,
-        view.RetailerCode, view.RetailerName, view.HeldPoints, view.Redemption.Quantity == null, view.RegionId, view.SalesGroupIds);
+        view.RetailerCode, view.RetailerName, view.HeldPoints, view.Redemption.Quantity == null, view.RegionId, view.SalesGroupIds, view.Redemption.Code);
 }
