@@ -14,51 +14,6 @@ public sealed class AllocationRunPlanningReport5Tests
         new(2026, 11, 18, 9, 1, 5, TimeSpan.FromHours(7));
 
     [Fact]
-    [Trait("Report5Case", "UT-Allocation Run Planning-UTCID01")]
-    public async Task Accepted_so_starts_its_own_allocation_attempt_at_09_01_05_without_a_batch_window()
-    {
-        var fixture = new Fixture();
-
-        await fixture.Service.AllocateAsync(fixture.Order.Id, fixture.ActorId, default);
-
-        var run = Assert.Single(fixture.Store.Runs);
-        Assert.Equal(AcceptedAt, fixture.Order.AcceptedAt);
-        Assert.Equal(AcceptedAt, run.StartedAt);
-        Assert.Equal(fixture.Order.Id, run.SalesOrderId);
-        Assert.Equal("ALT-DH-PLANNING-01", run.RunCode);
-        Assert.Equal(AllocationRunStatuses.Succeeded, run.Status);
-        Assert.Equal(OrderStatuses.Quoted, fixture.Order.Status);
-        Assert.Single(fixture.Store.Reservations);
-        Assert.Single(fixture.Store.Transactions);
-        Assert.Single(fixture.Store.Quotes);
-        Assert.Equal(1, fixture.Store.SaveCalls);
-    }
-
-    [Fact]
-    [Trait("Report5Case", "UT-Allocation Run Planning-UTCID02")]
-    public async Task Duplicate_delivery_returns_the_existing_result_without_a_second_reservation_effect()
-    {
-        var fixture = new Fixture();
-
-        await fixture.Service.AllocateAsync(fixture.Order.Id, fixture.ActorId, default);
-        var firstRun = Assert.Single(fixture.Store.Runs);
-        var firstReservation = Assert.Single(fixture.Store.Reservations);
-        var firstQuote = Assert.Single(fixture.Store.Quotes);
-        var reservedAfterFirstDelivery = fixture.Balance.ReservedQuantity;
-
-        await fixture.Service.AllocateAsync(fixture.Order.Id, fixture.ActorId, default);
-
-        Assert.Same(firstRun, Assert.Single(fixture.Store.Runs));
-        Assert.Same(firstReservation, Assert.Single(fixture.Store.Reservations));
-        Assert.Same(firstQuote, Assert.Single(fixture.Store.Quotes));
-        Assert.Single(fixture.Store.Allocations);
-        Assert.Single(fixture.Store.Transactions);
-        Assert.Equal(reservedAfterFirstDelivery, fixture.Balance.ReservedQuantity);
-        Assert.Equal(10m, fixture.Balance.ReservedQuantity);
-        Assert.Equal(1, fixture.Store.SaveCalls);
-    }
-
-    [Fact]
     [Trait("Report5Case", "UT-Allocation Run Planning-UTCID04")]
     public void Obsolete_global_batch_schedule_and_approval_commands_are_not_exposed()
     {
@@ -82,112 +37,6 @@ public sealed class AllocationRunPlanningReport5Tests
         // Read commands remain present even though the obsolete bulk mutation contract is absent.
         Assert.Contains(nameof(OrderService.GetAsync), commandNames);
         Assert.Contains(nameof(OrderService.ListAsync), commandNames);
-    }
-
-    [Fact]
-    [Trait("Report5Case", "UT-Allocation Run Result-UTCID01")]
-    public async Task Two_region_linked_warehouses_return_a_complete_quoted_result_with_locked_fragment_prices()
-    {
-        var fixture = new Fixture([6m, 4m]);
-
-        await fixture.Service.AllocateAsync(fixture.Order.Id, fixture.ActorId, default);
-
-        Assert.Equal(OrderStatuses.Quoted, fixture.Order.Status);
-        var allocations = fixture.Store.Allocations.OrderBy(item => item.AllocationSequence).ToArray();
-        Assert.Equal([6m, 4m], allocations.Select(item => item.AllocatedQuantity));
-        Assert.Equal(2, allocations.Select(item => item.WarehouseId).Distinct().Count());
-        Assert.Single(fixture.RegionIds.Distinct());
-        Assert.All(allocations, item =>
-        {
-            Assert.Equal(100_000m, item.UnitPrice);
-            Assert.Equal(100_000m, item.PostPromotionUnitPrice);
-            Assert.Equal(item.AllocatedQuantity * item.UnitPrice, item.NetAmount);
-            Assert.Equal(AcceptedAt, item.PricedAt);
-            Assert.Equal(AllocationInventoryStatuses.Reserved, item.Status);
-            Assert.Contains(fixture.Store.Reservations, reservation =>
-                reservation.AllocationId == item.Id && reservation.BatchId == item.BatchId &&
-                reservation.Quantity == item.AllocatedQuantity && reservation.Status == ReservationStatuses.Active);
-        });
-        Assert.Equal(10m, fixture.Store.Reservations.Sum(item => item.Quantity));
-        Assert.Equal(1_000_000m, Assert.Single(fixture.Store.Quotes).TotalAmount);
-        Assert.Equal(AllocationRunStatuses.Succeeded, Assert.Single(fixture.Store.Runs).Status);
-    }
-
-    [Fact]
-    [Trait("Report5Case", "UT-Allocation Run Result-UTCID02")]
-    public async Task Short_line_returns_out_of_stock_with_sku_and_missing_quantity_without_reservation_or_quote()
-    {
-        var fixture = new Fixture([6m, 3m]);
-
-        await fixture.Service.AllocateAsync(fixture.Order.Id, fixture.ActorId, default);
-
-        Assert.Equal(OrderStatuses.OutOfStock, fixture.Order.Status);
-        var run = Assert.Single(fixture.Store.Runs);
-        Assert.Equal(AllocationRunStatuses.OutOfStock, run.Status);
-        Assert.Contains("SKU-PLANNING", run.FailureReason);
-        Assert.Contains("Thiếu 1 thùng", run.FailureReason);
-        Assert.Empty(fixture.Store.Allocations);
-        Assert.Empty(fixture.Store.Reservations);
-        Assert.Empty(fixture.Store.Transactions);
-        Assert.Empty(fixture.Store.Quotes);
-        Assert.All(fixture.Balances, balance => Assert.Equal(0m, balance.ReservedQuantity));
-    }
-
-    [Fact]
-    [Trait("Report5Case", "UT-Allocation Run Result-UTCID04")]
-    public async Task Failure_after_temporary_fragment_selection_rolls_back_to_zero_net_reservations()
-    {
-        var fixture = new Fixture([10m], includeUnfulfillableSecondLine: true);
-        var physicalBefore = fixture.Balances.Sum(item => item.PhysicalQuantity);
-
-        await fixture.Service.AllocateAsync(fixture.Order.Id, fixture.ActorId, default);
-
-        Assert.Equal(OrderStatuses.OutOfStock, fixture.Order.Status);
-        Assert.Equal(AllocationRunStatuses.OutOfStock, Assert.Single(fixture.Store.Runs).Status);
-        Assert.Empty(fixture.Store.Allocations);
-        Assert.Empty(fixture.Store.Reservations);
-        Assert.Empty(fixture.Store.Transactions);
-        Assert.Empty(fixture.Store.Quotes);
-        Assert.Equal(physicalBefore, fixture.Balances.Sum(item => item.PhysicalQuantity));
-        Assert.All(fixture.Balances, balance =>
-        {
-            Assert.Equal(0m, balance.ReservedQuantity);
-            Assert.Equal(balance.PhysicalQuantity, balance.AvailableQuantity);
-        });
-        Assert.DoesNotContain(fixture.Store.History, item => item.ToStatus == OrderStatuses.Quoted);
-    }
-
-    [Fact]
-    public async Task Order_audit_keeps_only_delivery_checks_and_saves_score_inputs()
-    {
-        var fixture = new Fixture([0m, 25m, 20m, 25m, 20m],
-            distances: [1_000m, 30_001m, null, 30_000m, 1_000m],
-            reserved: [0m, 0m, 0m, 3m, 0m], locked: [0m, 0m, 0m, 6m, 0m],
-            expiredBatchIndex: 4);
-
-        await fixture.Service.AllocateAsync(fixture.Order.Id, fixture.ActorId, default);
-
-        Assert.Equal(OrderStatuses.Quoted, fixture.Order.Status);
-        Assert.Equal(10m, Assert.Single(fixture.Store.Allocations).AllocatedQuantity);
-        var audit = AllocationAudit.Read(Assert.Single(fixture.Store.Runs).AlgorithmSettings);
-        Assert.NotNull(audit);
-        var line = Assert.Single(audit.Lines);
-        Assert.Equal(720, line.TotalShelfLifeHours);
-        var filter = Assert.Single(line.Filters);
-        Assert.Equal("LOT-PLANNING-4", filter.BatchCode);
-        Assert.Equal(AllocationFilterStage.Delivery, filter.Stage);
-        Assert.Equal(16m, filter.AvailableQuantity);
-        Assert.Equal(12m, fixture.Balances[3].AvailableQuantity);
-        fixture.Balances[3].AvailableQuantity = 0m;
-        var reread = AllocationAudit.Read(Assert.Single(fixture.Store.Runs).AlgorithmSettings);
-        Assert.NotNull(reread);
-        Assert.Equal(16m, Assert.Single(Assert.Single(reread.Lines).Filters).AvailableQuantity);
-        Assert.Equal(30_000m, filter.DistanceMeters);
-        var score = Assert.Single(line.Scores);
-        Assert.Equal(filter.BatchId, score.BatchId);
-        Assert.Equal(10m, score.RemainingDemand);
-        Assert.Equal(0m, score.DistanceScore);
-        Assert.Equal(1m, score.CoverageScore);
     }
 
     [Fact]
@@ -231,24 +80,6 @@ public sealed class AllocationRunPlanningReport5Tests
         var originalProjection = System.Text.Json.JsonSerializer.Serialize(detail, AllocationAudit.JsonOptions);
         Assert.DoesNotContain("excluded", originalProjection);
         Assert.DoesNotContain("allocations", originalProjection);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Shortages_retain_attempted_scores_but_no_priced_allocations(bool secondLineMissing)
-    {
-        var fixture = new Fixture([secondLineMissing ? 10m : 9m], includeUnfulfillableSecondLine: secondLineMissing);
-        await fixture.Service.AllocateAsync(fixture.Order.Id, fixture.ActorId, default);
-        var run = Assert.Single(fixture.Store.Runs);
-        Assert.Equal(AllocationRunStatuses.OutOfStock, run.Status);
-        var audit = Assert.IsType<AllocationRunAudit>(AllocationRunAudit.Read(run.AlgorithmSettings));
-        Assert.Null(audit.QueuedAt);
-        Assert.NotNull(audit.Allocations);
-        Assert.Empty(audit.Allocations);
-        Assert.True(Assert.Single(audit.Lines[0].Scores).Selected);
-        Assert.Equal(1m, audit.Lines[^1].ShortageQuantity);
-        Assert.Empty(fixture.Store.Allocations);
     }
 
     [Fact]

@@ -1,167 +1,68 @@
-using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Orders;
-using FSCM.Application.Features.Picking;
-using FSCM.Domain.Entities;
-
+using static FSCM.UnitTests.Orders.ReleaseFixture;
 namespace FSCM.UnitTests.Orders;
 
+[Trait("ProductionMethod", "OrderReleaseService.ReleaseAsync(Guid salesOrderId, Guid actorUserId, string referenceCode, CancellationToken cancellationToken)")]
 public sealed class OrderReleaseServiceTests
 {
-    private static readonly DateTimeOffset Now = new(2026, 10, 27, 9, 0, 0, TimeSpan.Zero);
-    private static readonly Guid OrderId = Guid.Parse("11111111-1111-1111-1111-111111111111");
-    private static readonly Guid ActorId = Guid.Parse("22222222-2222-2222-2222-222222222222");
-    private static readonly Guid BatchId = Guid.Parse("33333333-3333-3333-3333-333333333333");
-
-    [Fact]
-    public async Task Releasing_gives_the_held_quantity_back_to_available()
+    [Fact, Trait("CaseId", "ORDER-RELEASE-01"), Trait("Classification", "N")]
+    public async Task Releasing_one_hold_changes_only_reserved_stock_and_records_the_release()
     {
-        var (service, store) = Build();
-        var balance = Hold(store, 20m, 100m, 20m);
-        var outcome = await service.ReleaseAsync(OrderId, ActorId, "DH-001", default);
-        Assert.Equal(1, outcome.ReleasedAllocationCount);
-        Assert.Equal(20m, outcome.ReleasedQuantity);
-        Assert.Equal(0m, balance.ReservedQuantity);
-        Assert.Equal(100m, balance.AvailableQuantity);
-        Assert.Equal(AllocationInventoryStatuses.Released, store.Held.Single().Allocation.Status);
+        using var f = new ReleaseFixture(); var result = await f.Release(); f.Released(result); var tx = Assert.Single(f.Store.Transactions); Assert.Equal(f.Store.Held[0].Allocation.Id, tx.SourceId); Assert.Equal(-5m, tx.ReservedQuantityDelta); Assert.Equal(5m, tx.ReservedQuantityAfter); Assert.Empty(f.Store.Removed);
     }
 
-    [Fact]
-    public async Task Releasing_leaves_a_stock_ledger_entry()
+    [Fact, Trait("CaseId", "ORDER-RELEASE-02"), Trait("Classification", "N")]
+    public async Task Two_holds_on_the_same_balance_are_released_cumulatively()
     {
-        var (service, store) = Build();
-        Hold(store, 20m, 100m, 20m);
-        await service.ReleaseAsync(OrderId, ActorId, "DH-001", default);
-        var row = Assert.Single(store.Transactions);
-        Assert.Equal(InventoryTransactionTypes.OrderRelease, row.TransactionType);
-        Assert.Equal(0m, row.PhysicalQuantityDelta);
-        Assert.Equal(-20m, row.ReservedQuantityDelta);
-        Assert.Equal("DH-001", row.ReferenceCode);
+        using var f = new ReleaseFixture(); var first = f.Store.Held[0]; first.Reservation.Quantity = 3; first.Allocation.AllocatedQuantity = 3; first.Allocation.GrossAmount = 300; first.Allocation.NetAmount = 300; var second = f.Hold(Guid.Parse("bc000000-0000-0000-0000-000000000020"), Guid.Parse("bc000000-0000-0000-0000-000000000021"), 2, 2); f.Store.Held.Add(second); f.Released(await f.Release(), 2, 5, version: 4); Assert.Equal(new[] { -3m, -2m }, f.Store.Transactions.Select(t => t.ReservedQuantityDelta)); Assert.Equal(new[] { 7m, 5m }, f.Store.Transactions.Select(t => t.ReservedQuantityAfter)); Assert.Equal(new[] { first.Allocation.Id, second.Allocation.Id }, f.Store.Transactions.Select(t => t.SourceId));
     }
 
-    [Fact]
-    public async Task Repeating_a_release_is_idempotent()
+    [Fact, Trait("CaseId", "ORDER-RELEASE-03"), Trait("Classification", "N")]
+    public async Task Removing_one_order_share_keeps_a_sheet_used_by_another_order()
     {
-        var (service, store) = Build();
-        Hold(store, 20m, 100m, 20m);
-        await service.ReleaseAsync(OrderId, ActorId, "DH-001", default);
-        var again = await service.ReleaseAsync(OrderId, ActorId, "DH-001", default);
-        Assert.Equal(0, again.ReleasedAllocationCount);
-        Assert.Single(store.Transactions);
+        using var f = new ReleaseFixture(); var share = f.Share(2); f.Released(await f.Release(), pickingRows: 1); Assert.Equal("Cancelled", share.Item.Status); Assert.Equal("Pending", share.List.Status); Assert.Same(share.Item, Assert.Single(f.Store.Removed)); Assert.Equal(1, f.Store.Calls.Count(c => c.Method == "CountPickingItemsAsync"));
     }
 
-    [Fact]
-    public async Task Report5_NFR05_reservation_is_released_once_without_creating_picking_work()
+    [Fact, Trait("CaseId", "ORDER-RELEASE-04"), Trait("Classification", "A")]
+    public async Task Started_picking_blocks_release_before_plan_or_stock_changes()
     {
-        var (service, store) = Build();
-        var balance = Hold(store, 20m, 100m, 20m);
-
-        var first = await service.ReleaseAsync(OrderId, ActorId, "DH-NFR-05", default);
-        var replay = await service.ReleaseAsync(OrderId, ActorId, "DH-NFR-05", default);
-
-        Assert.Equal(1, first.ReleasedAllocationCount);
-        Assert.Equal(0, replay.ReleasedAllocationCount);
-        Assert.Equal(0m, balance.ReservedQuantity);
-        Assert.Equal(100m, balance.AvailableQuantity);
-        Assert.Empty(store.Shares);
-        Assert.Empty(store.RemovedItems);
-        var ledger = Assert.Single(store.Transactions);
-        Assert.Equal(InventoryTransactionTypes.OrderRelease, ledger.TransactionType);
-        Assert.Equal(-20m, ledger.ReservedQuantityDelta);
+        using var f = new ReleaseFixture(); var share = f.Share(); share.List.Status = "InProgress"; share.Item.PickedQuantity = 1; share.Item.Status = "InProgress"; await f.Error("Warehouse picking has started on sheet PK-0001; this order can no longer be cancelled here."); Assert.Empty(f.Store.Removed); Assert.Equal(10m, f.Balance.ReservedQuantity); Assert.DoesNotContain(f.Store.Calls, c => c.Method == "LeaveTentativePlanAsync");
     }
 
-    [Fact]
-    public async Task Inconsistent_reserved_quantity_is_refused()
+    [Fact, Trait("CaseId", "ORDER-RELEASE-05"), Trait("Classification", "A")]
+    public async Task Reservation_larger_than_reserved_balance_is_rejected()
     {
-        var (service, store) = Build();
-        Hold(store, 20m, 100m, 5m);
-        var error = await Assert.ThrowsAsync<OrderOperationException>(() =>
-            service.ReleaseAsync(OrderId, ActorId, "DH-001", default));
-        Assert.Equal("conflict", error.Code);
+        using var f = new ReleaseFixture(); f.Balance.ReservedQuantity = 4; f.Balance.AvailableQuantity = 16; await f.Error("Batch B01 holds 4 reserved but this order alone is holding 5."); Assert.Equal("Active", f.Store.Held[0].Reservation.Status); Assert.Equal(4m, f.Balance.ReservedQuantity); Assert.Equal(2, f.Balance.Version);
     }
 
-    [Fact]
-    public async Task Pending_picking_item_is_removed_and_empty_list_is_cancelled()
+    [Fact, Trait("CaseId", "ORDER-RELEASE-06"), Trait("Classification", "A")]
+    public async Task Held_allocation_lookup_failure_is_propagated_after_tentative_cleanup_call()
     {
-        var (service, store) = Build();
-        var list = NewList(PickingListStatuses.Pending);
-        store.Shares.Add(new OrderPickingShare(NewItem(0), list));
-        var outcome = await service.ReleaseAsync(OrderId, ActorId, "DH-001", default);
-        Assert.Equal(1, outcome.RemovedPickingRowCount);
-        Assert.Single(store.RemovedItems);
-        Assert.Equal(PickingListStatuses.Cancelled, list.Status);
+        using var f = new ReleaseFixture(); var error = new IOException("held stock unavailable"); f.Store.FailingMethod = "ListHeldAllocationsAsync"; f.Store.Failure = error; Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => f.Release())); Assert.Contains(f.Store.Calls, c => c.Method == "LeaveTentativePlanAsync"); Assert.Empty(f.Store.Transactions); Assert.Equal(10m, f.Balance.ReservedQuantity); f.Tokens();
     }
 
-    [Theory]
-    [InlineData(PickingListStatuses.InProgress, 0)]
-    [InlineData(PickingListStatuses.Completed, 0)]
-    [InlineData(PickingListStatuses.Pending, 5)]
-    public async Task Started_picking_prevents_release(string status, decimal picked)
+    [Fact, Trait("CaseId", "ORDER-RELEASE-07"), Trait("Classification", "A")]
+    public async Task Picking_lookup_failure_stops_before_tentative_cleanup()
     {
-        var (service, store) = Build();
-        store.Shares.Add(new OrderPickingShare(NewItem(picked), NewList(status)));
-        var error = await Assert.ThrowsAsync<OrderOperationException>(() =>
-            service.ReleaseAsync(OrderId, ActorId, "DH-001", default));
-        Assert.Equal("conflict", error.Code);
-        Assert.Empty(store.RemovedItems);
+        using var f = new ReleaseFixture(); var error = new IOException("picking shares unavailable"); f.Store.FailingMethod = "ListPickingSharesAsync"; f.Store.Failure = error; Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => f.Release())); Assert.DoesNotContain(f.Store.Calls, c => c.Method == "LeaveTentativePlanAsync"); Assert.Empty(f.Store.Transactions); Assert.Empty(f.Store.Removed); f.Tokens();
     }
 
-    [Fact]
-    public async Task Refused_picking_release_does_not_change_inventory()
+    [Fact, Trait("CaseId", "ORDER-RELEASE-08"), Trait("Classification", "B")]
+    public async Task Order_without_holds_or_picking_rows_returns_zero_counts()
     {
-        var (service, store) = Build();
-        var balance = Hold(store, 20m, 100m, 20m);
-        store.Shares.Add(new OrderPickingShare(NewItem(0), NewList(PickingListStatuses.InProgress)));
-        await Assert.ThrowsAsync<OrderOperationException>(() =>
-            service.ReleaseAsync(OrderId, ActorId, "DH-001", default));
-        Assert.Equal(20m, balance.ReservedQuantity);
-        Assert.Empty(store.Transactions);
+        using var f = new ReleaseFixture(); f.Store.Held.Clear(); Assert.Equal(new OrderReleaseOutcome(0, 0, 0), await f.Release()); Assert.Empty(f.Store.Transactions); Assert.Empty(f.Store.Removed); Assert.Equal(10m, f.Balance.ReservedQuantity); Assert.Equal(2, f.Balance.Version); Assert.Contains(f.Store.Calls, c => c.Method == "LeaveTentativePlanAsync"); f.Tokens();
     }
 
-    private static (OrderReleaseService Service, FakeOrderReleaseStore Store) Build()
+    [Fact, Trait("CaseId", "ORDER-RELEASE-09"), Trait("Classification", "B")]
+    public async Task Releasing_exactly_the_reserved_amount_reaches_zero_without_negative_stock()
     {
-        var store = new FakeOrderReleaseStore();
-        return (new OrderReleaseService(store, new FixedClock()), store);
+        using var f = new ReleaseFixture(); f.Balance.ReservedQuantity = 5; f.Balance.AvailableQuantity = 15; Assert.Equal(new OrderReleaseOutcome(1, 5, 0), await f.Release()); Assert.Equal(20m, f.Balance.PhysicalQuantity); Assert.Equal(0m, f.Balance.ReservedQuantity); Assert.Equal(20m, f.Balance.AvailableQuantity); Assert.Equal(3, f.Balance.Version); var tx = Assert.Single(f.Store.Transactions); Assert.Equal(-5m, tx.ReservedQuantityDelta); Assert.Equal(0m, tx.ReservedQuantityAfter); Assert.Equal("Released", f.Store.Held[0].Reservation.Status); f.Tokens();
     }
 
-    private static InventoryBalance Hold(FakeOrderReleaseStore store, decimal quantity,
-        decimal physical, decimal reserved)
+    [Fact, Trait("CaseId", "ORDER-RELEASE-10"), Trait("Classification", "B")]
+    public async Task Removing_the_last_owned_item_cancels_the_empty_sheet()
     {
-        var allocation = new FSCM.Domain.Entities.Allocation
-        {
-            Id = Guid.NewGuid(), BatchId = BatchId, Status = AllocationInventoryStatuses.Reserved
-        };
-        var balance = new InventoryBalance
-        {
-            BatchId = BatchId, PhysicalQuantity = physical, ReservedQuantity = reserved,
-            AvailableQuantity = physical - reserved, Version = 1
-        };
-        store.Held.Add(new OrderHeldAllocation(allocation,
-            new Reservation
-            {
-                Id = Guid.NewGuid(), AllocationId = allocation.Id, BatchId = BatchId,
-                Quantity = quantity, Status = ReservationStatuses.Active, ReservedAt = Now
-            }, balance,
-            new Batch
-            {
-                Id = BatchId, BatchCode = "B-001", WarehouseId = Guid.NewGuid(),
-                ProductId = Guid.NewGuid()
-            }));
-        return balance;
+        using var f = new ReleaseFixture(); var share = f.Share(1); f.Released(await f.Release(), pickingRows: 1); Assert.Equal("Cancelled", share.List.Status); Assert.Equal("Cancelled", share.Item.Status); Assert.Same(share.Item, Assert.Single(f.Store.Removed));
     }
 
-    private static PickingItem NewItem(decimal picked) => new()
-    {
-        Id = Guid.NewGuid(), RequestedQuantity = 20, PickedQuantity = picked,
-        Status = PickingItemStatuses.Pending
-    };
-
-    private static PickingList NewList(string status) => new()
-    {
-        Id = Guid.NewGuid(), PickingCode = "PK-001A", Status = status
-    };
-
-    private sealed class FixedClock : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => Now;
-    }
 }

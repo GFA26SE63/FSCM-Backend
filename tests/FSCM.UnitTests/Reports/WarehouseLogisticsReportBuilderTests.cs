@@ -1,160 +1,63 @@
-using FSCM.Application.Features.Inventory;
 using FSCM.Application.Features.Reports;
-
 namespace FSCM.UnitTests.Reports;
 
+[Trait("ProductionMethod", "WarehouseLogisticsReportBuilder.Build(WarehouseLogisticsReportQuery query, DateOnly today, IReadOnlyCollection<WarehouseLogisticsWarehouseRow> warehouses, IReadOnlyCollection<WarehouseLogisticsProductRow> products, IReadOnlyCollection<WarehouseLogisticsBatchRow> batches, IReadOnlyCollection<WarehouseLogisticsMovementRow> movements, IReadOnlyCollection<WarehouseLogisticsMovementRow> lifetime)")]
 public sealed class WarehouseLogisticsReportBuilderTests
 {
-    private static readonly DateOnly Today = new(2026, 11, 20);
-    private static readonly Guid RegionId = Guid.NewGuid();
-    private static readonly Guid WarehouseA = Guid.NewGuid();
-    private static readonly Guid WarehouseB = Guid.NewGuid();
-    private static readonly Guid MilkId = Guid.NewGuid();
-    private static readonly Guid YogurtId = Guid.NewGuid();
-    private static readonly Guid JuiceId = Guid.NewGuid();
-
-    private static readonly WarehouseLogisticsWarehouseRow[] Warehouses =
-    [
-        new(WarehouseB, "WH-B", "Kho B", RegionId, "Miền Nam", 1, 2),
-        new(WarehouseA, "WH-A", "Kho A", RegionId, "Miền Nam", 3, 4),
-    ];
-
-    private static readonly WarehouseLogisticsProductRow[] Products =
-    [
-        new(MilkId, "MILK", "Sữa", 72),
-        new(YogurtId, "YOG", "Sữa chua", 48),
-        new(JuiceId, "JUICE", "Nước ép", 24),
-    ];
-
-    private static WarehouseLogisticsReportQuery Query(int top = 10) => new(Today.AddDays(-30), Today, null, top);
-
-    [Fact]
-    public void Ranks_best_sellers_by_sales_issues_across_all_warehouses_and_honours_top()
+    private static readonly DateOnly Today = new(2027, 1, 11);
+    private static readonly Guid Warehouse = Guid.Parse("c5000000-0000-0000-0000-000000000001");
+    private static readonly Guid Product = Guid.Parse("c5000000-0000-0000-0000-000000000002");
+    private static readonly Guid Other = Guid.Parse("c5000000-0000-0000-0000-000000000003");
+    private static readonly Guid Region = Guid.Parse("c5000000-0000-0000-0000-000000000004");
+    private static WarehouseLogisticsReportQuery Query(int top = 10, bool all = false) => new(new(2027, 1, 1), Today, Region, top, [Warehouse], all);
+    private static WarehouseLogisticsProductRow[] Products => [new(Product, "SKU001", "Milk", 24), new(Other, "SKU002", "Juice", 24)];
+    private static WarehouseLogisticsWarehouseRow[] Warehouses => [new(Warehouse, "WH-01", "South", Region, "South region", 2, 3)];
+    private static WarehouseLogisticsReport Build(WarehouseLogisticsBatchRow[]? batches = null, WarehouseLogisticsMovementRow[]? moves = null, WarehouseLogisticsMovementRow[]? lifetime = null, WarehouseLogisticsReportQuery? query = null)
+        => WarehouseLogisticsReportBuilder.Build(query ?? Query(), Today, Warehouses, Products, batches ?? [], moves ?? [], lifetime ?? []);
+    private static WarehouseLogisticsMovementRow Move(Guid product, string type, decimal delta) => new(Warehouse, product, type, delta);
+    private static void Header(WarehouseLogisticsReport result, int top = 10)
     {
-        WarehouseLogisticsMovementRow[] moves =
-        [
-            new(WarehouseA, MilkId, InventoryTransactionTypes.SalesIssue, -10),
-            new(WarehouseB, MilkId, InventoryTransactionTypes.SalesIssue, -15),
-            new(WarehouseA, YogurtId, InventoryTransactionTypes.SalesIssue, -30),
-            new(WarehouseA, JuiceId, InventoryTransactionTypes.PurchaseReceipt, 100),
-        ];
-
-        var report = WarehouseLogisticsReportBuilder.Build(Query(top: 1), Today, Warehouses, Products, [], moves, []);
-
-        var only = Assert.Single(report.TopProducts);
-        Assert.Equal("YOG", only.Sku);
-        Assert.Equal(30, only.SoldQuantity);
-        Assert.Equal(1, only.Rank);
-
-        var full = WarehouseLogisticsReportBuilder.Build(Query(), Today, Warehouses, Products, [], moves, []);
-        // Juice was only received: no sales and no stock, so it is not a best seller.
-        Assert.Equal(["YOG", "MILK"], full.TopProducts.Select(p => p.Sku));
-        Assert.Equal(["WH-A", "WH-B"], full.Warehouses.Select(w => w.Code));
-        Assert.All(full.Warehouses, w => Assert.Equal(["YOG", "MILK"], w.Products.Select(p => p.Sku)));
+        Assert.Equal(new DateOnly(2027, 1, 1), result.FromDate); Assert.Equal(Today, result.ToDate); Assert.Equal(Region, result.RegionId); Assert.Equal(top, result.Top);
+        var warehouse = Assert.Single(result.Warehouses); Assert.Equal(Warehouse, warehouse.Id); Assert.Equal("WH-01", warehouse.Code); Assert.Equal("South", warehouse.Name); Assert.Equal(Region, warehouse.RegionId); Assert.Equal("South region", warehouse.RegionName); Assert.Equal(2, warehouse.DriverCount); Assert.Equal(3, warehouse.VehicleCount);
     }
-
-    [Fact]
-    public void Splits_current_stock_into_locked_then_valid_near_and_expired()
+    [Fact, Trait("CaseId", "LOGISTICS-BUILD-01"), Trait("Classification", "N")]
+    public void Period_sales_outrank_larger_lifetime_sales()
     {
-        WarehouseLogisticsMovementRow[] moves = [new(WarehouseA, MilkId, InventoryTransactionTypes.SalesIssue, -1)];
-        WarehouseLogisticsBatchRow[] batches =
-        [
-            new(WarehouseA, MilkId, Today.AddDays(30), 50, 5),  // valid, 5 locked
-            new(WarehouseA, MilkId, Today.AddDays(2), 20, 0),   // 72h threshold => near expiry
-            new(WarehouseA, MilkId, Today.AddDays(-1), 8, 20),  // expired, lock larger than on-hand is capped
-            new(WarehouseB, MilkId, Today.AddDays(30), 7, 0),
-        ];
-
-        var report = WarehouseLogisticsReportBuilder.Build(Query(), Today, Warehouses, Products, batches, moves, []);
-
-        var a = report.Warehouses.Single(w => w.Id == WarehouseA).Products.Single();
-        Assert.Equal(78, a.OnHand);
-        Assert.Equal(45, a.Valid);
-        Assert.Equal(20, a.NearExpiry);
-        Assert.Equal(0, a.Expired);
-        Assert.Equal(13, a.Locked);
-        Assert.Equal(a.OnHand, a.Valid + a.NearExpiry + a.Expired + a.Locked);
-
-        var b = report.Warehouses.Single(w => w.Id == WarehouseB).Products.Single();
-        Assert.Equal(7, b.Valid);
-        Assert.Equal(3, report.Warehouses.Single(w => w.Id == WarehouseA).DriverCount);
-        Assert.Equal(4, report.Warehouses.Single(w => w.Id == WarehouseA).VehicleCount);
+        var result = Build(moves: [Move(Product, "SalesIssue", -3), Move(Other, "SalesIssue", -5)], lifetime: [Move(Product, "SalesIssue", -100), Move(Other, "SalesIssue", -5)]);
+        Header(result); Assert.Equal(new[] { new WarehouseLogisticsProduct(Other, "SKU002", "Juice", 1, 5), new WarehouseLogisticsProduct(Product, "SKU001", "Milk", 2, 3) }, result.TopProducts);
+        Assert.Equal(new[] { 5m, 3m }, Assert.Single(result.Warehouses).Products.Select(x => x.SalesIssue));
     }
-
-    [Fact]
-    public void Reports_period_movements_as_positive_quantities_per_kind()
+    [Fact, Trait("CaseId", "LOGISTICS-BUILD-02"), Trait("Classification", "N")]
+    public void Lifetime_sales_fill_the_ranking_when_period_has_no_sales()
+    { var result = Build(lifetime: [Move(Product, "SalesIssue", -2), Move(Other, "SalesIssue", -10)]); Header(result); Assert.Equal(new[] { Other, Product }, result.TopProducts.Select(x => x.ProductId)); Assert.Equal(new[] { 0m, 0m }, result.TopProducts.Select(x => x.SoldQuantity)); Assert.Equal(new[] { 1, 2 }, result.TopProducts.Select(x => x.Rank)); }
+    [Fact, Trait("CaseId", "LOGISTICS-BUILD-03"), Trait("Classification", "N")]
+    public void Current_stock_fills_the_ranking_without_any_sales_history()
+    { var result = Build(batches: [new(Warehouse, Product, new(2027, 1, 20), 2, 0), new(Warehouse, Other, new(2027, 1, 20), 10, 0)]); Header(result); Assert.Equal(new[] { Other, Product }, result.TopProducts.Select(x => x.ProductId)); Assert.Equal(new[] { 10m, 2m }, Assert.Single(result.Warehouses).Products.Select(x => x.Valid)); Assert.All(result.TopProducts, p => Assert.Equal(0m, p.SoldQuantity)); }
+    [Fact, Trait("CaseId", "LOGISTICS-BUILD-04"), Trait("Classification", "N")]
+    public void Locked_stock_is_removed_before_expiry_buckets_and_ledger_columns_are_separate()
     {
-        WarehouseLogisticsMovementRow[] moves =
-        [
-            new(WarehouseA, MilkId, InventoryTransactionTypes.SalesIssue, -12),
-            new(WarehouseA, MilkId, InventoryTransactionTypes.PurchaseReceipt, 40),
-            new(WarehouseA, MilkId, InventoryTransactionTypes.TransferReceipt, 6),
-            new(WarehouseA, MilkId, InventoryTransactionTypes.TransferDispatch, -9),
-            // A write-off inside the period rows is ignored: "Hủy" comes from the warehouse's whole history.
-            new(WarehouseA, MilkId, InventoryTransactionTypes.WriteOff, -99),
-        ];
-        WarehouseLogisticsMovementRow[] lifetime = [new(WarehouseA, MilkId, InventoryTransactionTypes.WriteOff, -3)];
-
-        var row = WarehouseLogisticsReportBuilder.Build(Query(), Today, Warehouses, Products, [], moves, lifetime)
-            .Warehouses.Single(w => w.Id == WarehouseA).Products.Single();
-
-        Assert.Equal(40, row.FactoryReceipt);
-        Assert.Equal(6, row.TransferReceipt);
-        Assert.Equal(12, row.SalesIssue);
-        Assert.Equal(9, row.TransferIssue);
-        Assert.Equal(3, row.Disposed);
-        Assert.Equal(99, row.DisposedInPeriod);
+        var result = Build(batches: [new(Warehouse, Product, new(2027, 1, 9), 10, 2), new(Warehouse, Product, Today, 20, 3), new(Warehouse, Product, new(2027, 1, 20), 30, 5)],
+            moves: [Move(Product, "PurchaseReceipt", 10), Move(Product, "AdjustmentIncrease", 4), Move(Product, "SalesIssue", -3), Move(Product, "AdjustmentDecrease", -2), Move(Product, "WriteOff", -1)],
+            lifetime: [Move(Product, "WriteOff", -9), Move(Product, "SalesIssue", -13)]);
+        Header(result); Assert.Equal(new WarehouseLogisticsProduct(Product, "SKU001", "Milk", 1, 3), Assert.Single(result.TopProducts));
+        Assert.Equal(new WarehouseLogisticsProductStock(Product, "SKU001", "Milk", 1, 60, 25, 17, 8, 10, 9, 10, 4, 3, 2, 1), Assert.Single(Assert.Single(result.Warehouses).Products));
     }
-
-    [Fact]
-    public void Without_movements_in_the_period_best_sellers_and_current_stock_still_show()
-    {
-        // Nothing moved in the period: ranking falls back to all-time sales, then current stock.
-        WarehouseLogisticsMovementRow[] lifetime =
-        [
-            new(WarehouseA, YogurtId, InventoryTransactionTypes.SalesIssue, -50),
-            new(WarehouseA, MilkId, InventoryTransactionTypes.SalesIssue, -20),
-            new(WarehouseB, MilkId, InventoryTransactionTypes.WriteOff, -4),
-        ];
-        WarehouseLogisticsBatchRow[] batches =
-        [
-            new(WarehouseA, MilkId, Today.AddDays(30), 10, 2),
-            new(WarehouseB, JuiceId, Today.AddDays(-2), 6, 0),
-        ];
-
-        var report = WarehouseLogisticsReportBuilder.Build(Query(), Today, Warehouses, Products, batches, [], lifetime);
-
-        Assert.Equal(["YOG", "MILK", "JUICE"], report.TopProducts.Select(p => p.Sku));
-        Assert.All(report.TopProducts, p => Assert.Equal(0, p.SoldQuantity));
-        var milkA = report.Warehouses.Single(w => w.Id == WarehouseA).Products.Single(p => p.Sku == "MILK");
-        Assert.Equal((8m, 2m), (milkA.Valid, milkA.Locked));
-        Assert.Equal(0, milkA.FactoryReceipt + milkA.TransferReceipt + milkA.SalesIssue + milkA.TransferIssue);
-        var b = report.Warehouses.Single(w => w.Id == WarehouseB).Products;
-        Assert.Equal(4, b.Single(p => p.Sku == "MILK").Disposed);
-        Assert.Equal(6, b.Single(p => p.Sku == "JUICE").Expired);
-    }
-
-    [Fact]
-    public void Rejects_more_than_50_selected_warehouses()
-    {
-        WarehouseLogisticsReportBuilder.Validate(Query() with { WarehouseIds = Enumerable.Range(0, 50).Select(_ => Guid.NewGuid()).ToArray() });
-        Assert.Throws<ReportOperationException>(() =>
-            WarehouseLogisticsReportBuilder.Validate(Query() with { WarehouseIds = Enumerable.Range(0, 51).Select(_ => Guid.NewGuid()).ToArray() }));
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(51)]
-    public void Rejects_top_outside_range(int top) =>
-        Assert.Throws<ReportOperationException>(() => WarehouseLogisticsReportBuilder.Validate(Query(top)));
-
-    [Fact]
-    public void Rejects_inverted_or_too_long_period()
-    {
-        Assert.Throws<ReportOperationException>(() =>
-            WarehouseLogisticsReportBuilder.Validate(new(Today, Today.AddDays(-1))));
-        Assert.Throws<ReportOperationException>(() =>
-            WarehouseLogisticsReportBuilder.Validate(new(Today.AddDays(-367), Today)));
-        WarehouseLogisticsReportBuilder.Validate(new(Today.AddDays(-366), Today));
-    }
+    [Fact, Trait("CaseId", "LOGISTICS-BUILD-05"), Trait("Classification", "A")]
+    public void Duplicate_product_identity_is_rejected_by_the_dictionary_construction()
+    { Assert.Throws<ArgumentException>(() => WarehouseLogisticsReportBuilder.Build(Query(), Today, Warehouses, [Products[0], Products[0]], [], [], [])); }
+    [Fact, Trait("CaseId", "LOGISTICS-BUILD-06"), Trait("Classification", "A")]
+    public void Null_product_collection_is_rejected_by_dictionary_materialization()
+    { var error = Assert.Throws<ArgumentNullException>(() => WarehouseLogisticsReportBuilder.Build(Query(), Today, Warehouses, null!, [], [], [])); Assert.Equal("source", error.ParamName); }
+    [Fact, Trait("CaseId", "LOGISTICS-BUILD-07"), Trait("Classification", "B")]
+    public void Empty_inputs_return_an_empty_report_with_the_requested_header()
+    { var result = WarehouseLogisticsReportBuilder.Build(Query(), Today, [], [], [], [], []); Assert.Empty(result.TopProducts); Assert.Empty(result.Warehouses); Assert.Equal(new DateOnly(2027, 1, 1), result.FromDate); Assert.Equal(Today, result.ToDate); Assert.Equal(Region, result.RegionId); Assert.Equal(10, result.Top); }
+    [Fact, Trait("CaseId", "LOGISTICS-BUILD-08"), Trait("Classification", "B")]
+    public void Top_one_retains_only_the_best_selling_product_in_every_warehouse()
+    { var result = Build(moves: [Move(Product, "SalesIssue", -1), Move(Other, "SalesIssue", -2)], query: Query(1)); Header(result, 1); Assert.Equal(Other, Assert.Single(result.TopProducts).ProductId); Assert.Equal(Other, Assert.Single(Assert.Single(result.Warehouses).Products).ProductId); }
+    [Fact, Trait("CaseId", "LOGISTICS-BUILD-09"), Trait("Classification", "B")]
+    public void All_SKUs_bypasses_a_zero_top_limit()
+    { var result = Build(moves: [Move(Product, "SalesIssue", -1), Move(Other, "SalesIssue", -2)], query: Query(0, true)); Header(result, 0); Assert.Equal(new[] { Other, Product }, result.TopProducts.Select(x => x.ProductId)); Assert.Equal(new[] { 1, 2 }, Assert.Single(result.Warehouses).Products.Select(x => x.Rank)); }
+    [Fact, Trait("CaseId", "LOGISTICS-BUILD-10"), Trait("Classification", "B")]
+    public void Zero_on_hand_without_sales_does_not_qualify_a_product_for_ranking()
+    { var result = Build(batches: [new(Warehouse, Product, Today, 0, 0)]); Header(result); Assert.Empty(result.TopProducts); Assert.Empty(Assert.Single(result.Warehouses).Products); }
 }

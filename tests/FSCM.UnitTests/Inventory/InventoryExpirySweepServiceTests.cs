@@ -1,182 +1,119 @@
 using FSCM.Application.Features.Inventory;
-using FSCM.Application.Features.InventoryLocks;
 using FSCM.Domain.Entities;
 
 namespace FSCM.UnitTests.Inventory;
 
+// Replaces all legacy sweep facts and the helper that cleared in-memory operations
+// as a stand-in for rollback. Only SaveFailedSweepAsync invocation is verified here;
+// discard/transaction behavior belongs to the persistence integration suite.
+[Trait("ProductionMethod", "InventoryExpirySweepService.RunAsync(CancellationToken cancellationToken)")]
 public sealed class InventoryExpirySweepServiceTests
 {
-    // 2026-10-13 05:00 UTC == 2026-10-13 12:00 Asia/Ho_Chi_Minh, so the business date is 2026-10-13.
-    private static readonly DateTimeOffset Now = new(2026, 10, 13, 5, 0, 0, TimeSpan.Zero);
-
-    [Fact]
-    public async Task Sweep_marks_past_dated_batch_expired_and_emits_outbox_event()
+    [Fact, Trait("CaseId", "EXPIRY-SWEEP-01"), Trait("Classification", "N")]
+    public async Task A_newly_expired_unreserved_batch_emits_one_event_and_locks_its_stock()
     {
-        var batch = NewBatch(new DateOnly(2026, 10, 12), BatchExpiryStatuses.Valid);
-        var store = new FakeStore([Candidate(batch, physical: 10, reserved: 0, locked: 0)]);
-        var service = new InventoryExpirySweepService(store, new FixedTimeProvider(Now));
-
-        var result = await service.RunAsync(default);
-
-        Assert.Equal(BatchExpiryStatuses.Expired, batch.ExpiryStatus);
-        Assert.Equal(1, result.BatchesExpired);
-        Assert.Equal(1, result.StatusesUpdated);
-        var message = Assert.Single(store.Outbox);
-        Assert.Equal(InventoryOutboxEventTypes.BatchExpired, message.EventType);
-        Assert.Equal(OutboxAggregateTypes.Batch, message.AggregateType);
-        Assert.Equal(batch.Id, message.Id);
-        Assert.Equal(batch.Id, message.AggregateId);
-        Assert.Equal(OutboxMessageStatuses.Pending, message.Status);
-        Assert.Equal(ExpirySweepStatuses.Completed, Assert.Single(store.Runs).Status);
-        Assert.True(store.Saved);
+        using var f = new ExpirySweepFixture();
+        var result = await f.Run();
+        Assert.Equal(new ExpirySweepResult(1, 1, 1), result); f.Updated(BatchExpiryStatuses.Expired);
+        f.Event(); f.Locked(10m, resolution: false); f.Completed(1, 1, 1);
+        var candidate = Assert.Single(f.Store.Candidates);
+        Assert.Equal((10m, 0m, 0m), (candidate.PhysicalQuantity, candidate.ReservedQuantity, candidate.ActiveLockedQuantity));
     }
 
-    [Fact]
-    public async Task Sweep_locks_expired_unreserved_stock_without_resolution()
+    [Fact, Trait("CaseId", "EXPIRY-SWEEP-02"), Trait("Classification", "N")]
+    public async Task Only_the_unlocked_remainder_is_locked_and_overlap_with_reserved_stock_requires_resolution()
     {
-        var batch = NewBatch(new DateOnly(2026, 10, 12), BatchExpiryStatuses.Valid);
-        var store = new FakeStore([Candidate(batch, physical: 10, reserved: 0, locked: 0)]);
-        var service = new InventoryExpirySweepService(store, new FixedTimeProvider(Now));
-
-        await service.RunAsync(default);
-
-        var inventoryLock = Assert.Single(store.Locks);
-        Assert.Equal(InventoryLockStatuses.Active, inventoryLock.Status);
-        Assert.Equal(InventoryLockReasons.Expired, inventoryLock.Reason);
-        Assert.Equal(10, inventoryLock.LockedQuantity);
-        Assert.False(inventoryLock.RequiresResolution);
-        Assert.Null(inventoryLock.LockedByUserId);
+        using var f = new ExpirySweepFixture();
+        f.Store.Candidates = [new(f.Batch, 24, 10m, 6m, 2m)];
+        var result = await f.Run();
+        Assert.Equal(new ExpirySweepResult(1, 1, 1), result); f.Updated(BatchExpiryStatuses.Expired);
+        f.Event(); f.Locked(8m, resolution: true); f.Completed(1, 1, 1);
+        var candidate = Assert.Single(f.Store.Candidates);
+        Assert.Equal((10m, 6m, 2m), (candidate.PhysicalQuantity, candidate.ReservedQuantity, candidate.ActiveLockedQuantity));
     }
 
-    [Fact]
-    public async Task Sweep_locks_expired_reserved_stock_and_flags_resolution()
+    [Fact, Trait("CaseId", "EXPIRY-SWEEP-03"), Trait("Classification", "N")]
+    public async Task Repairing_a_stale_status_does_not_duplicate_an_existing_event_or_fully_applied_lock()
     {
-        // 10 on-hand, 6 reserved -> locking the full 10 overlaps reserved -> needs resolution.
-        var batch = NewBatch(new DateOnly(2026, 10, 12), BatchExpiryStatuses.Valid);
-        var store = new FakeStore([Candidate(batch, physical: 10, reserved: 6, locked: 0)]);
-        var service = new InventoryExpirySweepService(store, new FixedTimeProvider(Now));
-
-        await service.RunAsync(default);
-
-        var inventoryLock = Assert.Single(store.Locks);
-        Assert.Equal(10, inventoryLock.LockedQuantity);
-        Assert.True(inventoryLock.RequiresResolution);
+        using var f = new ExpirySweepFixture(); f.Batch.ExpiryStatus = BatchExpiryStatuses.NearExpiry;
+        f.Store.Candidates = [new(f.Batch, 24, 10m, 0m, 10m, HasExpiryEvent: true)];
+        var result = await f.Run();
+        Assert.Equal(new ExpirySweepResult(1, 1, 1), result); f.Updated(BatchExpiryStatuses.Expired);
+        Assert.Empty(f.Store.Outbox); Assert.Empty(f.Store.Locks); f.Completed(1, 1, 1);
     }
 
-    [Fact]
-    public async Task Sweep_marks_near_expiry_without_emitting_event_or_lock()
+    [Fact, Trait("CaseId", "EXPIRY-SWEEP-04"), Trait("Classification", "N")]
+    public async Task An_unchanged_future_batch_keeps_its_version_and_update_time()
     {
-        var batch = NewBatch(new DateOnly(2026, 10, 14), BatchExpiryStatuses.Valid);
-        var store = new FakeStore([Candidate(batch, physical: 10, reserved: 0, locked: 0)]);
-        var service = new InventoryExpirySweepService(store, new FixedTimeProvider(Now));
-
-        var result = await service.RunAsync(default);
-
-        Assert.Equal(BatchExpiryStatuses.NearExpiry, batch.ExpiryStatus);
-        Assert.Equal(0, result.BatchesExpired);
-        Assert.Empty(store.Outbox);
-        Assert.Empty(store.Locks);
+        using var f = new ExpirySweepFixture(); f.Batch.ExpirationDate = new(2027, 1, 20);
+        var result = await f.Run();
+        Assert.Equal(new ExpirySweepResult(1, 0, 0), result);
+        Assert.Equal(BatchExpiryStatuses.Valid, f.Batch.ExpiryStatus); Assert.Equal(5, f.Batch.Version);
+        Assert.Equal(ExpirySweepFixture.Now.AddDays(-1), f.Batch.UpdatedAt);
+        Assert.Empty(f.Store.Outbox); Assert.Empty(f.Store.Locks); f.Completed(1, 0, 0);
     }
 
-    [Fact]
-    public async Task Sweep_records_completed_run_without_duplicate_event_when_nothing_changes()
+    [Fact, Trait("CaseId", "EXPIRY-SWEEP-05"), Trait("Classification", "A")]
+    public async Task A_candidate_lookup_failure_records_the_failed_run_and_rethrows_the_original_error()
     {
-        var batch = NewBatch(new DateOnly(2027, 1, 1), BatchExpiryStatuses.Valid);
-        var store = new FakeStore([Candidate(batch, physical: 10, reserved: 0, locked: 0)]);
-        var service = new InventoryExpirySweepService(store, new FixedTimeProvider(Now));
-
-        var result = await service.RunAsync(default);
-
-        Assert.Equal(0, result.StatusesUpdated);
-        Assert.True(store.Saved);
-        var run = Assert.Single(store.Runs);
-        Assert.Equal(ExpirySweepStatuses.Completed, run.Status);
-        Assert.Equal(1, run.BatchesScanned);
-        Assert.Empty(store.Outbox);
-        Assert.Empty(store.Locks);
+        using var f = new ExpirySweepFixture();
+        var failure = new InvalidOperationException("expiry candidate query unavailable"); f.Store.ListFailure = failure;
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(f.Run));
+        f.Failed("expiry candidate query unavailable"); Assert.Equal(new[] { ExpirySweepStatuses.Running }, f.Store.SaveStatuses);
+        Assert.Equal(0, Assert.Single(f.Store.Runs).BatchesScanned);
+        Assert.Empty(f.Store.Outbox); Assert.Empty(f.Store.Locks); Assert.Equal(5, f.Batch.Version);
     }
 
-    [Fact]
-    public async Task Sweep_repairs_stale_status_without_republishing_existing_expiry_event()
+    [Fact, Trait("CaseId", "EXPIRY-SWEEP-06"), Trait("Classification", "A")]
+    public async Task A_business_save_failure_uses_the_failure_cleanup_boundary_and_bounds_the_error()
     {
-        var batch = NewBatch(new DateOnly(2026, 10, 12), BatchExpiryStatuses.Valid);
-        var store = new FakeStore([Candidate(batch, 10, 0, 10) with { HasExpiryEvent = true }]);
-
-        var result = await new InventoryExpirySweepService(store, new FixedTimeProvider(Now)).RunAsync(default);
-
-        Assert.Equal(BatchExpiryStatuses.Expired, batch.ExpiryStatus);
-        Assert.Equal(1, result.StatusesUpdated);
-        Assert.Empty(store.Outbox);
-        Assert.Empty(store.Locks);
-        Assert.Equal(ExpirySweepStatuses.Completed, Assert.Single(store.Runs).Status);
+        using var f = new ExpirySweepFixture();
+        var failure = new InvalidOperationException(new string('E', 2100)); f.Store.SaveFailure = failure;
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(f.Run));
+        f.Failed(new string('E', 2000));
+        Assert.Equal(new[] { ExpirySweepStatuses.Running, ExpirySweepStatuses.Completed }, f.Store.SaveStatuses);
+        var run = Assert.Single(f.Store.Runs); Assert.Equal((1, 1, 1), (run.BatchesScanned, run.StatusesUpdated, run.BatchesExpired));
+        Assert.Single(f.Store.Outbox); Assert.Single(f.Store.Locks); // attempted operations, not committed rows
     }
 
-    [Fact]
-    public async Task Failed_save_records_failure_without_replaying_pending_business_changes()
+    [Fact, Trait("CaseId", "EXPIRY-SWEEP-07"), Trait("Classification", "A")]
+    public async Task Caller_cancellation_is_propagated_without_recording_a_failed_business_run()
     {
-        var batch = NewBatch(new DateOnly(2026, 10, 12), BatchExpiryStatuses.Valid);
-        var store = new FakeStore([Candidate(batch, 10, 0, 0)]) { FailBusinessSave = true };
-
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            new InventoryExpirySweepService(store, new FixedTimeProvider(Now)).RunAsync(default));
-
-        Assert.Equal("Business save failed", exception.Message);
-        Assert.True(store.FailureSaved);
-        Assert.Equal(ExpirySweepStatuses.Failed, Assert.Single(store.Runs).Status);
-        Assert.Empty(store.Outbox);
-        Assert.Empty(store.Locks);
+        using var f = new ExpirySweepFixture(); f.Store.BeforeList = f.Cancel;
+        var failure = new OperationCanceledException(f.Token); f.Store.ListFailure = failure;
+        var error = await Assert.ThrowsAsync<OperationCanceledException>(f.Run);
+        Assert.Same(failure, error); Assert.Equal(f.Token, error.CancellationToken);
+        Assert.Empty(f.Store.FailedCalls); Assert.Equal(new[] { ExpirySweepStatuses.Running }, f.Store.SaveStatuses);
+        var run = Assert.Single(f.Store.Runs); Assert.Equal(ExpirySweepStatuses.Running, run.Status); Assert.Null(run.CompletedAt);
+        Assert.Empty(f.Store.Outbox); Assert.Empty(f.Store.Locks); Assert.Equal(5, f.Batch.Version); f.Tokens();
     }
 
-    private static BatchExpiryCandidate Candidate(Batch batch, decimal physical, decimal reserved, decimal locked) =>
-        new(batch, NearDateThresholdHours: 48, physical, reserved, locked);
-
-    private static Batch NewBatch(DateOnly expiration, string status) => new()
+    [Fact, Trait("CaseId", "EXPIRY-SWEEP-08"), Trait("Classification", "B")]
+    public async Task No_candidates_still_records_one_completed_empty_run()
     {
-        Id = Guid.NewGuid(),
-        WarehouseId = Guid.NewGuid(),
-        ProductId = Guid.NewGuid(),
-        BatchCode = "WH-HCM-01-SKU001-" + expiration.ToString("ddMMyyyy"),
-        Quantity = 10,
-        ExpirationDate = expiration,
-        ExpiryStatus = status,
-        StockStatus = BatchStockStatuses.InStock,
-        Version = 1
-    };
-
-    private sealed class FakeStore(IReadOnlyCollection<BatchExpiryCandidate> candidates) : IBatchExpiryStore
-    {
-        public List<OutboxMessage> Outbox { get; } = [];
-        public List<ExpirySweepRun> Runs { get; } = [];
-        public List<InventoryLock> Locks { get; } = [];
-        public bool Saved { get; private set; }
-        public bool FailBusinessSave { get; init; }
-        public bool FailureSaved { get; private set; }
-
-        public Task<IReadOnlyCollection<BatchExpiryCandidate>> ListBatchesForExpirySweepAsync(
-            CancellationToken cancellationToken) => Task.FromResult(candidates);
-
-        public void AddOutboxMessage(OutboxMessage message) => Outbox.Add(message);
-        public void AddSweepRun(ExpirySweepRun run) => Runs.Add(run);
-        public void AddInventoryLock(InventoryLock inventoryLock) => Locks.Add(inventoryLock);
-
-        public Task SaveChangesAsync(CancellationToken cancellationToken)
-        {
-            if (FailBusinessSave && Saved) throw new InvalidOperationException("Business save failed");
-            Saved = true;
-            return Task.CompletedTask;
-        }
-
-        public Task SaveFailedSweepAsync(ExpirySweepRun run, CancellationToken cancellationToken)
-        {
-            Outbox.Clear();
-            Locks.Clear();
-            FailureSaved = true;
-            return Task.CompletedTask;
-        }
+        using var f = new ExpirySweepFixture(); f.Store.Candidates = [];
+        var result = await f.Run();
+        Assert.Equal(new ExpirySweepResult(0, 0, 0), result); f.Completed(0, 0, 0);
+        Assert.Empty(f.Store.Outbox); Assert.Empty(f.Store.Locks); Assert.Equal(5, f.Batch.Version);
     }
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    [Fact, Trait("CaseId", "EXPIRY-SWEEP-09"), Trait("Classification", "B")]
+    public async Task A_batch_expiring_today_is_near_expiry_instead_of_already_expired()
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        using var f = new ExpirySweepFixture(); f.Batch.ExpirationDate = new(2027, 1, 11);
+        f.Store.Candidates = [new(f.Batch, 0, 10m, 0m, 0m)];
+        var result = await f.Run();
+        Assert.Equal(new ExpirySweepResult(1, 1, 0), result); f.Updated(BatchExpiryStatuses.NearExpiry);
+        Assert.Empty(f.Store.Outbox); Assert.Empty(f.Store.Locks); f.Completed(1, 1, 0);
+    }
+
+    [Fact, Trait("CaseId", "EXPIRY-SWEEP-10"), Trait("Classification", "B")]
+    public async Task A_25_hour_threshold_includes_the_second_calendar_day()
+    {
+        using var f = new ExpirySweepFixture(); f.Batch.ExpirationDate = new(2027, 1, 13);
+        f.Store.Candidates = [new(f.Batch, 25, 10m, 0m, 0m)];
+        var result = await f.Run();
+        Assert.Equal(new ExpirySweepResult(1, 1, 0), result); f.Updated(BatchExpiryStatuses.NearExpiry);
+        Assert.Empty(f.Store.Outbox); Assert.Empty(f.Store.Locks); f.Completed(1, 1, 0);
     }
 }

@@ -11,6 +11,8 @@ public sealed class FakeImageStorage : IImageStorage
     public Dictionary<string, (ImageCategory Category, byte[] Content, string ContentType)> Blobs { get; } = new();
     public List<string> Deleted { get; } = [];
     public bool Configured { get; set; } = true;
+    public Exception? ReadFailure { get; set; }
+    public List<(ImageCategory Category, string Key)> Reads { get; } = [];
 
     public bool IsConfigured => Configured;
 
@@ -31,8 +33,12 @@ public sealed class FakeImageStorage : IImageStorage
         return Task.CompletedTask;
     }
 
-    public string GetReadUrl(ImageCategory category, string blobKey) =>
-        $"https://fake.blob/{category}/{blobKey}?sig=test";
+    public string GetReadUrl(ImageCategory category, string blobKey)
+    {
+        Reads.Add((category, blobKey));
+        if (ReadFailure is not null) throw ReadFailure;
+        return $"https://fake.blob/{category}/{blobKey}?sig=test";
+    }
 
     /// <summary>Convenience factory for an ImageUploadService wrapping this fake.</summary>
     public ImageUploadService ToUploadService() => new(this);

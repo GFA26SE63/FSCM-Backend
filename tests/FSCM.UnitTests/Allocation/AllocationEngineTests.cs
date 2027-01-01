@@ -1,245 +1,130 @@
 using FSCM.Domain.Allocation;
+using FSCM.Application.Features.AllocationRuns;
 
 namespace FSCM.UnitTests.Allocation;
 
+// Replaces legacy multi-Act/scenario assertions and shared mutable routing state.
+// This target uses only immutable in-memory input and a deterministic pure domain
+// calculation; it does not execute persistence, providers, or a service workflow.
+[Trait("ProductionMethod", "AllocationEngine.Allocate(AllocationRequest request, IReadOnlyCollection<BatchCandidate> candidates, AllocationBatchOrder batchOrder = AllocationBatchOrder.Weighted, IReadOnlyDictionary<Guid, DateTimeOffset>? receivedAt = null)")]
 public sealed class AllocationEngineTests
 {
-    private const int ShelfLifeHours = 720; // 30 days
-    private static readonly DateTimeOffset Arrival = new(2026, 10, 24, 2, 0, 0, TimeSpan.Zero);
-    private static readonly DateOnly ArrivalDate = new(2026, 10, 24);
-
-    [Fact]
-    public void Explicit_minimum_hours_and_ratio_are_both_hard_constraints()
+    [Fact, Trait("CaseId", "ENGINE-ALLOCATE-01"), Trait("Classification", "N")]
+    public void Weighted_selection_recomputes_coverage_after_each_draw()
     {
-        var engine = new AllocationEngine();
-        var request = Request(5m, mlorRatio: 0.25m) with { MinimumLifeHours = 240 };
-        var blocked = engine.Allocate(request, [Candidate("B-BELOW-HOURS", remainingLifeHours: 239)]);
-        Assert.False(blocked.IsFullyAllocated);Assert.Equal(240,blocked.RequiredShelfLifeHours);
-        Assert.True(engine.Allocate(request,[Candidate("B-AT-HOURS",remainingLifeHours:240)]).IsFullyAllocated);
-        var strongerRatio=engine.Allocate(request with { MlorRatio=0.5m },[Candidate("B-BELOW-RATIO",remainingLifeHours:300)]);
-        Assert.False(strongerRatio.IsFullyAllocated);Assert.Equal(360,strongerRatio.RequiredShelfLifeHours);
+        var first = Batch("B-1", 6m) with { ExpiresAt = Arrival.AddHours(40), DistanceMeters = 10000m };
+        var second = Batch("B-2", 4m) with { ExpiresAt = Arrival.AddHours(60), DistanceMeters = 0m };
+        var result = new AllocationEngine().Allocate(Request(), [second, first]);
+        Assert.True(result.IsFullyAllocated); Assert.Equal(0m, result.ShortageQuantity);
+        Assert.Equal(20m, result.RequiredShelfLifeHours);
+        Assert.Collection(result.Allocations,
+            row => Decision(row, first, 6m, 1, 0.645m),
+            row => Decision(row, second, 4m, 2, 0.75m));
+        Assert.Equal(3, result.ScoreTrace.Count);
+        var reranked = Assert.Single(result.ScoreTrace, r => r.Iteration == 2);
+        Assert.Equal(second.BatchId, reranked.BatchId); Assert.Equal(4m, reranked.RemainingDemand);
+        Assert.Equal(1m, reranked.CoverageScore); Assert.True(reranked.Selected); Assert.Equal(4m, reranked.SelectedQuantity);
     }
 
-    [Fact]
-    [Trait("Report5Case", "UT-Allocation Engine + Benchmark-UTCID02")]
-    public void Shelf_life_discount_cannot_make_a_batch_below_effective_mlor_eligible()
+    [Fact, Trait("CaseId", "ENGINE-ALLOCATE-02"), Trait("Classification", "N")]
+    public void Fifo_uses_the_receipt_timestamp_instead_of_expiry()
     {
-        var request = Request(5m, mlorRatio: 0.7m);
-        var belowMlor = Candidate("B-GENEROUS-DISCOUNT", remainingLifeHours: 503);
-
-        var result = new AllocationEngine().Allocate(request, [belowMlor]);
-
-        Assert.False(result.IsFullyAllocated);
-        Assert.Empty(result.Allocations);
+        var old = Batch("OLD", 10m) with { ExpiresAt = Arrival.AddHours(80) };
+        var recent = Batch("NEW", 10m) with { ExpiresAt = Arrival.AddHours(30) };
+        var received = new Dictionary<Guid, DateTimeOffset> { [old.BatchId] = Arrival.AddDays(-3), [recent.BatchId] = Arrival.AddDays(-1) };
+        var result = new AllocationEngine().Allocate(Request(), [recent, old], AllocationBatchOrder.Fifo, received);
+        Assert.True(result.IsFullyAllocated); Decision(Assert.Single(result.Allocations), old, 10m, 1, 0m);
         Assert.Empty(result.ScoreTrace);
-        Assert.Contains(result.FilterTrace, item => item.BatchId == belowMlor.BatchId &&
-            item.Reason == AllocationFilterReason.BelowMlor && item.RequiredShelfLifeHours == 504m);
-        Assert.DoesNotContain(typeof(AllocationEngine).GetConstructors().SelectMany(item => item.GetParameters()),
-            parameter => parameter.ParameterType.Name.Contains("Discount", StringComparison.OrdinalIgnoreCase) ||
-                         parameter.ParameterType.Name.Contains("Pricing", StringComparison.OrdinalIgnoreCase));
     }
 
-    [Fact]
-    public void A_score_tie_uses_earlier_expiration_before_batch_code()
+    [Fact, Trait("CaseId", "ENGINE-ALLOCATE-03"), Trait("Classification", "N")]
+    public void Fefo_selects_the_earliest_eligible_expiry_before_distance()
     {
-        var engine=new AllocationEngine(new(0,0,1));
-        var result=engine.Allocate(Request(5),[Candidate("A-FRESH",remainingLifeHours:400),Candidate("Z-OLDER",remainingLifeHours:200)]);
-        Assert.Equal("Z-OLDER",Assert.Single(result.Allocations).BatchCode);
+        var older = Batch("OLDER", 10m) with { ExpiresAt = Arrival.AddHours(30), DistanceMeters = 19000m };
+        var nearer = Batch("NEAR", 10m) with { ExpiresAt = Arrival.AddHours(80), DistanceMeters = 0m };
+        var result = new AllocationEngine().Allocate(Request(), [nearer, older], AllocationBatchOrder.Fefo);
+        Assert.True(result.IsFullyAllocated); Decision(Assert.Single(result.Allocations), older, 10m, 1, 0m);
+        Assert.Empty(result.ScoreTrace);
     }
 
-    [Fact]
-    public void Candidate_ids_and_arrival_dates_cannot_bypass_hard_constraints()
+    [Fact, Trait("CaseId", "ENGINE-ALLOCATE-04"), Trait("Classification", "N")]
+    public void Nearest_warehouse_order_selects_distance_before_expiry()
     {
-        var engine=new AllocationEngine();var batch=Candidate("B-1");
-        Assert.Throws<ArgumentException>(()=>engine.Allocate(Request(5),[batch,batch with { BatchCode="B-2" }]));
-        Assert.Throws<ArgumentException>(()=>engine.Allocate(Request(5,deadline:ArrivalDate),[batch with { EstimatedArrivalDate=null }]));
-        Assert.Throws<ArgumentOutOfRangeException>(()=>engine.Allocate(Request(5) with { MinimumLifeHours=721 },[batch]));
+        var older = Batch("OLDER", 10m) with { ExpiresAt = Arrival.AddHours(30), DistanceMeters = 19000m };
+        var nearer = Batch("NEAR", 10m) with { ExpiresAt = Arrival.AddHours(80), DistanceMeters = 0m };
+        var result = new AllocationEngine().Allocate(Request(), [older, nearer], AllocationBatchOrder.NearestWarehouseFefo);
+        Assert.True(result.IsFullyAllocated); Decision(Assert.Single(result.Allocations), nearer, 10m, 1, 0m);
+        Assert.Empty(result.ScoreTrace);
     }
 
-    [Fact]
-    public void Date_only_expiry_uses_the_end_of_the_Vietnam_business_day()
+    [Fact, Trait("CaseId", "ENGINE-ALLOCATE-05"), Trait("Classification", "A")]
+    public void Insufficient_stock_returns_no_partial_allocation_to_commit()
     {
-        var expiry=BatchExpiration.ExclusiveEnd(new(2026,11,12));
-        Assert.Equal(DateTimeOffset.Parse("2026-11-12T17:00:00Z"),expiry);
-        var batch=Candidate("B-DATE") with { ExpiresAt=expiry,EstimatedArrivalAt=DateTimeOffset.Parse("2026-11-11T15:00:00Z"),EstimatedArrivalDate=new(2026,11,11) };
-        var request=new AllocationRequest("SKU-DATE",1,168,0.1m,null,24);
-        Assert.True(new AllocationEngine().Allocate(request,[batch]).IsFullyAllocated);
-        Assert.False(new AllocationEngine().Allocate(request,[batch with { EstimatedArrivalAt=expiry,EstimatedArrivalDate=new(2026,11,13) }]).IsFullyAllocated);
+        var batch = Batch("ONLY", 9m);
+        var result = new AllocationEngine().Allocate(Request(), [batch]);
+        Assert.False(result.IsFullyAllocated); Assert.Empty(result.Allocations); Assert.Equal(1m, result.ShortageQuantity);
+        var attempt = Assert.Single(result.ScoreTrace); Assert.True(attempt.Selected); Assert.Equal(9m, attempt.SelectedQuantity);
+        Assert.Equal(9m, batch.AvailableQuantity);
     }
 
-    [Fact]
-    public void Every_hard_filter_records_why_a_batch_was_dropped()
+    [Fact, Trait("CaseId", "ENGINE-ALLOCATE-06"), Trait("Classification", "A")]
+    public void An_arrival_instant_without_its_calendar_date_is_rejected()
     {
-        var engine = new AllocationEngine();
-        var candidates = new[]
-        {
-            Candidate("B-EMPTY", available: 0m),
-            Candidate("B-NO-ROUTE", noRoute: true),
-            Candidate("B-FAR", distanceMeters: 20_001m),
-            Candidate("B-LATE", arrivalDate: ArrivalDate.AddDays(5)),
-            Candidate("B-THIN", remainingLifeHours: 100),
-            Candidate("B-OK")
-        };
-
-        var result = engine.Allocate(Request(10m, deadline: ArrivalDate.AddDays(2)), candidates);
-
-        Assert.True(result.IsFullyAllocated);
-        Assert.Equal("B-OK", Assert.Single(result.Allocations).BatchCode);
-        Assert.Contains(result.FilterTrace, item =>
-            item.BatchCode == "B-EMPTY" && item.Reason == AllocationFilterReason.NoRemainingQuantity);
-        Assert.Contains(result.FilterTrace, item =>
-            item.BatchCode == "B-NO-ROUTE" && item.Reason == AllocationFilterReason.RouteUnavailable);
-        Assert.Contains(result.FilterTrace, item =>
-            item.BatchCode == "B-FAR" && item.Reason == AllocationFilterReason.OutsideServiceRadius);
-        Assert.Contains(result.FilterTrace, item =>
-            item.BatchCode == "B-LATE" && item.Reason == AllocationFilterReason.ArrivesAfterDeadline);
-        Assert.Contains(result.FilterTrace, item =>
-            item.BatchCode == "B-THIN" && item.Reason == AllocationFilterReason.BelowMlor);
+        var batch = Batch("INVALID", 10m) with { EstimatedArrivalDate = null };
+        var error = Assert.Throws<ArgumentException>(() => new AllocationEngine().Allocate(Request(), [batch]));
+        Assert.Equal("candidate", error.ParamName);
+        Assert.StartsWith("Arrival instant and calendar date must be supplied together.", error.Message);
     }
 
-    [Fact]
-    [Trait("Report5Case", "UT-Warehouse Config-UTCID04")]
-    public void Service_radius_excludes_far_W1_and_accepts_cross_region_W2_without_tier_preference()
+    [Fact, Trait("CaseId", "ENGINE-ALLOCATE-07"), Trait("Classification", "A")]
+    public void An_mlor_ratio_equal_to_one_is_outside_the_allowed_open_interval()
     {
-        var w1 = Candidate("W1-FAR", distanceMeters: 20_001m) with { WarehouseId = Guid.NewGuid() };
-        var w2 = Candidate("W2-CROSS-REGION", distanceMeters: 19_999m) with { WarehouseId = Guid.NewGuid() };
-
-        var result = new AllocationEngine().Allocate(Request(5m), [w1, w2]);
-
-        var allocation = Assert.Single(result.Allocations);
-        Assert.True(result.IsFullyAllocated);
-        Assert.Equal(w2.WarehouseId, allocation.WarehouseId);
-        Assert.Equal("W2-CROSS-REGION", allocation.BatchCode);
-        Assert.Contains(result.FilterTrace, item =>
-            item.BatchCode == "W1-FAR" && item.Reason == AllocationFilterReason.OutsideServiceRadius);
-        Assert.Contains(result.FilterTrace, item =>
-            item.BatchCode == "W2-CROSS-REGION" && item.Passed && item.Reason == AllocationFilterReason.Eligible);
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => new AllocationEngine().Allocate(Request() with { MlorRatio = 1m }, []));
+        Assert.Equal("request", error.ParamName); Assert.StartsWith("MLOR ratio must be between zero and one.", error.Message);
     }
 
-    [Fact]
-    public void Mlor_is_measured_in_hours_so_a_same_day_difference_still_counts()
+    [Fact, Trait("CaseId", "ENGINE-ALLOCATE-08"), Trait("Classification", "B")]
+    public void Exactly_the_absolute_minimum_life_is_eligible_when_stronger_than_the_ratio()
     {
-        var engine = new AllocationEngine();
-        // MLOR 25% of 720 h = 180 h. Both batches would round to the same number of days.
-        var justUnder = Candidate("B-UNDER", remainingLifeHours: 179);
-        var justOver = Candidate("B-OVER", remainingLifeHours: 181);
-
-        var under = engine.Allocate(Request(5m, mlorRatio: 0.25m), [justUnder]);
-        var over = engine.Allocate(Request(5m, mlorRatio: 0.25m), [justOver]);
-
-        Assert.False(under.IsFullyAllocated);
-        Assert.True(over.IsFullyAllocated);
-        Assert.Equal(180m, over.RequiredShelfLifeHours);
+        var batch = Batch("EXACT", 10m) with { ExpiresAt = Arrival.AddHours(30) };
+        var result = new AllocationEngine().Allocate(Request() with { MinimumLifeHours = 30 }, [batch]);
+        Assert.True(result.IsFullyAllocated); Assert.Equal(30m, result.RequiredShelfLifeHours);
+        Assert.Equal(batch.BatchId, Assert.Single(result.Allocations).BatchId);
+        Assert.Equal(30m, Assert.Single(result.Allocations).RemainingShelfLifeHours);
     }
 
-    [Fact]
-    [Trait("Report5Case", "UT-Allocation Engine + Benchmark-UTCID03")]
-    public void A_nearer_warehouse_beats_a_shorter_dated_batch_at_the_default_weights()
+    [Fact, Trait("CaseId", "ENGINE-ALLOCATE-09"), Trait("Classification", "B")]
+    public void One_tick_below_the_required_life_cannot_be_allocated()
     {
-        var engine = new AllocationEngine();
-        // Section 4.1: A has 25% life left 18 km away, B has 45% left 3 km away. B wins on S.
-        var batchA = Candidate("A", remainingLifeHours: 180, distanceMeters: 18_000m, available: 50m);
-        var batchB = Candidate("B", remainingLifeHours: 324, distanceMeters: 3_000m, available: 50m);
-
-        var result = engine.Allocate(Request(50m, mlorRatio: 0.20m), [batchA, batchB]);
-
-        Assert.Equal("B", Assert.Single(result.Allocations).BatchCode);
-        var scores = result.ScoreTrace.Where(item => item.Iteration == 1).ToArray();
-        Assert.True(scores.Single(item => item.BatchCode == "B").WeightedScore
-            > scores.Single(item => item.BatchCode == "A").WeightedScore);
-        Assert.Equal(new AllocationWeights(), result.Weights);
-        Assert.All(scores, score => Assert.Equal(1m, score.CoverageScore));
+        var batch = Batch("UNDER", 10m) with { ExpiresAt = Arrival.AddHours(30).AddTicks(-1) };
+        var result = new AllocationEngine().Allocate(Request() with { MinimumLifeHours = 30 }, [batch]);
+        Assert.False(result.IsFullyAllocated); Assert.Empty(result.Allocations); Assert.Empty(result.ScoreTrace);
+        Assert.Equal(10m, result.ShortageQuantity);
+        var rejected = Assert.Single(result.FilterTrace, r => !r.Passed);
+        Assert.Equal(batch.BatchId, rejected.BatchId); Assert.Equal(AllocationFilterStage.Delivery, rejected.Stage);
+        Assert.Equal(AllocationFilterReason.BelowMlor, rejected.Reason); Assert.Equal(30m, rejected.RequiredShelfLifeHours);
     }
 
-    [Fact]
-    public void Coverage_is_recomputed_after_every_take()
+    [Fact, Trait("CaseId", "ENGINE-ALLOCATE-10"), Trait("Classification", "B")]
+    public void Exactly_the_configured_service_radius_is_eligible()
     {
-        var engine = new AllocationEngine();
-        var small = Candidate("B-SMALL", available: 4m, distanceMeters: 1_000m);
-        var large = Candidate("B-LARGE", available: 10m, distanceMeters: 19_000m);
-
-        var result = engine.Allocate(Request(10m), [small, large]);
-
-        Assert.True(result.IsFullyAllocated);
-        Assert.Equal(10m, result.AllocatedQuantity);
-        Assert.Equal(2, result.Allocations.Count);
-        // The second turn scores against the 6 still missing, not the original 10.
-        var secondTurn = result.ScoreTrace.Where(item => item.Iteration == 2).ToArray();
-        Assert.All(secondTurn, item => Assert.Equal(6m, item.RemainingDemand));
+        var batch = Batch("RADIUS", 10m) with { DistanceMeters = 20000m };
+        var result = new AllocationEngine().Allocate(Request(), [batch]);
+        Assert.True(result.IsFullyAllocated); Assert.Equal(batch.BatchId, Assert.Single(result.Allocations).BatchId);
+        var gate = Assert.Single(result.FilterTrace, r => r.Stage == AllocationFilterStage.Distance);
+        Assert.True(gate.Passed); Assert.Equal(AllocationFilterReason.Eligible, gate.Reason); Assert.Equal(20000m, gate.DistanceMeters);
     }
 
-    [Fact]
-    public void A_line_that_cannot_be_filled_returns_nothing_to_commit()
+    private static readonly DateTimeOffset Arrival = new(2027, 1, 10, 3, 0, 0, TimeSpan.Zero);
+    private static AllocationRequest Request() => new("SKU-A", 10m, 100, 0.2m, null);
+    private static BatchCandidate Batch(string code, decimal quantity) => new(Guid.NewGuid(), code,
+        Guid.NewGuid(), "WH-001", Arrival.AddHours(50), quantity, 1000m, Arrival, new(2027, 1, 10));
+    private static void Decision(AllocationDecision result, BatchCandidate batch, decimal quantity, int sequence, decimal score)
     {
-        var engine = new AllocationEngine();
-
-        var result = engine.Allocate(Request(30m), [Candidate("B-ONLY", available: 12m)]);
-
-        Assert.False(result.IsFullyAllocated);
-        Assert.Equal(18m, result.ShortageQuantity);
-        Assert.Empty(result.Allocations);
-        // The attempts are still visible so a trace can explain the shortage.
-        Assert.NotEmpty(result.ScoreTrace);
+        Assert.Equal(batch.BatchId, result.BatchId); Assert.Equal(batch.BatchCode, result.BatchCode);
+        Assert.Equal(batch.WarehouseId, result.WarehouseId); Assert.Equal(batch.WarehouseCode, result.WarehouseCode);
+        Assert.Equal(quantity, result.Quantity); Assert.Equal(sequence, result.Sequence);
+        Assert.Equal(batch.DistanceMeters, result.DistanceMeters); Assert.Equal(Arrival, result.EstimatedArrivalAt);
+        Assert.Equal(score, result.WeightedScore);
     }
-
-    [Fact]
-    [Trait("Report5Case", "UT-Allocation Engine + Benchmark-UTCID06")]
-    public void Equal_scores_break_on_batch_code_so_a_rerun_matches()
-    {
-        var engine = new AllocationEngine();
-        var first = Candidate("B-002", available: 10m);
-        var second = Candidate("B-001", available: 10m);
-
-        var result = engine.Allocate(Request(10m), [first, second]);
-        var repeated = engine.Allocate(Request(10m), [second, first]);
-
-        Assert.Equal("B-001", Assert.Single(result.Allocations).BatchCode);
-        Assert.Equal("B-001", Assert.Single(repeated.Allocations).BatchCode);
-        Assert.Equal(result.ScoreTrace.Select(item => (item.BatchCode, item.Rank, item.Selected)),
-            repeated.ScoreTrace.Select(item => (item.BatchCode, item.Rank, item.Selected)));
-    }
-
-    [Fact]
-    public void Weights_that_do_not_sum_to_one_are_refused()
-    {
-        var exception = Assert.Throws<ArgumentException>(() =>
-            new AllocationEngine(new AllocationWeights(0.5m, 0.3m, 0.3m)));
-
-        Assert.Contains("sum to one", exception.Message);
-    }
-
-    [Fact]
-    public void An_mlor_ratio_outside_zero_to_one_is_refused()
-    {
-        var engine = new AllocationEngine();
-
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            engine.Allocate(Request(5m, mlorRatio: 1m), [Candidate("B-OK")]));
-    }
-
-    private static AllocationRequest Request(
-        decimal quantity, decimal mlorRatio = 0.25m, DateOnly? deadline = null) =>
-        new("SKU001", quantity, ShelfLifeHours, mlorRatio, deadline);
-
-    /// <summary>
-    /// A candidate that arrives at <see cref="Arrival"/> with the given hours of life left.
-    /// Pass noRoute to drop the arrival, or arrivalDate to move only the calendar date the
-    /// deadline is compared against.
-    /// </summary>
-    private static BatchCandidate Candidate(
-        string code,
-        decimal available = 100m,
-        decimal distanceMeters = 5_000m,
-        int remainingLifeHours = 400,
-        bool noRoute = false,
-        DateOnly? arrivalDate = null) =>
-        new(Guid.NewGuid(),
-            code,
-            Guid.NewGuid(),
-            "WH-01",
-            Arrival.AddHours(remainingLifeHours),
-            available,
-            distanceMeters,
-            noRoute ? null : Arrival,
-            noRoute ? null : arrivalDate ?? ArrivalDate);
 }

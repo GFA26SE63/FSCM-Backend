@@ -1,41 +1,84 @@
+using System.Text.Json;
 using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Entities;
 
 namespace FSCM.UnitTests.Shipments;
 
+[Trait("ProductionMethod", "PodInspectionRules.Validate(PodInspectionData inspection, IReadOnlyCollection<ConfirmShipmentReceiptLineData> lines, IReadOnlyCollection<ShipmentLabelView> labels, ISet<string> scanned, bool hasException, int photoCount)")]
 public sealed class PodInspectionRulesTests
 {
-    private static readonly Guid Batch = Guid.NewGuid();
-    private static readonly Guid OtherBatch = Guid.NewGuid();
-    private static readonly Guid Line = Guid.NewGuid();
-    private static ShipmentLabelView Label(string code, Guid batch) => new(new BatchQrLabel { QrCode = code, Quantity = 1 }, batch);
-    private static readonly ShipmentLabelView[] Labels = [Label("CID-A", Batch), Label("CID-B", Batch), Label("CID-C", OtherBatch)];
+    private static readonly Guid Batch = Guid.Parse("11111111-1111-1111-1111-111111111111");
+    private static readonly Guid OtherBatch = Guid.Parse("22222222-2222-2222-2222-222222222222");
+    private static readonly Guid Line = Guid.Parse("33333333-3333-3333-3333-333333333333");
 
-    [Fact]
-    public void Missing_goods_need_no_fake_scan_or_photo_and_damage_is_checked_separately_by_batch()
+    // Ten scenarios keep receipt, custody, evidence and batch-quantity decisions separate.
+    [Fact, Trait("CaseId", "POD-01"), Trait("Classification", "N")]
+    public void Missing_goods_need_a_reason_but_no_damage_scan_custody_or_photo() =>
+        Accept(new([], null, "Missing cartons"), [new(Line, Batch, 0, 0)], Labels(), new HashSet<string>(), 0);
+
+    [Fact, Trait("CaseId", "POD-02"), Trait("Classification", "N")]
+    public void Driver_custody_accepts_trimmed_case_insensitive_damage_codes() =>
+        Accept(new([" cid-a "], "Driver", "Damaged carton"), Lines(), Labels(), Scanned(), 1);
+
+    [Fact, Trait("CaseId", "POD-03"), Trait("Classification", "N")]
+    public void Retailer_custody_accepts_matching_damage_for_each_batch() =>
+        Accept(new(["CID-A", "CID-C"], "Retailer", "Damaged cartons"),
+            [new(Line, Batch, 2, 1), new(Line, OtherBatch, 1, 1)], Labels(), Scanned(), 2);
+
+    [Fact, Trait("CaseId", "POD-04"), Trait("Classification", "A")]
+    public void An_exception_cannot_use_a_whitespace_reason() =>
+        Reject(new(["CID-A"], "Driver", " \t"), Lines(), Labels(), Scanned(), 1);
+
+    [Fact, Trait("CaseId", "POD-05"), Trait("Classification", "A")]
+    public void A_damage_code_not_in_the_scanned_set_is_rejected() =>
+        Reject(new(["CID-A"], "Driver", "Damaged"), Lines(), Labels(), new HashSet<string> { "CID-B", "CID-C" }, 1);
+
+    [Fact, Trait("CaseId", "POD-07"), Trait("Classification", "A")]
+    public void Damage_codes_cannot_duplicate_after_normalization() =>
+        Reject(new(["CID-A", " cid-a "], "Driver", "Damaged"), Lines(), Labels(), Scanned(), 1);
+
+    [Fact, Trait("CaseId", "POD-08"), Trait("Classification", "A")]
+    public void Damage_cannot_be_assigned_to_another_batch_even_when_the_total_matches() =>
+        Reject(new(["CID-A"], "Driver", "Damaged"),
+            [new(Line, Batch, 2, 0), new(Line, OtherBatch, 1, 1)], Labels(), Scanned(), 1);
+
+    [Fact, Trait("CaseId", "POD-09"), Trait("Classification", "A")]
+    public void Damaged_goods_require_a_supported_custody_selection() =>
+        Reject(new(["CID-A"], null, "Damaged"), Lines(), Labels(), Scanned(), 1);
+
+    [Fact, Trait("CaseId", "POD-10"), Trait("Classification", "B")]
+    public void Zero_photos_is_below_the_minimum_for_damaged_goods() =>
+        Reject(new(["CID-A"], "Retailer", "Damaged"), Lines(), Labels(), Scanned(), 0);
+
+    [Fact, Trait("CaseId", "POD-11"), Trait("Classification", "A")]
+    public void Received_quantity_must_match_the_scanned_cartons_in_each_batch() =>
+        Reject(new(["CID-A"], "Retailer", "Damaged"),
+            [new(Line, Batch, 1, 1), new(Line, OtherBatch, 1, 0)], Labels(), Scanned(), 1);
+
+    private static ShipmentLabelView[] Labels() =>
+    [
+        new(new BatchQrLabel { QrCode = "CID-A", Quantity = 1 }, Batch),
+        new(new BatchQrLabel { QrCode = "CID-B", Quantity = 1 }, Batch),
+        new(new BatchQrLabel { QrCode = "CID-C", Quantity = 1 }, OtherBatch)
+    ];
+    private static ConfirmShipmentReceiptLineData[] Lines() => [new(Line, Batch, 2, 1), new(Line, OtherBatch, 1, 0)];
+    private static HashSet<string> Scanned() => ["CID-A", "CID-B", "CID-C"];
+
+    private static void Accept(PodInspectionData inspection, ConfirmShipmentReceiptLineData[] lines,
+        ShipmentLabelView[] labels, HashSet<string> scanned, int photos)
     {
-        PodInspectionRules.Validate(new([], null, "Giao thiếu"), [new(Line, Batch, 0, 0)], Labels,
-            new HashSet<string>(), true, 0);
-        PodInspectionRules.Validate(new(["CID-A"], "Driver", "Hỏng"),
-            [new(Line, Batch, 2, 1), new(Line, OtherBatch, 1, 0)], Labels,
-            new HashSet<string> { "CID-A", "CID-B", "CID-C" }, true, 1);
+        var before = JsonSerializer.Serialize(new { inspection, lines, labels, scanned });
+        PodInspectionRules.Validate(inspection, lines, labels, scanned, true, photos);
+        Assert.Equal(before, JsonSerializer.Serialize(new { inspection, lines, labels, scanned }));
     }
 
-    [Theory]
-    [InlineData("wrong-cid")]
-    [InlineData("duplicate-cid")]
-    [InlineData("wrong-batch")]
-    [InlineData("no-custody")]
-    [InlineData("no-photo")]
-    [InlineData("no-reason")]
-    [InlineData("unscanned-quantity")]
-    public void Rejects_inconsistent_evidence_custody_and_quantities(string error)
+    private static void Reject(PodInspectionData inspection, ConfirmShipmentReceiptLineData[] lines,
+        ShipmentLabelView[] labels, HashSet<string> scanned, int photos)
     {
-        string[] codes = error == "wrong-cid" ? ["CID-X"] : error == "duplicate-cid" ? ["CID-A", "CID-A"] : ["CID-A"];
-        ConfirmShipmentReceiptLineData[] lines = [new(Line, Batch, error == "unscanned-quantity" ? 1 : 2, error == "wrong-batch" ? 0 : 1),
-            new(Line, OtherBatch, 1, error == "wrong-batch" ? 1 : 0)];
-        Assert.Throws<ShipmentOperationException>(() => PodInspectionRules.Validate(
-            new(codes, error == "no-custody" ? null : "Retailer", error == "no-reason" ? "" : "Hỏng"),
-            lines, Labels, new HashSet<string> { "CID-A", "CID-B", "CID-C" }, true, error == "no-photo" ? 0 : 1));
+        var before = JsonSerializer.Serialize(new { inspection, lines, labels, scanned });
+        var error = Assert.Throws<ShipmentOperationException>(() =>
+            PodInspectionRules.Validate(inspection, lines, labels, scanned, true, photos));
+        Assert.Equal("validation_error", error.Code);
+        Assert.Equal(before, JsonSerializer.Serialize(new { inspection, lines, labels, scanned }));
     }
 }

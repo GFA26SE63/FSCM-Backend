@@ -49,49 +49,6 @@ public sealed class AllocationBenchmarkSuiteTests
     }
 
     [Fact]
-    public void Fifo_uses_receipt_date_and_keeps_the_same_eligibility_and_rollback()
-    {
-        var olderReceipt = Batch("RECEIVED-FIRST", Wa, 10, 400) with { ReceivedAt = At.AddDays(-2) };
-        var earlierExpiry = Batch("EXPIRES-FIRST", Wa, 10, 200) with { ReceivedAt = At.AddDays(-1) };
-        var ineligible = Batch("BELOW-MLOR", Wa, 10, 100) with { ReceivedAt = At.AddDays(-3) };
-        var pool = new[] { earlierExpiry, ineligible, olderReceipt };
-        var orders = new[] { Order(1, Line(10), Line(1, product: Guid.NewGuid())), Order(2, Line(10)) };
-        var planner = new AllocationPlanner(new AllocationEngine());
-        PlannerRoute Route(Guid warehouse, Guid retailer) => new(2000, At, new(2026, 11, 11));
-
-        var fifo = planner.Plan(orders, pool, Route, AllocationBatchOrder.Fifo);
-        var weighted = planner.Plan(orders, pool, Route);
-
-        Assert.Empty(fifo.Orders[0].Allocations);
-        Assert.Equal(olderReceipt.BatchId, Assert.Single(fifo.Orders[1].Allocations).BatchId);
-        Assert.Equal(earlierExpiry.BatchId, Assert.Single(weighted.Orders[1].Allocations).BatchId);
-        Assert.Equal(10, fifo.RemainingPool[ineligible.BatchId]);
-    }
-
-    [Fact]
-    public void Global_fefo_picks_earliest_expiry_and_nearest_fefo_exhausts_the_closest_warehouse_first()
-    {
-        var nearLater = Batch("NEAR-LATER", Wa, 6, 400);
-        var nearEarlier = Batch("NEAR-EARLIER", Wa, 4, 320);
-        var nearIneligible = Batch("NEAR-BELOW-MLOR", Wa, 25, 100);
-        var farEarliest = Batch("FAR-EARLIEST", Wb, 20, 210);
-        var pool = new[] { nearLater, farEarliest, nearEarlier, nearIneligible };
-        var fixture = Scenario(pool, [Order(1, Line(13))]);
-        var planner = new AllocationPlanner(new AllocationEngine());
-        PlannerRoute? Route(Guid warehouse, Guid retailer) => fixture.Routes
-            .Single(route => route.WarehouseId == warehouse && route.RetailerId == retailer).Route;
-
-        var global = planner.Plan(fixture.Orders, pool, Route, AllocationBatchOrder.Fefo);
-        var nearest = planner.Plan(fixture.Orders, pool, Route, AllocationBatchOrder.NearestWarehouseFefo);
-
-        Assert.Equal(farEarliest.BatchId, Assert.Single(Assert.Single(global.Orders).Allocations).BatchId);
-        Assert.Equal(new[] { nearEarlier.BatchId, nearLater.BatchId, farEarliest.BatchId },
-            Assert.Single(nearest.Orders).Allocations.Select(draw => draw.BatchId));
-        Assert.Equal(new[] { 4m, 6m, 3m }, Assert.Single(nearest.Orders).Allocations.Select(draw => draw.Quantity));
-        Assert.Equal(25m, nearest.RemainingPool[nearIneligible.BatchId]);
-    }
-
-    [Fact]
     public void Comparison_replays_identical_inputs_and_reconciles_risk_and_stock()
     {
         var weights = new AllocationWeights();

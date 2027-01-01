@@ -1,324 +1,401 @@
-using FSCM.Application.Features.Payments;
 using FSCM.Application.Features.Refunds;
-using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
-using FSCM.Application.Features.Notifications;
+using static FSCM.UnitTests.Refunds.RefundFixture;
+using static FSCM.UnitTests.Payments.PaymentCoreFixture;
 
 namespace FSCM.UnitTests.Refunds;
 
-public sealed class RefundServiceTests
+[Trait("ProductionMethod", "RefundService.CreateAsync(CreateRefundData data, string operationKey, Guid actorUserId, string actorRole, CancellationToken cancellationToken)")]
+public sealed class RefundCreateTests
 {
-    [Fact]
-    public async Task Verification_replay_repairs_failed_completion_notification_without_refunding_twice()
+    [Fact, Trait("CaseId", "REFUND-CREATE-01"), Trait("Classification", "N")]
+    public async Task Unlinked_refund_reserves_the_remaining_obligation_and_updates_ledger_version()
     {
-        var noticeStore = new RetryNotificationStore();
-        var fixture = new Fixture(new OrderNotificationService(noticeStore, TimeProvider.System));
-        var created = await fixture.CreateAsync(40_000, "notification-create");
-        var submitted = await fixture.Service.SubmitEvidenceAsync(created.Id,
-            new(created.Version, fixture.Now.AddMinutes(-1), "TRANSFER", "private://refunds/transfer"),
-            "notification-evidence", fixture.OperatorId, SystemRoles.Operator, default);
-        var decision = new VerifyRefundData(submitted.Version, true, "Đã hoàn tiền");
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.VerifyAsync(created.Id,
-            decision, "notification-verify", fixture.AdminId, SystemRoles.Admin, default));
-        var replay = await fixture.Service.VerifyAsync(created.Id, decision, "notification-verify",
-            fixture.AdminId, SystemRoles.Admin, default);
-        await fixture.Service.VerifyAsync(created.Id, decision, "notification-verify",
-            fixture.AdminId, SystemRoles.Admin, default);
-
-        Assert.Equal(40_000, replay.RefundedAmount);
-        Assert.Equal(3, fixture.AuditCount);
-        var notice = Assert.Single(noticeStore.Saved);
-        Assert.Equal("RefundCompleted", notice.Type);
-        Assert.Equal(created.Id, notice.RelatedEntityId);
-        Assert.Equal(replay.SalesOrderId, notice.SalesOrderId);
+        using var f = new RefundFixture(); var result = await f.Create(); f.Created(result);
+        Assert.Equal((OrderId, true), Assert.IsType<(Guid, bool)>(f.Payments.Calls.Single(c => c.Method == "FindByOrderAsync").Argument));
+        Assert.Equal(PaymentId, f.Store.Calls.Single(c => c.Method == "TotalsAsync").Argument); Assert.DoesNotContain(f.Payments.Calls, c => c.Method == "CanViewAsync");
     }
 
-    private sealed class RetryNotificationStore : IOrderNotificationStore
+    [Fact, Trait("CaseId", "REFUND-CREATE-02"), Trait("Classification", "N")]
+    public async Task Matching_create_request_replays_without_rechecking_actor_or_locking_the_ledger()
     {
-        private bool fail = true;
-        public List<Notification> Saved { get; } = [];
-        private Notification? pending;
-        public Task<Guid?> FindRetailerUserIdAsync(Guid orderId, CancellationToken ct) =>
-            Task.FromResult<Guid?>(Guid.Parse("11111111-1111-1111-1111-111111111111"));
-        public Task<bool> ExistsAsync(Guid userId, string type, Guid orderId, Guid? relatedId, CancellationToken ct) =>
-            Task.FromResult(Saved.Any(row => row.Type == type && row.SalesOrderId == orderId && row.RelatedEntityId == relatedId));
-        public void Add(Notification notification) => pending = notification;
-        public Task SaveChangesAsync(CancellationToken ct)
+        using var f = new RefundFixture(); var refund = f.Seed(); refund.CreateOperationKey = "refund-create";
+        var result = await f.Create(actor: Admin, role: "Admin"); f.Result(result, refund, 150m, 25m, 175m); f.NoWrites();
+        Assert.Equal(Actor, result.CreatedByUserId); Assert.Empty(f.Payments.Calls); Assert.Equal(3, f.Payments.Ledger!.Payment.Version);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-CREATE-03"), Trait("Classification", "N")]
+    public async Task Approved_financial_claim_can_create_a_refund_inside_its_remaining_adjustment()
+    {
+        using var f = new RefundFixture(); f.Store.Claim = new(ClaimId, OrderId, true, "FinancialAdjustment", 150m, 50m);
+        var result = await f.Create(Input(80m) with { ReceiptDiscrepancyId = ClaimId });
+        f.Created(result, 80m, "add2e5120cd04c3a176ec95f6a7269ef9b2eb575a9f48f2d02f0c63ca7288837", ClaimId);
+        Assert.Equal(ClaimId, f.Store.Calls.Single(c => c.Method == "FindClaimSourceAsync").Argument);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-CREATE-04"), Trait("Classification", "A")]
+    public async Task Claim_from_another_order_cannot_fund_this_refund()
+    {
+        using var f = new RefundFixture(); f.Store.Claim = new(ClaimId, Guid.NewGuid(), true, "FinancialAdjustment", 150m, 50m);
+        await f.Error(() => f.Create(Input() with { ReceiptDiscrepancyId = ClaimId }), "validation_error", "The claim does not belong to this order."); Assert.Equal(3, f.Payments.Ledger!.Payment.Version);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-CREATE-05"), Trait("Classification", "A")]
+    public async Task A_nonfinancial_claim_resolution_cannot_authorize_a_refund()
+    {
+        using var f = new RefundFixture(); f.Store.Claim = new(ClaimId, OrderId, true, "Replacement", 150m, 50m);
+        await f.Error(() => f.Create(Input() with { ReceiptDiscrepancyId = ClaimId }), "conflict", "Only an approved financial adjustment can be refunded."); Assert.Equal(3, f.Payments.Ledger!.Payment.Version);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-CREATE-06"), Trait("Classification", "B")]
+    public async Task One_cent_refund_is_accepted_without_rounding_it_away()
+    {
+        using var f = new RefundFixture(); var result = await f.Create(Input(0.01m));
+        f.Created(result, 0.01m, "f5eafad271ef8b873aee02341c7f51ba833010052e96905f15ac5bb7c8f6fd4d");
+    }
+
+    [Fact, Trait("CaseId", "REFUND-CREATE-07"), Trait("Classification", "B")]
+    public async Task Zero_amount_is_rejected_before_operation_key_lookup()
+    {
+        using var f = new RefundFixture(); await f.Error(() => f.Create(Input(0m)), "validation_error", "Refund amount must be positive with at most two decimal places."); Assert.Empty(f.Store.Calls); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-CREATE-08"), Trait("Classification", "B")]
+    public async Task One_cent_above_the_unreserved_refund_obligation_is_rejected()
+    {
+        using var f = new RefundFixture(); await f.Error(() => f.Create(Input(125.01m)), "conflict", "Refund exceeds available refund obligation of 125 VND."); Assert.Equal(3, f.Payments.Ledger!.Payment.Version);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-CREATE-09"), Trait("Classification", "B")]
+    public async Task One_cent_above_the_claim_remainder_is_rejected_even_when_global_budget_is_available()
+    {
+        using var f = new RefundFixture(); f.Store.Claim = new(ClaimId, OrderId, true, "FinancialAdjustment", 150m, 50m);
+        await f.Error(() => f.Create(Input(100.01m) with { ReceiptDiscrepancyId = ClaimId }), "conflict", "Refund exceeds the claim adjustment; 100 VND remains."); Assert.Equal(3, f.Payments.Ledger!.Payment.Version);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-CREATE-10"), Trait("Classification", "B")]
+    public async Task Recipient_with_two_hundred_and_one_characters_is_rejected_before_store_access()
+    {
+        using var f = new RefundFixture(); await f.Error(() => f.Create(Input() with { Recipient = new string('a', 201) }), "validation_error", "Recipient is required and cannot exceed 200 characters."); Assert.Empty(f.Store.Calls); Assert.Empty(f.Payments.Calls);
+    }
+
+}
+
+[Trait("ProductionMethod", "RefundService.SubmitEvidenceAsync(Guid id, SubmitRefundEvidenceData data, string operationKey, Guid actorUserId, string actorRole, CancellationToken cancellationToken)")]
+public sealed class RefundEvidenceTests
+{
+    [Fact, Trait("CaseId", "REFUND-EVIDENCE-01"), Trait("Classification", "N")]
+    public async Task Pending_refund_receives_trimmed_evidence_and_enters_AwaitingVerification()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed(); var result = await f.Submit(); f.Submitted(result, refund);
+        Assert.Equal(3, f.Payments.Ledger!.Payment.Version); Assert.DoesNotContain(f.Payments.Calls, c => c.Method == "CanViewAsync");
+    }
+
+    [Fact, Trait("CaseId", "REFUND-EVIDENCE-02"), Trait("Classification", "N")]
+    public async Task Rejected_evidence_can_be_resubmitted_and_clears_the_old_verification_outcome()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed("EvidenceRejected");
+        var result = await f.Submit(Evidence(2)); f.Submitted(result, refund, 3, "d78c99fab7261e6956a9cc68924795730d122d8d12daf9dd7fe37d91ec40e9c3");
+    }
+
+    [Fact, Trait("CaseId", "REFUND-EVIDENCE-03"), Trait("Classification", "N")]
+    public async Task Matching_evidence_key_replays_the_saved_state_without_version_or_audit_changes()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed("AwaitingVerification"); refund.EvidenceOperationKey = "refund-evidence"; refund.EvidenceRequestHash = EvidenceHash;
+        refund.TransferredAt = Now.AddHours(-1); refund.TransactionReference = "FT-001"; refund.EvidenceReference = "EV-001"; refund.SubmittedAt = Now.AddMinutes(-30);
+        var result = await f.Submit(); f.Result(result, refund, 150m, 25m, 175m); Assert.Equal(1, result.Version); Assert.Equal(Now.AddMinutes(-30), result.SubmittedAt); f.NoWrites(); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-EVIDENCE-04"), Trait("Classification", "A")]
+    public async Task Completed_refund_cannot_receive_another_transfer_evidence_submission()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed("Refunded");
+        await f.Error(() => f.Submit(Evidence(2)), "conflict", "Only a pending or evidence-rejected refund can receive transfer evidence."); Assert.Equal("Refunded", refund.Status); Assert.Equal(2, refund.Version);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-EVIDENCE-05"), Trait("Classification", "A")]
+    public async Task Stale_evidence_version_is_rejected_before_mutating_the_refund()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed(); await f.Error(() => f.Submit(Evidence(1)), "conflict", "Refund version is 0; refresh and retry."); Assert.Equal("PendingRefund", refund.Status); Assert.Null(refund.SubmittedAt);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-EVIDENCE-06"), Trait("Classification", "B")]
+    public async Task Transfer_at_the_current_instant_is_accepted()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed(); var result = await f.Submit(Evidence() with { TransferredAt = Now });
+        f.Submitted(result, refund, hash: "43716b201309f1340c514cf4945a8f4305cb5571abcde510ecf73d749b6401aa", transferred: Now);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-EVIDENCE-07"), Trait("Classification", "B")]
+    public async Task Transfer_one_tick_in_the_future_is_rejected_before_lookup()
+    {
+        using var f = new RefundFixture(); await f.Error(() => f.Submit(Evidence() with { TransferredAt = Now.AddTicks(1) }), "validation_error", "Transfer date cannot be in the future."); Assert.Empty(f.Store.Calls); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-EVIDENCE-08"), Trait("Classification", "B")]
+    public async Task Exactly_one_hundred_transaction_reference_characters_are_preserved()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed(); var transaction = new string('T', 100);
+        var result = await f.Submit(Evidence() with { TransactionReference = transaction });
+        f.Submitted(result, refund, hash: "c4740311bf46228f341d2d6c4d5ceb9175a4d57b2c5bfbd61c6b2abb9f30af16", transaction: transaction);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-EVIDENCE-09"), Trait("Classification", "B")]
+    public async Task One_hundred_and_one_transaction_reference_characters_are_rejected()
+    {
+        using var f = new RefundFixture(); await f.Error(() => f.Submit(Evidence() with { TransactionReference = new string('T', 101) }), "validation_error", "Transaction reference is required and cannot exceed 100 characters."); Assert.Empty(f.Store.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-EVIDENCE-10"), Trait("Classification", "B")]
+    public async Task Five_hundred_and_one_evidence_reference_characters_are_rejected()
+    {
+        using var f = new RefundFixture(); await f.Error(() => f.Submit(Evidence() with { EvidenceReference = new string('e', 501) }), "validation_error", "Evidence reference is required and cannot exceed 500 characters."); Assert.Empty(f.Store.Calls);
+    }
+
+}
+
+[Trait("ProductionMethod", "RefundService.VerifyAsync(Guid id, VerifyRefundData data, string operationKey, Guid actorUserId, string actorRole, CancellationToken cancellationToken)")]
+public sealed class RefundVerifyTests
+{
+    [Fact, Trait("CaseId", "REFUND-VERIFY-01"), Trait("Classification", "N")]
+    public async Task Independent_admin_approval_marks_Refunded_and_reconciles_parent_after_save()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed("AwaitingVerification"); f.Payments.Ledger!.Order.ParentSalesOrderId = Parent;
+        var result = await f.Verify(); f.Verified(result, refund, parent: true); Assert.Equal(Actor, refund.SubmittedByUserId);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-VERIFY-02"), Trait("Classification", "N")]
+    public async Task Rejection_preserves_evidence_and_keeps_the_refund_obligation_open()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed("AwaitingVerification"); var result = await f.Verify(new(1, false, "  rejected  "));
+        f.Verified(result, refund, false, note: "rejected", hash: RejectedHash); Assert.Null(result.VerifiedAt); Assert.Null(result.VerifiedByUserId);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-VERIFY-03"), Trait("Classification", "N")]
+    public async Task Admin_can_verify_evidence_that_the_same_admin_submitted()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed("AwaitingVerification"); refund.SubmittedByUserId = Admin;
+        var result = await f.Verify(); f.Verified(result, refund); Assert.Equal(Admin, result.SubmittedByUserId); Assert.Equal(Admin, result.VerifiedByUserId);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-VERIFY-04"), Trait("Classification", "N")]
+    public async Task Matching_verification_key_replays_without_refunding_or_reconciling_parent_again()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed("Refunded"); refund.VerificationOperationKey = "refund-verify"; f.Payments.Ledger!.Order.ParentSalesOrderId = Parent;
+        var result = await f.Verify(); f.Result(result, refund, 50m, 125m, 75m); Assert.Equal(2, result.Version); Assert.Equal(Now.AddMinutes(-1), result.VerifiedAt); f.NoWrites(); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-VERIFY-05"), Trait("Classification", "A")]
+    public async Task Operator_cannot_verify_the_same_evidence_they_submitted()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed("AwaitingVerification");
+        await f.Error(() => f.Verify(actor: Actor, role: "Operator"), "forbidden", "The evidence submitter cannot verify the same refund."); Assert.Equal("AwaitingVerification", refund.Status); Assert.Null(refund.VerifiedAt);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-VERIFY-06"), Trait("Classification", "A")]
+    public async Task Pending_refund_without_submitted_evidence_cannot_be_verified()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed();
+        await f.Error(() => f.Verify(new(0, true, "approved")), "conflict", "Only a refund awaiting verification can be verified."); Assert.Equal("PendingRefund", refund.Status);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-VERIFY-07"), Trait("Classification", "A")]
+    public async Task Rejection_requires_a_nonblank_note_before_any_store_query()
+    {
+        using var f = new RefundFixture(); await f.Error(() => f.Verify(new(1, false, "  ")), "validation_error", "A rejection note is required so the Operator can correct the evidence."); Assert.Empty(f.Store.Calls); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-VERIFY-08"), Trait("Classification", "B")]
+    public async Task One_version_behind_cannot_verify_the_refund()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed("AwaitingVerification");
+        await f.Error(() => f.Verify(new(0, true, "approved")), "conflict", "Refund version is 1; refresh and retry."); Assert.Equal("AwaitingVerification", refund.Status); Assert.Equal(1, refund.Version);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-VERIFY-09"), Trait("Classification", "B")]
+    public async Task Five_hundred_verification_note_characters_are_accepted_after_trimming()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed("AwaitingVerification"); var note = new string('n', 500);
+        var result = await f.Verify(new(1, true, "  " + note + "  ")); f.Verified(result, refund, note: note, hash: "b9103c43ab4ac375d30c2b36322318c83a4dcb0ad14a0bdd1b25cf2773c397c8");
+    }
+
+    [Fact, Trait("CaseId", "REFUND-VERIFY-10"), Trait("Classification", "B")]
+    public async Task Five_hundred_and_one_verification_note_characters_are_rejected()
+    {
+        using var f = new RefundFixture(); await f.Error(() => f.Verify(new(1, true, new string('n', 501))), "validation_error", "Value cannot exceed 500 characters."); Assert.Empty(f.Store.Calls); Assert.Empty(f.Payments.Calls);
+    }
+
+}
+
+[Trait("ProductionMethod", "RefundService.GetAsync(Guid id, Guid actorUserId, string actorRole, CancellationToken ct)")]
+public sealed class RefundGetTests
+{
+    [Fact, Trait("CaseId", "REFUND-GET-01"), Trait("Classification", "N")]
+    public async Task Pending_refund_projects_reserved_obligation_without_mutating_the_ledger()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed();
+        var result = await f.Get(); f.Result(result, refund, 150m, 25m, 175m); f.NoWrites();
+        Assert.Equal((RefundId, false), f.Store.Calls.Single().Argument);
+        Assert.Equal((PaymentId, Actor, "Operator"), f.Payments.Calls.Single().Argument);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-GET-02"), Trait("Classification", "N")]
+    public async Task Verified_claim_refund_preserves_claim_and_verification_history()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed("Refunded"); refund.ReceiptDiscrepancyId = ClaimId;
+        var result = await f.Get(); f.Result(result, refund, 50m, 125m, 75m); f.NoWrites();
+        Assert.Equal(Admin, result.VerifiedByUserId); Assert.Equal(Now.AddMinutes(-1), result.VerifiedAt); Assert.Equal("KN-001", result.ComplaintCode);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-GET-03"), Trait("Classification", "A")]
+    public async Task Unknown_refund_returns_not_found_before_checking_payment_visibility()
+    {
+        using var f = new RefundFixture(); await f.Error(() => f.Get(), "not_found", "Refund was not found."); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-GET-04"), Trait("Classification", "A")]
+    public async Task Retailer_without_visibility_cannot_read_the_refund()
+    {
+        using var f = new RefundFixture(); f.Seed(); f.Payments.CanView = false;
+        await f.Error(() => f.Get("Retailer"), "forbidden", "You cannot view this refund.");
+        Assert.Equal((PaymentId, Actor, "Retailer"), f.Payments.Calls.Single().Argument);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-GET-05"), Trait("Classification", "A")]
+    public async Task Store_read_failure_propagates_without_a_visibility_query()
+    {
+        using var f = new RefundFixture(); var error = new IOException("refund read failed"); f.Store.ReadFailure = error;
+        Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => f.Get())); f.NoWrites(); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-GET-06"), Trait("Classification", "A")]
+    public async Task Manager_visibility_dependency_failure_propagates_without_writes()
+    {
+        using var f = new RefundFixture(); f.Seed(); var error = new IOException("scope query failed"); f.Payments.AccessFailure = error;
+        Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => f.Get("SalesManager"))); f.NoWrites();
+        Assert.Equal((PaymentId, Actor, "SalesManager"), f.Payments.Calls.Single().Argument);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-GET-07"), Trait("Classification", "B")]
+    public async Task Zero_refunded_amount_keeps_the_entire_collected_excess_due()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed(); f.Store.OtherPending = 0m; f.Store.OtherRefunded = 0m;
+        var result = await f.Get(); f.Result(result, refund, 100m, 0m, 200m); f.NoWrites();
+    }
+
+    [Fact, Trait("CaseId", "REFUND-GET-08"), Trait("Classification", "B")]
+    public async Task Refunds_exactly_equal_to_the_collected_excess_leave_zero_due()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed("Refunded"); f.Store.OtherPending = 0m; f.Store.OtherRefunded = 100m;
+        var result = await f.Get(); f.Result(result, refund, 0m, 200m, 0m); f.NoWrites();
+    }
+
+    [Fact, Trait("CaseId", "REFUND-GET-09"), Trait("Classification", "B")]
+    public async Task Historical_refunds_above_the_current_excess_are_clamped_to_zero_due()
+    {
+        // A payment adjustment may subsequently restore part of the obligation; historical refunds remain.
+        using var f = new RefundFixture(); var refund = f.Seed("Refunded"); f.Store.OtherPending = 0m; f.Store.OtherRefunded = 150m;
+        var result = await f.Get(); f.Result(result, refund, 0m, 250m, 0m); f.NoWrites();
+    }
+
+    [Fact, Trait("CaseId", "REFUND-GET-10"), Trait("Classification", "B")]
+    public async Task One_cent_of_unreturned_excess_remains_visible_without_rounding_to_zero()
+    {
+        using var f = new RefundFixture(); var refund = f.Seed("Refunded"); f.Store.OtherPending = 0m; f.Store.OtherRefunded = 99.99m;
+        var result = await f.Get(); f.Result(result, refund, 0m, 199.99m, 0.01m); f.NoWrites();
+    }
+
+}
+
+[Trait("ProductionMethod", "RefundService.ListAsync(Guid? orderId, string? status, Guid actorUserId, string actorRole, CancellationToken ct)")]
+public sealed class RefundListTests
+{
+    [Fact, Trait("CaseId", "REFUND-LIST-01"), Trait("Classification", "N")]
+    public async Task PendingRefund_filter_is_forwarded_and_projects_only_matching_refunds()
+    {
+        using var f = new RefundFixture(); SeedList(f);
+        var result = await f.List("PendingRefund"); var row = Assert.Single(result);
+        f.Result(row, f.Store.Rows.Single(r => r.Status == "PendingRefund"), 80m, 35m, 165m); f.NoWrites();
+        Assert.Equal((OrderId, "PendingRefund", Actor, "Operator"), f.Store.Calls.Single().Argument); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-LIST-02"), Trait("Classification", "N")]
+    public async Task AwaitingVerification_filter_is_forwarded_and_projects_only_matching_refunds()
+    {
+        using var f = new RefundFixture(); SeedList(f);
+        var result = await f.List("AwaitingVerification"); var row = Assert.Single(result);
+        f.Result(row, f.Store.Rows.Single(r => r.Status == "AwaitingVerification"), 80m, 35m, 165m); f.NoWrites();
+        Assert.Equal((OrderId, "AwaitingVerification", Actor, "Operator"), f.Store.Calls.Single().Argument); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-LIST-03"), Trait("Classification", "N")]
+    public async Task EvidenceRejected_filter_is_forwarded_and_projects_only_matching_refunds()
+    {
+        using var f = new RefundFixture(); SeedList(f);
+        var result = await f.List("EvidenceRejected"); var row = Assert.Single(result);
+        f.Result(row, f.Store.Rows.Single(r => r.Status == "EvidenceRejected"), 80m, 35m, 165m); f.NoWrites();
+        Assert.Equal((OrderId, "EvidenceRejected", Actor, "Operator"), f.Store.Calls.Single().Argument); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-LIST-04"), Trait("Classification", "N")]
+    public async Task Refunded_filter_is_forwarded_and_projects_only_matching_refunds()
+    {
+        using var f = new RefundFixture(); SeedList(f);
+        var result = await f.List("Refunded"); var row = Assert.Single(result);
+        f.Result(row, f.Store.Rows.Single(r => r.Status == "Refunded"), 80m, 35m, 165m); f.NoWrites();
+        Assert.Equal((OrderId, "Refunded", Actor, "Operator"), f.Store.Calls.Single().Argument); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-LIST-05"), Trait("Classification", "N")]
+    public async Task Null_status_keeps_all_four_states_and_their_individual_evidence_fields()
+    {
+        using var f = new RefundFixture(); SeedList(f); var result = (await f.List()).ToArray(); Assert.Equal(4, result.Length);
+        for (var i = 0; i < result.Length; i++) f.Result(result[i], f.Store.Rows[i], 80m, 35m, 165m);
+        Assert.Equal((OrderId, (string?)null, Actor, "Operator"), f.Store.Calls.Single().Argument); f.NoWrites(); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-LIST-06"), Trait("Classification", "A")]
+    public async Task Unknown_status_is_rejected_before_reading_the_store()
+    {
+        using var f = new RefundFixture(); await f.Error(() => f.List("Cancelled"), "validation_error", "Refund status filter is invalid."); Assert.Empty(f.Store.Calls); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-LIST-07"), Trait("Classification", "A")]
+    public async Task Whitespace_around_a_supported_status_is_not_trimmed_by_the_implementation()
+    {
+        using var f = new RefundFixture(); await f.Error(() => f.List(" Refunded "), "validation_error", "Refund status filter is invalid."); Assert.Empty(f.Store.Calls); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-LIST-08"), Trait("Classification", "A")]
+    public async Task List_dependency_failure_is_propagated_without_payment_queries()
+    {
+        using var f = new RefundFixture(); var error = new IOException("refund list failed"); f.Store.ListFailure = error;
+        Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => f.List())); f.NoWrites(); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-LIST-09"), Trait("Classification", "B")]
+    public async Task Empty_store_returns_an_empty_collection_without_creating_refunds()
+    {
+        using var f = new RefundFixture(); Assert.Empty(await f.List()); f.NoWrites(); Assert.Single(f.Store.Calls); Assert.Empty(f.Payments.Calls);
+    }
+
+    [Fact, Trait("CaseId", "REFUND-LIST-10"), Trait("Classification", "B")]
+    public async Task Empty_status_is_invalid_rather_than_equivalent_to_an_absent_filter()
+    {
+        using var f = new RefundFixture(); await f.Error(() => f.List(""), "validation_error", "Refund status filter is invalid."); Assert.Empty(f.Store.Calls); Assert.Empty(f.Payments.Calls);
+    }
+
+
+    private static void SeedList(RefundFixture f)
+    {
+        var states = new[] { "PendingRefund", "AwaitingVerification", "EvidenceRejected", "Refunded" };
+        for (var i = 0; i < states.Length; i++)
         {
-            if (fail) { fail = false; pending = null; throw new InvalidOperationException("Notification store interrupted"); }
-            Saved.Add(pending!);
-            pending = null;
-            return Task.CompletedTask;
+            var refund = f.Seed(states[i]); refund.Id = new Guid(i + 1, 0, 0, new byte[8]);
+            refund.Code = "HT-20270111-" + (i + 1).ToString("000"); refund.Amount = 10m;
+            refund.CreateOperationKey = "create-" + i;
+            if (refund.EvidenceOperationKey is not null) refund.EvidenceOperationKey = "evidence-" + i;
+            if (refund.VerificationOperationKey is not null) refund.VerificationOperationKey = "verify-" + i;
         }
-    }
-    [Fact]
-    public async Task UT_Refund_Service_UTCID01_creates_a_claim_linked_obligation_at_the_approved_batch_net_loss()
-    {
-        var fixture = new Fixture();
-        var claimId = Guid.NewGuid();
-        const decimal batchFinalNetUnitPrice = 23_000m;
-        const decimal damagedQuantity = 2m;
-        fixture.RegisterApprovedClaim(claimId, damagedQuantity * batchFinalNetUnitPrice);
-
-        var listPriceAttempt = await Assert.ThrowsAsync<RefundOperationException>(() =>
-            fixture.CreateForClaimAsync(claimId, 60_000m, "refund-list-price-1"));
-        Assert.Equal("conflict", listPriceAttempt.Code);
-
-        var created = await fixture.CreateForClaimAsync(claimId,
-            damagedQuantity * batchFinalNetUnitPrice, "refund-batch-net-1");
-
-        Assert.Equal(46_000m, created.Amount);
-        Assert.Equal(claimId, created.ReceiptDiscrepancyId);
-        Assert.Equal(RefundStatuses.PendingRefund, created.Status);
-        Assert.Equal(60_000m, created.RefundDueAmount);
-    }
-
-    [Fact]
-    public async Task UT_Refund_Service_UTCID02_external_transfer_evidence_awaits_independent_verification()
-    {
-        var fixture = new Fixture();
-        var created = await fixture.CreateAsync(40_000, "refund-create-1");
-        Assert.Equal(RefundStatuses.PendingRefund, created.Status);
-        Assert.Equal(60_000, created.RefundDueAmount);
-
-        var submitted = await fixture.Service.SubmitEvidenceAsync(created.Id,
-            new(created.Version, fixture.Now.AddMinutes(-5), "TXN-001", "private://refunds/evidence-001"),
-            "refund-evidence-1", fixture.OperatorId, SystemRoles.Operator, default);
-        Assert.Equal(RefundStatuses.AwaitingVerification, submitted.Status);
-        Assert.Equal("TXN-001", submitted.TransactionReference);
-        Assert.Equal("private://refunds/evidence-001", submitted.EvidenceReference);
-        Assert.Equal(0m, submitted.RefundedAmount);
-        Assert.Null(submitted.VerifiedAt);
-    }
-
-    [Fact]
-    public async Task UT_Refund_Service_UTCID03_independent_admin_verification_is_timestamped_and_replayable_once()
-    {
-        var fixture = new Fixture();
-        var created = await fixture.CreateAsync(40_000, "refund-create-verify");
-        var submitted = await fixture.Service.SubmitEvidenceAsync(created.Id,
-            new(created.Version, fixture.Now.AddMinutes(-5), "TXN-VERIFY", "private://refunds/evidence-verify"),
-            "refund-evidence-verify", fixture.OperatorId, SystemRoles.Operator, default);
-
-        var verified = await fixture.Service.VerifyAsync(created.Id,
-            new(submitted.Version, true, "Đã đối chiếu sao kê"), "refund-verify-1",
-            fixture.AdminId, SystemRoles.Admin, default);
-        var replay = await fixture.Service.VerifyAsync(created.Id,
-            new(submitted.Version, true, "Đã đối chiếu sao kê"), "refund-verify-1",
-            fixture.AdminId, SystemRoles.Admin, default);
-
-        Assert.Equal(RefundStatuses.Refunded, verified.Status);
-        Assert.Equal(40_000, verified.RefundedAmount);
-        Assert.Equal(20_000, verified.RefundDueAmount);
-        Assert.NotNull(verified.VerifiedAt);
-        Assert.Equal(fixture.Now, verified.VerifiedAt.Value);
-        Assert.Equal("private://refunds/evidence-verify", verified.EvidenceReference);
-        Assert.Equal(verified.Id, replay.Id);
-        Assert.Equal(verified.Version, replay.Version);
-        Assert.Equal(3, fixture.AuditCount);
-    }
-
-    [Fact]
-    public async Task UT_Refund_Service_UTCID04_pending_refunds_reserve_cap_and_prevent_over_refund()
-    {
-        var fixture = new Fixture();
-        await fixture.CreateAsync(40_000, "refund-create-2");
-        var error = await Assert.ThrowsAsync<RefundOperationException>(() =>
-            fixture.CreateAsync(30_000, "refund-create-3"));
-        Assert.Equal("conflict", error.Code);
-    }
-
-    [Fact]
-    public async Task UT_Refund_Service_UTCID04_idempotency_key_replays_same_create_and_rejects_changed_payload()
-    {
-        var fixture = new Fixture();
-        var first = await fixture.CreateAsync(40_000, "refund-create-4");
-        var replay = await fixture.CreateAsync(40_000, "refund-create-4");
-        Assert.Equal(first.Id, replay.Id);
-        await Assert.ThrowsAsync<RefundOperationException>(() =>
-            fixture.CreateAsync(20_000, "refund-create-4"));
-    }
-
-    [Fact]
-    public async Task Non_admin_evidence_submitter_cannot_verify_same_refund()
-    {
-        var fixture = new Fixture();
-        var created = await fixture.CreateAsync(40_000, "refund-create-5");
-        var submitted = await fixture.Service.SubmitEvidenceAsync(created.Id,
-            new(created.Version, fixture.Now.AddMinutes(-1), "TXN-005", "private://refunds/evidence-005"),
-            "refund-evidence-5", fixture.OperatorId, SystemRoles.Operator, default);
-        var error = await Assert.ThrowsAsync<RefundOperationException>(() => fixture.Service.VerifyAsync(
-            created.Id, new(submitted.Version, true, null), "refund-verify-5",
-            fixture.OperatorId, SystemRoles.Operator, default));
-        Assert.Equal("forbidden", error.Code);
-    }
-
-    [Fact]
-    public async Task Admin_can_create_submit_and_verify_own_refund_with_audit_and_idempotency()
-    {
-        var fixture = new Fixture();
-        var created = await fixture.CreateAsync(40_000, "admin-create", fixture.AdminId, SystemRoles.Admin);
-        var submitted = await fixture.Service.SubmitEvidenceAsync(created.Id,
-            new(created.Version, fixture.Now.AddMinutes(-1), "TXN-ADMIN", "private://refunds/admin"),
-            "admin-evidence", fixture.AdminId, SystemRoles.Admin, default);
-        var verified = await fixture.Service.VerifyAsync(created.Id,
-            new(submitted.Version, true, "Admin đã đối chiếu"), "admin-verify", fixture.AdminId, SystemRoles.Admin, default);
-        var replay = await fixture.Service.VerifyAsync(created.Id,
-            new(submitted.Version, true, "Admin đã đối chiếu"), "admin-verify", fixture.AdminId, SystemRoles.Admin, default);
-        Assert.Equal(RefundStatuses.Refunded, verified.Status);
-        Assert.Equal(40_000, verified.RefundedAmount);
-        Assert.Equal(fixture.Now, verified.VerifiedAt);
-        Assert.Equal(verified.Version, replay.Version);
-        Assert.Equal(3, fixture.AuditCount);
-    }
-
-    [Fact]
-    public async Task Admin_rejects_bad_evidence_and_operator_can_resubmit()
-    {
-        var fixture = new Fixture();
-        var created = await fixture.CreateAsync(40_000, "refund-create-6");
-        var submitted = await fixture.Service.SubmitEvidenceAsync(created.Id,
-            new(created.Version, fixture.Now.AddMinutes(-1), "TXN-WRONG", "private://refunds/wrong"),
-            "refund-evidence-6", fixture.OperatorId, SystemRoles.Operator, default);
-
-        var rejected = await fixture.Service.VerifyAsync(created.Id,
-            new(submitted.Version, false, "Sai số tham chiếu ngân hàng"), "refund-reject-6",
-            fixture.AdminId, SystemRoles.Admin, default);
-        var resubmitted = await fixture.Service.SubmitEvidenceAsync(created.Id,
-            new(rejected.Version, fixture.Now.AddMinutes(-1), "TXN-CORRECT", "private://refunds/correct"),
-            "refund-evidence-6b", fixture.OperatorId, SystemRoles.Operator, default);
-
-        // F5 step 18: rejection moves to EvidenceRejected and KEEPS the prior evidence for history
-        // (the obligation is not destroyed); the Operator then resubmits corrected evidence.
-        Assert.Equal(RefundStatuses.EvidenceRejected, rejected.Status);
-        Assert.Equal("TXN-WRONG", rejected.TransactionReference);
-        Assert.Equal("Sai số tham chiếu ngân hàng", rejected.VerificationNote);
-        Assert.Equal(RefundStatuses.AwaitingVerification, resubmitted.Status);
-        Assert.Equal("TXN-CORRECT", resubmitted.TransactionReference);
-        Assert.Null(resubmitted.VerificationNote);
-    }
-
-    private sealed class Fixture
-    {
-        public DateTimeOffset Now { get; } = new(2026, 10, 22, 8, 0, 0, TimeSpan.Zero);
-        public Guid OperatorId { get; } = Guid.NewGuid();
-        public Guid AdminId { get; } = Guid.NewGuid();
-        public RefundService Service { get; }
-        private FakeStore Store { get; }
-        public int AuditCount => Store.AuditCount;
-
-        public Fixture(OrderNotificationService? notifications = null)
-        {
-            Store = new FakeStore(Now);
-            Service = new RefundService(Store, Store, new FixedTimeProvider(Now), notifications);
-        }
-
-        public Task<RefundResult> CreateAsync(decimal amount, string key, Guid? actorId = null, string role = SystemRoles.Operator) => Service.CreateAsync(
-            new(Store.Order.Id, amount, "Cửa hàng An Khang", "Điều chỉnh nghĩa vụ hợp lệ"),
-            key, actorId ?? OperatorId, role, default);
-
-        public void RegisterApprovedClaim(Guid claimId, decimal adjustmentAmount) =>
-            Store.Claims[claimId] = new RefundClaimSource(claimId, Store.Order.Id, true,
-                "FinancialAdjustment", adjustmentAmount, 0m);
-
-        public Task<RefundResult> CreateForClaimAsync(Guid claimId, decimal amount, string key) =>
-            Service.CreateAsync(new(Store.Order.Id, amount, "Cửa hàng An Khang",
-                "Hoàn tiền cho lô hàng hư hỏng", claimId), key, OperatorId, SystemRoles.Operator, default);
-    }
-
-    private sealed class FakeStore : IRefundStore, IPaymentStore
-    {
-        public SalesOrder Order { get; }
-        private Retailer Retailer { get; }
-        private Payment Payment { get; }
-        private List<ManualRefund> Refunds { get; } = [];
-        private List<AuditLog> Audits { get; } = [];
-        public int AuditCount => Audits.Count;
-
-        public FakeStore(DateTimeOffset now)
-        {
-            Retailer = new Retailer { Id = Guid.NewGuid(), UserAccountId = Guid.NewGuid(), Code = "CH-001", Name = "An Khang" };
-            Order = new SalesOrder
-            {
-                Id = Guid.NewGuid(),
-                OrderCode = "DH-001100",
-                RetailerId = Retailer.Id,
-                CreatedByUserId = Guid.NewGuid(),
-                SalesGroupId = Guid.NewGuid()
-            };
-            Payment = new Payment
-            {
-                Id = Guid.NewGuid(),
-                SalesOrderId = Order.Id,
-                Amount = 100_000,
-                AdjustedAmount = 40_000,
-                ConfirmedAmount = 100_000,
-                Method = "Prepaid",
-                Status = PaymentStatuses.Paid,
-                FinalApprovedAt = now.AddDays(-1),
-                FinalApprovalReference = "RUN-001",
-                CreatedAt = now,
-                UpdatedAt = now
-            };
-        }
-
-        public Task<RefundView?> FindAsync(Guid id, bool forUpdate, CancellationToken ct)
-        {
-            var refund = Refunds.SingleOrDefault(x => x.Id == id);
-            return Task.FromResult(refund is null ? null : View(refund));
-        }
-        Task<RefundView?> IRefundStore.FindByOperationKeyAsync(string key, CancellationToken ct)
-        {
-            var refund = Refunds.SingleOrDefault(x => x.CreateOperationKey == key || x.EvidenceOperationKey == key || x.VerificationOperationKey == key);
-            return Task.FromResult(refund is null ? null : View(refund));
-        }
-        public Task<IReadOnlyCollection<RefundView>> ListAsync(Guid? orderId, string? status, Guid actor, string role, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyCollection<RefundView>>(Refunds.Where(x => (!orderId.HasValue || x.SalesOrderId == orderId) && (status is null || x.Status == status)).Select(View).ToArray());
-        public Dictionary<Guid, RefundClaimSource> Claims { get; } = [];
-
-        public Task<RefundClaimSource?> FindClaimSourceAsync(Guid claimId, CancellationToken ct)
-        {
-            if (!Claims.TryGetValue(claimId, out var claim)) return Task.FromResult<RefundClaimSource?>(null);
-            var linked = Refunds.Where(x => x.ReceiptDiscrepancyId == claimId).Sum(x => x.Amount);
-            return Task.FromResult<RefundClaimSource?>(claim with { AlreadyLinkedAmount = linked });
-        }
-
-        public Task<IReadOnlyCollection<RefundObligationResult>> ListObligationsAsync(Guid actorUserId, string actorRole, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyCollection<RefundObligationResult>>([]);
-
-        public Task<(decimal Pending, decimal Refunded)> TotalsAsync(Guid paymentId, CancellationToken ct) =>
-            Task.FromResult((Refunds.Where(x => x.Status is RefundStatuses.PendingRefund or RefundStatuses.AwaitingVerification or RefundStatuses.EvidenceRejected).Sum(x => x.Amount),
-                Refunds.Where(x => x.Status == RefundStatuses.Refunded).Sum(x => x.Amount)));
-        public void Add(ManualRefund refund) => Refunds.Add(refund);
-        public Task<string> NextRefundCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) =>
-            Task.FromResult($"HT-{issuedAt:yyyyMMdd}-{Refunds.Count + 1:D4}");
-        public void AddAuditLog(AuditLog audit) => Audits.Add(audit);
-        public Task ReconcileParentAsync(Guid parentId, Guid actorId, DateTimeOffset now, CancellationToken ct) =>
-            Task.CompletedTask;
-        public Task SaveChangesAsync(CancellationToken ct) => Task.CompletedTask;
-
-        Task<PaymentView?> IPaymentStore.FindByOrderAsync(Guid orderId, bool forUpdate, CancellationToken ct) =>
-            Task.FromResult<PaymentView?>(orderId == Order.Id ? new(Payment, Order, Retailer) : null);
-        public Task<PaymentView?> FindByOperationKeyAsync(string key, CancellationToken ct) => Task.FromResult<PaymentView?>(null);
-        public Task<PaymentView?> FindByPayOsOrderCodeAsync(long code, bool forUpdate, CancellationToken ct) => Task.FromResult<PaymentView?>(null);
-        public Task<IReadOnlyCollection<PaymentView>> ListAsync(Guid actor, string role, CancellationToken ct) => Task.FromResult<IReadOnlyCollection<PaymentView>>([]);
-        public Task<bool> CanViewAsync(PaymentView view, Guid actor, string role, CancellationToken ct) => Task.FromResult(true);
-        public void Add(Payment payment) { }
-        public void AddReceipt(PaymentReceipt receipt, PaymentReceiptAllocation allocation) { }
-        public Task<string> NextReceiptCodeAsync(DateTimeOffset issuedAt, CancellationToken ct) => throw new NotSupportedException();
-        public Task ExecuteInTransactionAsync(Func<CancellationToken, Task> action, CancellationToken ct) => action(ct);
-        public void ClearTracking() { }
-
-        private RefundView View(ManualRefund refund)
-        {
-            var totals = TotalsAsync(Payment.Id, default).Result;
-            return new(refund, Payment, Order, Retailer, totals.Pending, totals.Refunded);
-        }
-    }
-
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
     }
 }

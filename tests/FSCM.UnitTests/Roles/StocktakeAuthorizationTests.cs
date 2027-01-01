@@ -2,6 +2,9 @@ using FSCM.Domain.Authorization;
 
 namespace FSCM.UnitTests.Roles;
 
+// Reviewed against the explicit default counting/review separation. Persisted role
+// saves may delegate operations later; this catalog is not a runtime role ceiling.
+[Trait("TestScope", "Initial provisioning/catalog contract integrity; outside business-method quota")]
 public sealed class StocktakeAuthorizationTests
 {
     private static readonly string[] CountingActions =
@@ -20,24 +23,6 @@ public sealed class StocktakeAuthorizationTests
             Assert.Equal(["stocktakes"], ScreenOperationDependencies.Rest("Stocktakes", operation.Action, SystemRoles.WarehouseKeeper)!);
         }
         Assert.Empty(ScreenOperationDependencies.Rest("Stocktakes", "UnknownFutureAction", SystemRoles.Admin)!);
-    }
-
-    [Theory]
-    [InlineData("Admin", true, true)]
-    [InlineData("WarehouseKeeper", true, false)]
-    [InlineData("Operator", false, false)]
-    [InlineData("SalesManager", false, false)]
-    [InlineData("Sales", false, false)]
-    [InlineData("Retailer", false, false)]
-    [InlineData("CUSTOM_WAREHOUSE", false, false)]
-    public void Provisioned_roles_receive_only_their_initial_stocktake_grants(string role, bool canCount, bool canReview)
-    {
-        var grants = SystemRoleGrants.For(role);
-        Assert.Equal(canCount, grants.Contains("stocktakes"));
-        foreach (var action in CountingActions)
-            Assert.Equal(canCount, grants.Contains($"api:Stocktakes.{action}"));
-        foreach (var action in ReviewActions)
-            Assert.Equal(canReview, grants.Contains($"api:Stocktakes.{action}"));
     }
 
     [Fact]

@@ -1,274 +1,196 @@
 using FSCM.Application.Features.Inventory;
-using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
+using static FSCM.UnitTests.Inventory.ReceiptFixture;
 
 namespace FSCM.UnitTests.Inventory;
 
-public sealed class InventoryServiceTests
+[Trait("ProductionMethod", "InventoryService.CreateReceiptAsync(Guid actorUserId, string actorRole, Guid warehouseId, string idempotencyKey, IReadOnlyCollection<ReceiveGoodsLineData> lines, CancellationToken cancellationToken)")]
+public sealed class InventoryReceiptCreateTests
 {
-    private static readonly DateTimeOffset Now = new(2026, 10, 13, 5, 0, 0, TimeSpan.Zero);
-
-    [Fact]
-    public async Task Creating_receipt_keeps_inventory_unchanged_until_approval()
+    [Fact, Trait("CaseId", "RECEIPT-CREATE-01"), Trait("Classification", "N")]
+    public async Task Pending_receipt_normalizes_key_and_lot_and_does_not_change_stock()
     {
-        var fixture = new Fixture();
-
-        var result = await fixture.CreateAsync("receipt-key-0001", 25, new DateOnly(2027, 4, 30));
-
-        Assert.Equal("PN-261013-01", result.ReceiptCode);
-        Assert.Equal(GoodsReceiptStatuses.Pending, result.Status);
-        Assert.Null(result.Lines.Single().BatchId);
-        Assert.Empty(fixture.Store.Balances);
-        Assert.Empty(fixture.Store.Transactions);
+        using var f = new ReceiptFixture(); var input = Line() with { SourceLotCode = "  lot-a  " };
+        var result = await f.Create([input]); f.Created(result, [Line() with { SourceLotCode = "LOT-A" }], RequestHash);
+        Assert.Null(Assert.Single(result.Lines).BatchId);
+        Assert.Equal((Actor, Role, WarehouseId), Assert.IsType<(Guid, string, Guid)>(f.Store.Calls[0].Argument));
     }
 
-    [Fact]
-    public async Task Approval_creates_business_batch_and_inventory_ledger()
+    [Fact, Trait("CaseId", "RECEIPT-CREATE-02"), Trait("Classification", "N")]
+    public async Task Matching_idempotency_key_returns_the_saved_receipt_without_new_rows_or_codes()
     {
-        var fixture = new Fixture();
-        var pending = await fixture.CreateAsync("receipt-key-0001", 25, new DateOnly(2027, 4, 30));
-
-        var result = await fixture.ApproveAsync(pending.Id);
-
-        Assert.Equal(GoodsReceiptStatuses.Received, result.Status);
-        Assert.Equal("WH-TA-SKU001-01102026-30042027", result.Lines.Single().BatchCode);
-        Assert.Equal(25, fixture.Store.Balances.Single().PhysicalQuantity);
-        Assert.Equal(25, fixture.Store.Balances.Single().AvailableQuantity);
-        Assert.Single(fixture.Store.Transactions);
+        using var f = new ReceiptFixture(); var receipt = f.Seed(); var result = await f.Create();
+        f.Projected(result, receipt); f.NoWrites(); Assert.Equal(2, f.Store.Calls.Count);
+        Assert.Equal(Key, f.Store.Calls[1].Argument); Assert.DoesNotContain(f.Store.Calls, c => c.Method == "NextReceiptCodeAsync");
     }
 
-    [Fact]
-    public async Task Approval_generates_qr_label_for_every_received_carton()
+    [Fact, Trait("CaseId", "RECEIPT-CREATE-03"), Trait("Classification", "A")]
+    public async Task Changed_payload_cannot_reuse_an_existing_idempotency_key()
     {
-        var fixture = new Fixture();
-        var first = await fixture.CreateAsync("receipt-key-0001", 25, new DateOnly(2027, 4, 30));
-        await fixture.ApproveAsync(first.Id);
-        var label = Assert.Single(fixture.Store.QrLabels);
-        Assert.Equal(25, label.Quantity);
-        Assert.Equal(fixture.Store.Batches.Single().Id, label.BatchId);
-        Assert.Equal(first.Id, label.GoodsReceiptId);
-        Assert.Equal("Available", label.Status);
-        Assert.Equal("Generated", Assert.Single(fixture.Store.QrLabelEvents).EventType);
-
-        // A second receipt merged into the same batch labels only its own cartons.
-        var second = await fixture.CreateAsync("receipt-key-0002", 15, new DateOnly(2027, 4, 30));
-        await fixture.ApproveAsync(second.Id);
-        Assert.Equal(new decimal[] { 25, 15 }, fixture.Store.QrLabels.Select(item => item.Quantity));
-
-        // Re-approving is idempotent and does not label the stock twice.
-        await fixture.ApproveAsync(second.Id);
-        Assert.Equal(2, fixture.Store.QrLabels.Count);
-    }
-    [Fact]
-    public async Task Same_warehouse_sku_and_expiry_merges_into_existing_batch_on_approval()
-    {
-        var fixture = new Fixture();
-        var first = await fixture.CreateAsync("receipt-key-0001", 25, new DateOnly(2027, 4, 30));
-        await fixture.ApproveAsync(first.Id);
-
-        var second = await fixture.CreateAsync("receipt-key-0002", 15, new DateOnly(2027, 4, 30));
-        await fixture.ApproveAsync(second.Id);
-
-        Assert.Single(fixture.Store.Batches);
-        Assert.Equal(40, fixture.Store.Balances.Single().PhysicalQuantity);
-        Assert.Equal(2, fixture.Store.Transactions.Count);
+        using var f = new ReceiptFixture(); var receipt = f.Seed();
+        await f.Error(() => f.Create([Line() with { Quantity = 4m }]), "conflict", "Idempotency key was already used for a different goods receipt.");
+        Assert.Equal(RequestHash, receipt.RequestHash); Assert.Equal(3m, Assert.Single(f.Store.Lines).ReceivedQuantity);
     }
 
-    [Fact]
-    public async Task Same_expiry_with_different_production_dates_creates_distinct_batches()
+    [Fact, Trait("CaseId", "RECEIPT-CREATE-04"), Trait("Classification", "A")]
+    public async Task Replay_rechecks_current_warehouse_access_before_reading_the_saved_receipt()
     {
-        var fixture = new Fixture();
-        var expiry = new DateOnly(2027, 4, 30);
-        var first = await fixture.CreateAsync("receipt-key-0001", 25, expiry);
-        await fixture.ApproveAsync(first.Id);
-        var second = await fixture.Service.CreateReceiptAsync(fixture.UserId, SystemRoles.WarehouseKeeper,
-            fixture.Store.Warehouse.Id, "receipt-key-0002",
-            [new ReceiveGoodsLineData(fixture.Store.Product.Id, "LÔ-THỬ-NGHIỆM-2", 15,
-                new DateOnly(2026, 10, 2), expiry)], CancellationToken.None);
-
-        await fixture.ApproveAsync(second.Id);
-
-        Assert.Equal(2, fixture.Store.Batches.Count);
-        Assert.Equal(40, fixture.Store.Balances.Sum(item => item.PhysicalQuantity));
-        Assert.Equal(2, fixture.Store.Transactions.Count);
+        using var f = new ReceiptFixture(); f.Seed(); f.Store.CanAccess = false;
+        await f.Error(() => f.Create(), "forbidden", "User cannot create a goods receipt for this warehouse.");
+        Assert.Equal("CanAccessWarehouseAsync", Assert.Single(f.Store.Calls).Method);
     }
 
-    [Fact]
-    public async Task UT_Inventory_Service_UTCID05_repeated_create_and_approval_are_idempotent_without_adding_stock_twice()
+    [Fact, Trait("CaseId", "RECEIPT-CREATE-05"), Trait("Classification", "B")]
+    public async Task Fractional_cartons_are_rejected_before_creating_header_or_lines()
     {
-        var fixture = new Fixture();
-        var first = await fixture.CreateAsync("receipt-key-0001", 25, new DateOnly(2027, 4, 30));
-
-        var second = await fixture.CreateAsync("receipt-key-0001", 25, new DateOnly(2027, 4, 30));
-        await fixture.ApproveAsync(first.Id);
-        await fixture.ApproveAsync(first.Id);
-
-        Assert.Equal(first.Id, second.Id);
-        Assert.Equal(25, fixture.Store.Balances.Single().PhysicalQuantity);
-        Assert.Single(fixture.Store.Batches);
-        Assert.Single(fixture.Store.Transactions);
+        using var f = new ReceiptFixture(); await f.Error(() => f.Create([Line() with { Quantity = 0.5m }]), "validation_error", "Received quantity must be a positive whole number of cartons.");
+        Assert.DoesNotContain(f.Store.Calls, c => c.Method == "NextReceiptCodeAsync");
     }
 
-    [Fact]
-    public async Task Reusing_idempotency_key_for_changed_payload_is_rejected()
+    [Fact, Trait("CaseId", "RECEIPT-CREATE-06"), Trait("Classification", "B")]
+    public async Task Goods_expiring_on_the_current_Vietnam_date_cannot_be_received()
     {
-        var fixture = new Fixture();
-        await fixture.CreateAsync("receipt-key-0001", 25, new DateOnly(2027, 4, 30));
-
-        var exception = await Assert.ThrowsAsync<InventoryOperationException>(() =>
-            fixture.CreateAsync("receipt-key-0001", 30, new DateOnly(2027, 4, 30)));
-
-        Assert.Equal("conflict", exception.Code);
+        using var f = new ReceiptFixture(); await f.Error(() => f.Create([Line() with { ExpirationDate = Today }]), "validation_error", "Expired goods or goods expiring today cannot be received.");
+        Assert.DoesNotContain(f.Store.Calls, c => c.Method == "FindProductAsync");
     }
 
-    [Fact]
-    public async Task Receipt_retry_revalidates_current_warehouse_scope()
+    [Fact, Trait("CaseId", "RECEIPT-CREATE-07"), Trait("Classification", "B")]
+    public async Task Production_on_the_next_Vietnam_day_is_rejected()
     {
-        var fixture = new Fixture();
-        await fixture.CreateAsync("receipt-key-0001", 25, new DateOnly(2027, 4, 30));
-        fixture.Store.CanAccessWarehouse = false;
-
-        var exception = await Assert.ThrowsAsync<InventoryOperationException>(() =>
-            fixture.CreateAsync("receipt-key-0001", 25, new DateOnly(2027, 4, 30)));
-
-        Assert.Equal("forbidden", exception.Code);
-        Assert.Single(fixture.Store.Receipts);
+        using var f = new ReceiptFixture(); await f.Error(() => f.Create([Line() with { ProductionDate = Today.AddDays(1) }]), "validation_error", "Production date cannot be in the future.");
+        Assert.DoesNotContain(f.Store.Calls, c => c.Method == "FindProductAsync");
     }
 
-    [Theory]
-    [InlineData("2.5", 2027, 4, 30)]
-    [InlineData("2", 2026, 10, 13)]
-    public async Task Receipt_rejects_fractional_cartons_and_nonfuture_expiry(
-        string quantity, int year, int month, int day)
+    [Fact, Trait("CaseId", "RECEIPT-CREATE-08"), Trait("Classification", "B")]
+    public async Task Equal_production_and_expiry_dates_hit_the_chronology_guard_first()
     {
-        var fixture = new Fixture();
-
-        var exception = await Assert.ThrowsAsync<InventoryOperationException>(() =>
-            fixture.CreateAsync("receipt-key-0001",
-                decimal.Parse(quantity, System.Globalization.CultureInfo.InvariantCulture),
-                new DateOnly(year, month, day)));
-
-        Assert.Equal("validation_error", exception.Code);
-        Assert.Empty(fixture.Store.Receipts);
+        using var f = new ReceiptFixture(); await f.Error(() => f.Create([Line() with { ProductionDate = Today, ExpirationDate = Today }]),
+            "validation_error", "Production date must be before expiration date."); Assert.DoesNotContain(f.Store.Calls, c => c.Method == "FindProductAsync");
     }
 
-    [Theory]
-    [InlineData(2026, 10, 14, 2027, 4, 30)]
-    [InlineData(2027, 4, 30, 2027, 4, 30)]
-    public async Task Receipt_rejects_future_or_nonchronological_production_date(
-        int productionYear, int productionMonth, int productionDay,
-        int expiryYear, int expiryMonth, int expiryDay)
+    [Fact, Trait("CaseId", "RECEIPT-CREATE-09"), Trait("Classification", "B")]
+    public async Task One_hundred_distinct_lot_lines_are_accepted_with_one_header_and_save()
     {
-        var fixture = new Fixture();
-
-        var exception = await Assert.ThrowsAsync<InventoryOperationException>(() =>
-            fixture.Service.CreateReceiptAsync(fixture.UserId, SystemRoles.WarehouseKeeper,
-                fixture.Store.Warehouse.Id, "receipt-key-0001",
-                [new ReceiveGoodsLineData(fixture.Store.Product.Id, "LÔ-THỬ-NGHIỆM", 2,
-                    new DateOnly(productionYear, productionMonth, productionDay),
-                    new DateOnly(expiryYear, expiryMonth, expiryDay))], CancellationToken.None));
-
-        Assert.Equal("validation_error", exception.Code);
-        Assert.Empty(fixture.Store.Receipts);
+        using var f = new ReceiptFixture(); var lines = Enumerable.Range(1, 100).Select(i => Line() with { SourceLotCode = $"LOT-{i:D3}", Quantity = 1m }).ToArray();
+        var result = await f.Create(lines); f.Created(result, lines); Assert.Equal(100, result.Lines.Count);
+        Assert.Equal(100, f.Store.Calls.Count(c => c.Method == "FindProductAsync"));
     }
 
-    private sealed class Fixture
+    [Fact, Trait("CaseId", "RECEIPT-CREATE-10"), Trait("Classification", "B")]
+    public async Task The_hundred_and_first_line_is_rejected_before_warehouse_access()
     {
-        public Guid UserId { get; } = Guid.NewGuid();
-        public FakeStore Store { get; } = new();
-        public InventoryService Service { get; }
-
-        public Fixture()
-        {
-            Service = new InventoryService(Store, new FixedTimeProvider(Now));
-        }
-
-        public Task<GoodsReceiptResult> CreateAsync(string key, decimal quantity, DateOnly expirationDate) =>
-            Service.CreateReceiptAsync(UserId, SystemRoles.WarehouseKeeper, Store.Warehouse.Id, key,
-                [new ReceiveGoodsLineData(Store.Product.Id, "LÔ-THỬ-NGHIỆM", quantity,
-                    new DateOnly(2026, 10, 1), expirationDate)],
-                CancellationToken.None);
-
-        public Task<GoodsReceiptResult> ApproveAsync(Guid receiptId) =>
-            Service.ApproveReceiptAsync(receiptId, UserId, SystemRoles.WarehouseKeeper, CancellationToken.None);
+        using var f = new ReceiptFixture(); var lines = Enumerable.Range(1, 101).Select(i => Line() with { SourceLotCode = $"LOT-{i:D3}" }).ToArray();
+        await f.Error(() => f.Create(lines), "validation_error", "A goods receipt must contain between 1 and 100 lines."); Assert.Empty(f.Store.Calls);
     }
 
-    private sealed class FakeStore : IInventoryStore
+}
+
+[Trait("ProductionMethod", "InventoryService.ApproveReceiptAsync(Guid receiptId, Guid actorUserId, string actorRole, CancellationToken cancellationToken, bool documentWorkflow = false)")]
+public sealed class InventoryReceiptApproveTests
+{
+    [Fact, Trait("CaseId", "RECEIPT-APPROVE-01"), Trait("Classification", "N")]
+    public async Task Document_workflow_flag_bypasses_the_legacy_gate_and_approval_writes_stock_ledger_and_QR()
     {
-        private int receiptNumber;
-        public Warehouse Warehouse { get; } = new() { Id = Guid.NewGuid(), Code = "WH-TA", Name = "Kho thử nghiệm", IsActive = true };
-        public Product Product { get; } = new() { Id = Guid.NewGuid(), Sku = "SKU001", Name = "Sản phẩm thử nghiệm", Status = "Published", NearDateThresholdHours = 168 };
-        public List<GoodsReceipt> Receipts { get; } = [];
-        public List<GoodsReceiptLine> Lines { get; } = [];
-        public List<Batch> Batches { get; } = [];
-        public List<InventoryBalance> Balances { get; } = [];
-        public List<InventoryTransaction> Transactions { get; } = [];
-        public bool CanAccessWarehouse { get; set; } = true;
-
-        public Task<bool> CanAccessWarehouseAsync(Guid userId, string role, Guid warehouseId, CancellationToken cancellationToken) =>
-            Task.FromResult(CanAccessWarehouse);
-        public Task<Warehouse?> FindWarehouseAsync(Guid warehouseId, CancellationToken cancellationToken) => Task.FromResult<Warehouse?>(Warehouse.Id == warehouseId ? Warehouse : null);
-        public Task<Product?> FindProductAsync(Guid productId, CancellationToken cancellationToken) => Task.FromResult<Product?>(Product.Id == productId ? Product : null);
-        public Task<GoodsReceiptView?> FindReceiptByIdempotencyKeyAsync(string key, CancellationToken cancellationToken) =>
-            Task.FromResult(ToReceiptView(Receipts.SingleOrDefault(item => item.IdempotencyKey == key)));
-        public Task<GoodsReceiptView?> FindReceiptAsync(Guid receiptId, CancellationToken cancellationToken) =>
-            Task.FromResult(ToReceiptView(Receipts.SingleOrDefault(item => item.Id == receiptId)));
-        public Task<GoodsReceiptApprovalView?> FindReceiptForApprovalAsync(Guid receiptId, CancellationToken cancellationToken)
-        {
-            var receipt = Receipts.SingleOrDefault(item => item.Id == receiptId);
-            return Task.FromResult(receipt is null ? null : new GoodsReceiptApprovalView(receipt, Warehouse,
-                Lines.Where(item => item.GoodsReceiptId == receiptId)
-                    .Select(item => new GoodsReceiptApprovalLine(item, Product)).ToArray()));
-        }
-        public Task<IReadOnlyCollection<GoodsReceiptView>> ListReceiptsAsync(Guid actorUserId, string actorRole, Guid? warehouseId, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyCollection<GoodsReceiptView>>(Receipts.Select(item => ToReceiptView(item)!).ToArray());
-        public Task<Batch?> FindBatchForUpdateAsync(Guid warehouseId, Guid productId, DateOnly productionDate,
-            DateOnly expirationDate, CancellationToken cancellationToken) =>
-            Task.FromResult(Batches.SingleOrDefault(item => item.WarehouseId == warehouseId &&
-                item.ProductId == productId && item.ProductionDate == productionDate &&
-                item.ExpirationDate == expirationDate));
-        public Task<InventoryBalance?> FindBalanceForUpdateAsync(Guid batchId, CancellationToken cancellationToken) =>
-            Task.FromResult(Balances.SingleOrDefault(item => item.BatchId == batchId));
-        public Task<IReadOnlyCollection<BatchInventoryView>> ListInventoryAsync(Guid actorUserId, string actorRole, Guid? warehouseId, Guid? productId, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyCollection<BatchInventoryView>>([]);
-        public Task<BatchInventoryView?> FindBatchInventoryAsync(Guid batchId, CancellationToken cancellationToken) => Task.FromResult<BatchInventoryView?>(null);
-        public Task<IReadOnlyCollection<InventoryHistoryView>> ListHistoryAsync(Guid actorUserId, string actorRole, Guid? warehouseId, Guid? batchId, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyCollection<InventoryHistoryView>>([]);
-        public Task<ExpirySweepRun?> FindLatestExpirySweepRunAsync(CancellationToken cancellationToken) =>
-            Task.FromResult<ExpirySweepRun?>(null);
-        public Task<int> CountOutboxMessagesAsync(string eventType, string status, CancellationToken cancellationToken) =>
-            Task.FromResult(0);
-        public Task<string> NextReceiptCodeAsync(DateOnly businessDate, CancellationToken cancellationToken) =>
-            Task.FromResult($"PN-{businessDate:yyMMdd}-{++receiptNumber:00}");
-        public void AddReceipt(GoodsReceipt receipt) => Receipts.Add(receipt);
-        public void AddReceiptLine(GoodsReceiptLine line) => Lines.Add(line);
-        public void AddBatch(Batch batch) => Batches.Add(batch);
-        public void AddBalance(InventoryBalance balance) => Balances.Add(balance);
-        public void AddTransaction(InventoryTransaction transaction) => Transactions.Add(transaction);
-        public List<BatchQrLabel> QrLabels { get; } = [];
-        public List<QrLabelEvent> QrLabelEvents { get; } = [];
-        private int _qrSequence;
-        public Task<string> NextQrLabelCodeAsync(CancellationToken cancellationToken) => Task.FromResult($"TEM-{++_qrSequence:000000}");
-        public void AddQrLabel(BatchQrLabel label, QrLabelEvent generatedEvent) { QrLabels.Add(label); QrLabelEvents.Add(generatedEvent); }
-        public void ClearTracking() { }
-        public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-
-        private GoodsReceiptView? ToReceiptView(GoodsReceipt? receipt)
-        {
-            if (receipt is null) return null;
-            var lines = Lines.Where(item => item.GoodsReceiptId == receipt.Id).Select(line =>
-            {
-                var batch = Batches.SingleOrDefault(item => item.WarehouseId == receipt.WarehouseId &&
-                    item.ProductId == line.ProductId && item.ProductionDate == line.ProductionDate &&
-                    item.ExpirationDate == line.ExpirationDate);
-                return new GoodsReceiptLineView(line, Product.Sku, Product.Name, batch?.Id, batch?.BatchCode);
-            }).ToArray();
-            return new GoodsReceiptView(receipt, Warehouse.Code, Warehouse.Name, lines);
-        }
+        using var f = new ReceiptFixture(); var receipt = f.Seed(); f.Store.DocumentControlled = true;
+        var result = await f.Approve(workflow: true); f.Approved(result, receipt);
+        Assert.DoesNotContain(f.Store.Calls, c => c.Method == "IsDocumentControlledReceiptAsync");
+        Assert.Contains(f.Store.Calls, c => c.Method == "CanAccessWarehouseAsync" && Equals(c.Argument, (Actor, Role, WarehouseId)));
+        var batch = Assert.Single(f.Store.AddedBatches); Assert.NotEqual(Guid.Empty, batch.Id); Assert.Equal(batch.Id, batch.RootBatchId);
+        Assert.Equal("WH-01-SKU-01-01012027-21012027", batch.BatchCode); Assert.Equal(WarehouseId, batch.WarehouseId); Assert.Equal(ProductId, batch.ProductId);
+        Assert.Equal(new DateOnly(2027, 1, 1), batch.ProductionDate); Assert.Equal(new DateOnly(2027, 1, 21), batch.ExpirationDate);
+        Assert.Equal(3m, batch.Quantity); Assert.Equal("InStock", batch.StockStatus); Assert.Equal("Valid", batch.ExpiryStatus);
+        Assert.Equal(1, batch.Version); Assert.Equal(Now, batch.CreatedAt); Assert.Equal(Now, batch.UpdatedAt);
+        var line = Assert.Single(f.Store.Lines); Assert.Equal(line.Id, batch.GoodsReceiptLineId);
+        var balance = Assert.Single(f.Store.AddedBalances); Assert.NotEqual(Guid.Empty, balance.Id); Assert.Equal(batch.Id, balance.BatchId);
+        Assert.Equal((3m, 0m, 3m, 1), (balance.PhysicalQuantity, balance.ReservedQuantity, balance.AvailableQuantity, balance.Version)); Assert.Equal(Now, balance.UpdatedAt);
+        f.Ledger(Assert.Single(f.Store.Transactions), batch.Id, line.Id, 3m, 3m, 0m, 3m); f.Label(batch.Id, 3m);
+        Assert.Equal(batch.Id, Assert.Single(result.Lines).BatchId);
     }
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    [Fact, Trait("CaseId", "RECEIPT-APPROVE-02"), Trait("Classification", "N")]
+    public async Task Existing_batch_merge_preserves_reserved_stock_and_original_receipt_line_identity()
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        using var f = new ReceiptFixture(); var receipt = f.Seed(); var stock = f.SeedStock(); var originalLine = stock.Batch.GoodsReceiptLineId;
+        var result = await f.Approve(); f.Approved(result, receipt); Assert.Empty(f.Store.AddedBatches); Assert.Empty(f.Store.AddedBalances);
+        Assert.Equal(13m, stock.Batch.Quantity); Assert.Equal(5, stock.Batch.Version); Assert.Equal(originalLine, stock.Batch.GoodsReceiptLineId);
+        Assert.Equal(Now, stock.Batch.UpdatedAt); Assert.Equal(Now.AddDays(-1), stock.Batch.CreatedAt);
+        Assert.Equal((13m, 4m, 9m, 8), (stock.Balance.PhysicalQuantity, stock.Balance.ReservedQuantity, stock.Balance.AvailableQuantity, stock.Balance.Version)); Assert.Equal(Now, stock.Balance.UpdatedAt);
+        f.Ledger(Assert.Single(f.Store.Transactions), stock.Batch.Id, Assert.Single(f.Store.Lines).Id, 3m, 13m, 4m, 9m); f.Label(stock.Batch.Id, 3m);
+        Assert.Equal(stock.Batch.Id, Assert.Single(f.Store.Calls.Where(c => c.Method == "FindBalanceForUpdateAsync")).Argument);
     }
+
+    [Fact, Trait("CaseId", "RECEIPT-APPROVE-03"), Trait("Classification", "N")]
+    public async Task Same_batch_identity_is_reused_within_one_receipt_and_only_received_quantity_is_labelled()
+    {
+        using var f = new ReceiptFixture(); var receipt = f.Seed("Pending", Line(), Line() with { SourceLotCode = "lot-b", Quantity = 2m });
+        var result = await f.Approve(); f.Approved(result, receipt); var batch = Assert.Single(f.Store.AddedBatches); var balance = Assert.Single(f.Store.AddedBalances);
+        Assert.Equal(5m, batch.Quantity); Assert.Equal(2, batch.Version); Assert.Equal((5m, 0m, 5m, 2), (balance.PhysicalQuantity, balance.ReservedQuantity, balance.AvailableQuantity, balance.Version));
+        Assert.Single(f.Store.Calls.Where(c => c.Method == "FindBatchForUpdateAsync")); Assert.Equal(2, f.Store.Transactions.Count);
+        f.Ledger(f.Store.Transactions[0], batch.Id, f.Store.Lines[0].Id, 3m, 3m, 0m, 3m); f.Ledger(f.Store.Transactions[1], batch.Id, f.Store.Lines[1].Id, 2m, 5m, 0m, 5m);
+        f.Label(batch.Id, 5m); Assert.All(result.Lines, l => Assert.Equal(batch.Id, l.BatchId));
+    }
+
+    [Fact, Trait("CaseId", "RECEIPT-APPROVE-04"), Trait("Classification", "N")]
+    public async Task Different_production_dates_create_separate_batches_while_current_read_join_returns_four_rows()
+    {
+        using var f = new ReceiptFixture(); var receipt = f.Seed("Pending", Line(), Line() with { ProductionDate = new(2027, 1, 2), SourceLotCode = "lot-b" });
+        var result = await f.Approve(); f.Approved(result, receipt, readRows: 4);
+        Assert.Equal(2, f.Store.AddedBatches.Count); Assert.Equal(2, f.Store.AddedBalances.Count); Assert.Equal(2, f.Store.Transactions.Count);
+        Assert.Equal(new[] { "WH-01-SKU-01-01012027-21012027", "WH-01-SKU-01-02012027-21012027" }, f.Store.AddedBatches.Select(b => b.BatchCode));
+        Assert.Equal(2, f.Store.AddedBatches.Select(b => b.Id).Distinct().Count()); Assert.All(f.Store.AddedBatches, b => { Assert.Equal(3m, b.Quantity); Assert.Equal(1, b.Version); });
+        Assert.All(f.Store.AddedBalances, b => Assert.Equal((3m, 0m, 3m), (b.PhysicalQuantity, b.ReservedQuantity, b.AvailableQuantity)));
+        Assert.Equal(2, f.Store.Labels.Count); Assert.All(f.Store.Labels, l => Assert.Equal(3m, l.Quantity)); Assert.Equal(2, f.Store.Events.Count);
+        Assert.All(f.Store.Lines, line => Assert.Equal(2, result.Lines.Count(row => row.Id == line.Id)));
+        Assert.Equal(2, f.Store.Calls.Count(c => c.Method == "FindBatchForUpdateAsync"));
+    }
+
+    [Fact, Trait("CaseId", "RECEIPT-APPROVE-05"), Trait("Classification", "N")]
+    public async Task Already_received_receipt_returns_without_reapplying_stock_or_labels()
+    {
+        using var f = new ReceiptFixture(); var receipt = f.Seed("Received"); var stock = f.SeedStock();
+        var result = await f.Approve(); f.Projected(result, receipt); f.NoWrites();
+        Assert.Equal(10m, stock.Batch.Quantity); Assert.Equal(10m, stock.Balance.PhysicalQuantity); Assert.Equal(4, stock.Batch.Version); Assert.Equal(7, stock.Balance.Version);
+        Assert.Equal(Now.AddMinutes(-1), receipt.ApprovedAt); Assert.DoesNotContain(f.Store.Calls, c => c.Method == "FindBatchForUpdateAsync");
+    }
+
+    [Fact, Trait("CaseId", "RECEIPT-APPROVE-06"), Trait("Classification", "A")]
+    public async Task Document_controlled_receipt_cannot_be_approved_through_the_legacy_entry_path()
+    {
+        using var f = new ReceiptFixture(); var receipt = f.Seed(); f.Store.DocumentControlled = true;
+        await f.Error(() => f.Approve(), "conflict", "Quét và xác nhận trên phiếu nhập kho trước khi ghi nhận tồn.");
+        Assert.Equal("IsDocumentControlledReceiptAsync", Assert.Single(f.Store.Calls).Method); Assert.Equal("Pending", receipt.Status);
+    }
+
+    [Fact, Trait("CaseId", "RECEIPT-APPROVE-07"), Trait("Classification", "A")]
+    public async Task Warehouse_access_denial_prevents_any_stock_or_receipt_mutation()
+    {
+        using var f = new ReceiptFixture(); var receipt = f.Seed(); f.Store.CanAccess = false;
+        await f.Error(() => f.Approve(), "forbidden", "User cannot approve this goods receipt."); Assert.Equal("Pending", receipt.Status); Assert.Equal(0, receipt.Version);
+        Assert.DoesNotContain(f.Store.Calls, c => c.Method == "FindBatchForUpdateAsync");
+    }
+
+    [Fact, Trait("CaseId", "RECEIPT-APPROVE-08"), Trait("Classification", "A")]
+    public async Task Existing_batch_without_balance_is_rejected_before_quantity_updates()
+    {
+        using var f = new ReceiptFixture(); var receipt = f.Seed(); var stock = f.SeedStock(); f.Store.ExistingBalances.Clear();
+        await f.Error(() => f.Approve(), "conflict", "Batch inventory balance is missing."); Assert.Equal(10m, stock.Batch.Quantity); Assert.Equal(4, stock.Batch.Version); Assert.Equal("Pending", receipt.Status);
+    }
+
+    [Fact, Trait("CaseId", "RECEIPT-APPROVE-11"), Trait("Classification", "B")]
+    public async Task Approval_at_the_near_date_cutoff_marks_the_created_batch_NearExpiry()
+    {
+        using var f = new ReceiptFixture(); var receipt = f.Seed("Pending", Line() with { ExpirationDate = Today.AddDays(2) });
+        var result = await f.Approve(); f.Approved(result, receipt);
+        var batch = Assert.Single(f.Store.AddedBatches); Assert.Equal("NearExpiry", batch.ExpiryStatus); Assert.Equal(Today.AddDays(2), batch.ExpirationDate);
+        Assert.Equal("WH-01-SKU-01-01012027-13012027", batch.BatchCode); Assert.Equal(3m, Assert.Single(f.Store.AddedBalances).PhysicalQuantity);
+        f.Label(batch.Id, 3m);
+    }
+
+    [Fact, Trait("CaseId", "RECEIPT-APPROVE-10"), Trait("Classification", "B")]
+    public async Task Receipt_that_now_expires_today_cannot_be_approved()
+    {
+        using var f = new ReceiptFixture(); var receipt = f.Seed("Pending", Line() with { ExpirationDate = Today });
+        await f.Error(() => f.Approve(), "validation_error", "Expired goods or goods expiring today cannot be received."); Assert.Equal("Pending", receipt.Status);
+    }
+
 }

@@ -1,260 +1,146 @@
 using FSCM.Application.Features.TransitTables;
-using FSCM.Domain.Entities;
+using static FSCM.UnitTests.TransitTables.TransitFixture;
 
 namespace FSCM.UnitTests.TransitTables;
 
-public sealed class TransitTableServiceTests
+[Trait("ProductionMethod", "TransitTableService.PublishAsync(PublishTransitTableData data, Guid actorUserId, CancellationToken cancellationToken)")]
+public sealed class TransitPublishTests
 {
-    private static readonly DateTimeOffset Now = new(2026, 10, 21, 2, 0, 0, TimeSpan.Zero);
-    private static readonly Guid Actor = Guid.Parse("11111111-1111-1111-1111-111111111111");
-
-    [Fact]
-    public async Task Publish_stores_bands_cost_and_first_version()
+    [Fact, Trait("CaseId", "TRANSIT-PUBLISH-01"), Trait("Classification", "N")]
+    public async Task First_publication_sorts_bands_and_persists_version_one_with_an_audit()
     {
-        var fixture = new Fixture();
-
-        var result = await fixture.Service.PublishAsync(Table(), Actor, CancellationToken.None);
-
-        Assert.Equal(1, result.Version);
-        Assert.True(result.IsActive);
-        Assert.Null(result.EffectiveTo);
-        Assert.Equal(20_000, result.MaxServingDistanceMeters);
-        Assert.Equal(2, result.Bands.Count);
-        Assert.Equal(120_000m, result.Bands.Last().EstimatedCostAmount);
-        Assert.Single(fixture.Store.AuditLogs);
+        using var f = new TransitFixture(); f.Published(await f.Publish());
+        Assert.Equal(new[] { "FindCurrentForUpdateAsync", "MaxVersionAsync", "SaveChangesAsync", "FindByVersionAsync" }, f.Store.Calls.Select(c => c.Method));
     }
 
-    [Fact]
-    public async Task Publish_closes_the_previous_version_instead_of_overwriting_it()
+    [Fact, Trait("CaseId", "TRANSIT-PUBLISH-02"), Trait("Classification", "N")]
+    public async Task Later_publication_closes_existing_version_and_keeps_its_bands_unchanged()
     {
-        var fixture = new Fixture();
-        await fixture.Service.PublishAsync(Table(), Actor, CancellationToken.None);
-
-        var second = await fixture.Service.PublishAsync(
-            Table(effectiveFrom: Now.AddDays(7)), Actor, CancellationToken.None);
-
-        Assert.Equal(2, second.Version);
-        Assert.Equal(2, fixture.Store.Tables.Count);
-        var first = fixture.Store.Tables.Single(item => item.Version == 1);
-        Assert.False(first.IsActive);
-        Assert.Equal(Now.AddDays(7), first.EffectiveTo);
+        using var f = new TransitFixture(); var old = f.Seed(); f.Published(await f.Publish(), version: 4, previous: old.Table);
+        Assert.False(old.Table.IsActive); Assert.Equal(Scheduled, old.Table.EffectiveTo); Assert.Equal(Now, old.Table.UpdatedAt); Assert.Equal(Now.AddDays(-3), old.Table.EffectiveFrom); Assert.Equal(3, old.Table.Version);
+        Assert.Equal(2, f.Store.Tables.Count); Assert.All(old.Bands, b => Assert.Equal(TableId, b.TransitTableId)); Assert.Equal(new[] { 100m, 200m }, old.Bands.Select(b => b.EstimatedCostAmount));
     }
 
-    [Fact]
-    public async Task Lookup_at_a_past_moment_returns_the_version_that_was_in_force()
+    [Fact, Trait("CaseId", "TRANSIT-PUBLISH-03"), Trait("Classification", "A")]
+    public async Task Overlapping_bands_are_rejected_before_any_store_query()
     {
-        var fixture = new Fixture();
-        await fixture.Service.PublishAsync(Table(), Actor, CancellationToken.None);
-        await fixture.Service.PublishAsync(
-            Table(effectiveFrom: Now.AddDays(7), transitMinutes: 2_880), Actor, CancellationToken.None);
-
-        fixture.Clock.UtcNow = Now.AddDays(7);
-        var duringFirst = await fixture.Service.LookupAsync(5_000, Now.AddDays(1), CancellationToken.None);
-        var current = await fixture.Service.LookupAsync(5_000, null, CancellationToken.None);
-
-        Assert.Equal(1, duringFirst.Version);
-        Assert.Equal(1_440, duringFirst.TransitMinutes);
-        Assert.Equal(2, current.Version);
-        Assert.Equal(2_880, current.TransitMinutes);
+        using var f = new TransitFixture(); var data = Input() with { Bands = [new(0, 1200, 10, 20, 100m), new(1000, 2000, 15, 40, 200m)] };
+        await f.Error(() => f.Publish(data), "validation_error", "Distance bands must meet end to end: 1200 m then 1000 m."); Assert.Empty(f.Store.Calls);
     }
 
-    [Fact]
-    public async Task Lookup_treats_the_band_upper_bound_as_exclusive()
+    [Fact, Trait("CaseId", "TRANSIT-PUBLISH-04"), Trait("Classification", "A")]
+    public async Task Gap_between_bands_is_rejected_before_any_store_query()
     {
-        var fixture = new Fixture();
-        await fixture.Service.PublishAsync(Table(), Actor, CancellationToken.None);
-
-        fixture.Clock.UtcNow = Now;
-        var inFirstBand = await fixture.Service.LookupAsync(9_999, null, CancellationToken.None);
-        var onBoundary = await fixture.Service.LookupAsync(10_000, null, CancellationToken.None);
-
-        Assert.Equal(0, inFirstBand.MinDistanceMeters);
-        Assert.Equal(10_000, onBoundary.MinDistanceMeters);
-        Assert.Equal(1_500, inFirstBand.TotalMinutes);
+        using var f = new TransitFixture(); var data = Input() with { Bands = [new(0, 800, 10, 20, 100m), new(1000, 2000, 15, 40, 200m)] };
+        await f.Error(() => f.Publish(data), "validation_error", "Distance bands must meet end to end: 800 m then 1000 m."); Assert.Empty(f.Store.Calls);
     }
 
-    [Fact]
-    public async Task Lookup_beyond_the_serving_distance_reports_it_without_failing()
+    [Fact, Trait("CaseId", "TRANSIT-PUBLISH-05"), Trait("Classification", "A")]
+    public async Task Nonzero_first_band_origin_is_rejected()
     {
-        var fixture = new Fixture();
-        await fixture.Service.PublishAsync(
-            Table(maxServingDistanceMeters: 15_000), Actor, CancellationToken.None);
-
-        fixture.Clock.UtcNow = Now;
-        var result = await fixture.Service.LookupAsync(18_000, null, CancellationToken.None);
-
-        Assert.False(result.IsWithinServingDistance);
-        Assert.Equal(15_000, result.MaxServingDistanceMeters);
+        using var f = new TransitFixture(); await f.Error(() => f.Publish(Input() with { Bands = [new(1, 2000, 10, 20, 100m)] }), "validation_error", "The first distance band must start at 0 m."); Assert.Empty(f.Store.Calls);
     }
 
-    [Theory]
-    [InlineData(0, 10_000, 10_000, 20_000, "")]
-    [InlineData(0, 12_000, 10_000, 20_000, "overlap")]
-    [InlineData(0, 8_000, 10_000, 20_000, "gap")]
-    [InlineData(2_000, 10_000, 10_000, 20_000, "does not start at zero")]
-    public async Task Publish_requires_bands_that_start_at_zero_and_meet_end_to_end(
-        int firstMin, int firstMax, int secondMin, int secondMax, string invalidReason)
+    [Fact, Trait("CaseId", "TRANSIT-PUBLISH-06"), Trait("Classification", "A")]
+    public async Task Bands_must_cover_the_entire_serving_radius()
     {
-        var fixture = new Fixture();
-        var data = new PublishTransitTableData(20_000, Now, null,
-        [
-            new TransitBandData(firstMin, firstMax, 60, 1_440, 80_000m),
-            new TransitBandData(secondMin, secondMax, 60, 2_880, 120_000m)
-        ]);
-
-        if (invalidReason.Length == 0)
-        {
-            var result = await fixture.Service.PublishAsync(data, Actor, CancellationToken.None);
-            Assert.Equal(2, result.Bands.Count);
-            return;
-        }
-
-        var exception = await Assert.ThrowsAsync<TransitTableOperationException>(() =>
-            fixture.Service.PublishAsync(data, Actor, CancellationToken.None));
-        Assert.Equal("validation_error", exception.Code);
-        Assert.Empty(fixture.Store.Tables);
+        using var f = new TransitFixture(); await f.Error(() => f.Publish(Input() with { Bands = [new(0, 1000, 10, 20, 100m)] }), "validation_error", "Distance bands must cover the whole serving distance."); Assert.Empty(f.Store.Calls);
     }
 
-    [Fact]
-    public async Task Publish_rejects_bands_that_leave_part_of_the_serving_distance_uncovered()
+    [Fact, Trait("CaseId", "TRANSIT-PUBLISH-07"), Trait("Classification", "A")]
+    public async Task Effective_time_equal_to_current_version_is_rejected_without_closing_it()
     {
-        var fixture = new Fixture();
-        var data = new PublishTransitTableData(20_000, Now, null,
-            [new TransitBandData(0, 10_000, 60, 1_440, 80_000m)]);
-
-        var exception = await Assert.ThrowsAsync<TransitTableOperationException>(() =>
-            fixture.Service.PublishAsync(data, Actor, CancellationToken.None));
-
-        Assert.Equal("validation_error", exception.Code);
+        using var f = new TransitFixture(); var old = f.Seed(from: Scheduled);
+        await f.Error(() => f.Publish(), "conflict", "A new transit table must take effect after the current one."); Assert.True(old.Table.IsActive); Assert.Null(old.Table.EffectiveTo); Assert.Equal(Now.AddDays(-4), old.Table.UpdatedAt);
     }
 
-    [Fact]
-    public async Task Publish_rejects_an_effective_date_at_or_before_the_current_version()
+    [Fact, Trait("CaseId", "TRANSIT-PUBLISH-08"), Trait("Classification", "B")]
+    public async Task Exact_next_Vietnam_midnight_is_accepted_and_stored_in_UTC()
     {
-        var fixture = new Fixture();
-        await fixture.Service.PublishAsync(Table(), Actor, CancellationToken.None);
-
-        var exception = await Assert.ThrowsAsync<TransitTableOperationException>(() =>
-            fixture.Service.PublishAsync(Table(), Actor, CancellationToken.None));
-
-        Assert.Equal("conflict", exception.Code);
-        Assert.Single(fixture.Store.Tables);
+        using var f = new TransitFixture(); var midnight = new DateTimeOffset(2027, 1, 12, 0, 0, 0, TimeSpan.FromHours(7));
+        f.Published(await f.Publish(Input() with { EffectiveFrom = midnight }), effective: Tomorrow);
     }
 
-    [Fact]
-    public async Task Lookup_without_any_published_table_reports_not_found()
+    [Fact, Trait("CaseId", "TRANSIT-PUBLISH-09"), Trait("Classification", "B")]
+    public async Task One_tick_before_next_Vietnam_midnight_does_not_load_or_close_current_version()
     {
-        var fixture = new Fixture();
-
-        var exception = await Assert.ThrowsAsync<TransitTableOperationException>(() =>
-            fixture.Service.LookupAsync(5_000, null, CancellationToken.None));
-
-        Assert.Equal("not_found", exception.Code);
+        using var f = new TransitFixture(); var old = f.Seed();
+        await f.Error(() => f.Publish(Input() with { EffectiveFrom = Tomorrow.AddTicks(-1) }), "validation_error", "A new transit table can take effect no earlier than tomorrow (Vietnam time).");
+        Assert.Empty(f.Store.Calls); Assert.True(old.Table.IsActive); Assert.Null(old.Table.EffectiveTo); Assert.Equal(Now.AddDays(-4), old.Table.UpdatedAt);
     }
 
-    [Fact]
-    public async Task Publish_uses_Vietnam_midnight_and_does_not_close_current_on_invalid_date()
+    [Fact, Trait("CaseId", "TRANSIT-PUBLISH-10"), Trait("Classification", "B")]
+    public async Task Zero_bands_is_rejected_before_publishing()
     {
-        var f = new Fixture();
-        f.Clock.UtcNow = DateTimeOffset.Parse("2026-10-21T17:01:00Z"); // Already October 22 in Vietnam.
-        var rejected = await Assert.ThrowsAsync<TransitTableOperationException>(() => f.Service.PublishAsync(
-            Table(DateTimeOffset.Parse("2026-10-22T16:59:59Z")), Actor, CancellationToken.None));
-        Assert.Equal("validation_error", rejected.Code);
-        Assert.Empty(f.Store.Tables);
-        var accepted = await f.Service.PublishAsync(Table(DateTimeOffset.Parse("2026-10-22T17:00:00Z")), Actor, CancellationToken.None);
-        Assert.Equal(1, accepted.Version);
-        await Assert.ThrowsAsync<TransitTableOperationException>(() => f.Service.PublishAsync(Table(f.Clock.UtcNow), Actor, CancellationToken.None));
-        Assert.True(f.Store.Tables.Single().IsActive);
-        Assert.Null(f.Store.Tables.Single().EffectiveTo);
+        using var f = new TransitFixture(); await f.Error(() => f.Publish(Input() with { Bands = [] }), "validation_error", "A transit table needs at least one distance band."); Assert.Empty(f.Store.Calls);
     }
 
-    [Fact]
-    public async Task Lookup_without_date_keeps_using_effective_version_while_new_version_is_scheduled()
+}
+
+[Trait("ProductionMethod", "TransitTableService.LookupAsync(int distanceMeters, DateTimeOffset? at, CancellationToken cancellationToken)")]
+public sealed class TransitLookupTests
+{
+    [Fact, Trait("CaseId", "TRANSIT-LOOKUP-01"), Trait("Classification", "N")]
+    public async Task Clock_based_lookup_keeps_effective_old_version_while_a_new_version_is_scheduled()
     {
-        var f = new Fixture();
-        await f.Service.PublishAsync(Table(), Actor, CancellationToken.None);
-        f.Clock.UtcNow = Now;
-        await f.Service.PublishAsync(Table(Now.AddDays(7), transitMinutes: 2880), Actor, CancellationToken.None);
-        Assert.Equal(1, (await f.Service.LookupAsync(1000, null, CancellationToken.None)).Version);
-        f.Clock.UtcNow = Now.AddDays(7);
-        Assert.Equal(2, (await f.Service.LookupAsync(1000, null, CancellationToken.None)).Version);
+        using var f = new TransitFixture(); f.Seed(to: Scheduled, active: false); f.Seed(FutureTableId, 4, from: Scheduled, firstTransit: 60);
+        f.LookedUp(await f.Lookup(500), 500); Assert.Equal(Now, Assert.Single(f.Store.Calls).Argument);
     }
 
-    [Fact]
-    public async Task Exact_serving_radius_is_covered_by_final_band()
+    [Fact, Trait("CaseId", "TRANSIT-LOOKUP-02"), Trait("Classification", "N")]
+    public async Task Interior_of_the_second_band_projects_its_minutes_cost_and_range()
     {
-        var f = new Fixture();
-        await f.Service.PublishAsync(Table(), Actor, default);
-        f.Clock.UtcNow = Now;
-        var edge = await f.Service.LookupAsync(20000, null, default);
-        Assert.True(edge.IsWithinServingDistance);
-        Assert.Equal(10000, edge.MinDistanceMeters);
+        using var f = new TransitFixture(); f.Seed(); f.LookedUp(await f.Lookup(1500), 1500, min: 1000, max: 2000, handling: 15, transit: 40, total: 55, cost: 200m);
     }
 
-    private static PublishTransitTableData Table(
-        DateTimeOffset? effectiveFrom = null,
-        int maxServingDistanceMeters = 20_000,
-        int transitMinutes = 1_440) =>
-        new(maxServingDistanceMeters, effectiveFrom ?? Now, "Bảng vận chuyển dùng chung",
-        [
-            new TransitBandData(0, 10_000, 60, transitMinutes, 80_000m),
-            new TransitBandData(10_000, 20_000, 60, transitMinutes * 2, 120_000m)
-        ]);
-
-    private sealed class Fixture
+    [Fact, Trait("CaseId", "TRANSIT-LOOKUP-03"), Trait("Classification", "N")]
+    public async Task Explicit_historical_moment_selects_the_version_in_force_then()
     {
-        public FakeStore Store { get; } = new();
-        public FakeClock Clock { get; } = new();
-        public TransitTableService Service { get; }
-
-        public Fixture() => Service = new TransitTableService(Store, Clock);
+        using var f = new TransitFixture(); f.Seed(OldTableId, 2, from: Now.AddDays(-5), to: Now.AddDays(-3), active: false, firstTransit: 25); f.Seed();
+        var moment = Now.AddDays(-4); f.LookedUp(await f.Lookup(500, moment), 500, transit: 25, total: 35, table: OldTableId, version: 2); Assert.Equal(moment, Assert.Single(f.Store.Calls).Argument);
     }
 
-    private sealed class FakeClock : TimeProvider
+    [Fact, Trait("CaseId", "TRANSIT-LOOKUP-04"), Trait("Classification", "A")]
+    public async Task Negative_distance_is_rejected_before_effective_version_lookup()
     {
-        public DateTimeOffset UtcNow { get; set; } = Now.AddDays(-1);
-        public override DateTimeOffset GetUtcNow() => UtcNow;
+        using var f = new TransitFixture(); await f.Error(() => f.Lookup(-1), "validation_error", "Distance cannot be negative."); Assert.Empty(f.Store.Calls);
     }
 
-    private sealed class FakeStore : ITransitTableStore
+    [Fact, Trait("CaseId", "TRANSIT-LOOKUP-05"), Trait("Classification", "A")]
+    public async Task Missing_effective_table_returns_not_found_with_the_actual_clock_moment()
     {
-        public List<TransitTable> Tables { get; } = [];
-        public List<TransitTableBand> Bands { get; } = [];
-        public List<AuditLog> AuditLogs { get; } = [];
-
-        public Task<TransitTableView?> FindCurrentAsync(CancellationToken cancellationToken) =>
-            Task.FromResult(ToView(Tables.SingleOrDefault(item => item.IsActive)));
-
-        public Task<TransitTableView?> FindByVersionAsync(int version, CancellationToken cancellationToken) =>
-            Task.FromResult(ToView(Tables.SingleOrDefault(item => item.Version == version)));
-
-        public Task<TransitTableView?> FindEffectiveAtAsync(DateTimeOffset at, CancellationToken cancellationToken) =>
-            Task.FromResult(ToView(Tables.SingleOrDefault(item =>
-                item.EffectiveFrom <= at && (item.EffectiveTo is null || item.EffectiveTo > at))));
-
-        public Task<IReadOnlyCollection<TransitTableView>> ListAsync(CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyCollection<TransitTableView>>(
-                Tables.OrderByDescending(item => item.Version).Select(item => ToView(item)!).ToArray());
-
-        public Task<TransitTable?> FindCurrentForUpdateAsync(CancellationToken cancellationToken) =>
-            Task.FromResult(Tables.SingleOrDefault(item => item.IsActive));
-
-        public Task<int> MaxVersionAsync(CancellationToken cancellationToken) =>
-            Task.FromResult(Tables.Count == 0 ? 0 : Tables.Max(item => item.Version));
-
-        public void AddTable(TransitTable table) => Tables.Add(table);
-
-        public void AddBands(IEnumerable<TransitTableBand> bands) => Bands.AddRange(bands);
-
-        public void AddAuditLog(AuditLog auditLog) => AuditLogs.Add(auditLog);
-
-        public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-
-        private TransitTableView? ToView(TransitTable? table) => table is null
-            ? null
-            : new TransitTableView(table, Bands
-                .Where(item => item.TransitTableId == table.Id)
-                .OrderBy(item => item.MinDistanceMeters)
-                .ToArray());
+        using var f = new TransitFixture(); await f.Error(() => f.Lookup(500), "not_found", "No transit table was in force at 2027-01-10T17:01:00.0000000+00:00."); Assert.Equal(Now, Assert.Single(f.Store.Calls).Argument);
     }
+
+    [Fact, Trait("CaseId", "TRANSIT-LOOKUP-06"), Trait("Classification", "B")]
+    public async Task Zero_distance_is_included_in_the_first_band()
+    {
+        using var f = new TransitFixture(); f.Seed(); f.LookedUp(await f.Lookup(0), 0);
+    }
+
+    [Fact, Trait("CaseId", "TRANSIT-LOOKUP-07"), Trait("Classification", "B")]
+    public async Task Shared_distance_endpoint_belongs_to_the_following_band()
+    {
+        using var f = new TransitFixture(); f.Seed(); f.LookedUp(await f.Lookup(1000), 1000, min: 1000, max: 2000, handling: 15, transit: 40, total: 55, cost: 200m);
+    }
+
+    [Fact, Trait("CaseId", "TRANSIT-LOOKUP-08"), Trait("Classification", "B")]
+    public async Task Serving_radius_equal_to_final_endpoint_is_included_in_the_last_band()
+    {
+        using var f = new TransitFixture(); f.Seed(); f.LookedUp(await f.Lookup(2000), 2000, min: 1000, max: 2000, handling: 15, transit: 40, total: 55, cost: 200m);
+    }
+
+    [Fact, Trait("CaseId", "TRANSIT-LOOKUP-09"), Trait("Classification", "B")]
+    public async Task One_meter_after_the_final_endpoint_has_no_covering_band()
+    {
+        using var f = new TransitFixture(); f.Seed(); await f.Error(() => f.Lookup(2001), "not_found", "Transit table version 3 has no band covering 2001 m.");
+    }
+
+    [Fact, Trait("CaseId", "TRANSIT-LOOKUP-10"), Trait("Classification", "B")]
+    public async Task Distance_beyond_serving_radius_can_still_resolve_when_bands_extend_further()
+    {
+        using var f = new TransitFixture(); var view = f.Seed(); view.Bands.Single(b => b.MinDistanceMeters == 1000).MaxDistanceMeters = 4000;
+        f.LookedUp(await f.Lookup(2500), 2500, min: 1000, max: 4000, handling: 15, transit: 40, total: 55, cost: 200m, within: false);
+    }
+
 }

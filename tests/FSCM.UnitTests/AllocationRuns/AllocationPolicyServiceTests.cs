@@ -1,182 +1,127 @@
+using System.Text.Json;
 using FSCM.Application.Features.AllocationRuns;
-using FSCM.Application.Features.DeliveryEta;
-using FSCM.Application.Features.Maps;
 using FSCM.Application.Features.Orders;
-using FSCM.Domain.Entities;
-using FSCM.UnitTests.DeliveryEta;
+using FSCM.Domain.Allocation;
 
 namespace FSCM.UnitTests.AllocationRuns;
 
-public sealed class AllocationPolicyServiceTests
+// Retires the legacy ETA/transit/maps/provider workflow tests and their system clock.
+// Route fallback/coordinate refresh cases require a replaceable ETA command boundary
+// or integration coverage. CandidatesAsync/EstimateDispatchAsync/CacheRoutes remain
+// in scope; they are not declared complete or excluded to satisfy a numeric quota.
+[Trait("ProductionMethod", "AllocationPolicyService.WeightsAsync(CancellationToken ct)")]
+public sealed class AllocationPolicyWeightsTests
 {
-    [Fact]
-    public async Task Candidates_falls_back_to_stale_distance_when_map_provider_refresh_fails()
+    [Fact, Trait("CaseId", "POLICY-WEIGHTS-01"), Trait("Classification", "N")]
+    public async Task Missing_configuration_uses_the_published_defaults()
     {
-        var etaFixture = await DeliveryEtaServiceTests.Fixture.CreateAsync();
-        // Make the cached route expired so initial estimate throws StaleDistance
-        etaFixture.Store.Distance.ExpiresAt = etaFixture.Store.Distance.ExpiresAt.AddDays(-2);
-
-        var warehouse = new Warehouse
-        {
-            Id = etaFixture.WarehouseId,
-            Code = "WH-TEST",
-            Name = "Kho Test",
-            IsActive = true
-        };
-        var batch = new Batch
-        {
-            Id = Guid.NewGuid(),
-            BatchCode = "BATCH-001",
-            ExpirationDate = DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(3))
-        };
-        var position = new RealTimeInventoryCandidate(
-            batch,
-            new InventoryBalance { AvailableQuantity = 100, PhysicalQuantity = 100 },
-            warehouse,
-            new Product { Sku = "SKU001", Name = "Product 1", Unit = "Thùng" },
-            10.7m,
-            106.6m,
-            0m);
-
-        // Map provider that throws MapOperationException (simulating 503 / quota exhausted)
-        var throwingMapProvider = new ThrowingMapProvider();
-        var mapStore = new FakeMapStore(etaFixture.Store.Distance);
-        var mapService = new MapService(mapStore, throwingMapProvider, TimeProvider.System);
-
-        var policy = new AllocationPolicyService(null!, etaFixture.Service, mapService);
-
-        var candidates = await policy.CandidatesAsync(
-            etaFixture.RetailerId,
-            [position],
-            DateTimeOffset.UtcNow,
-            CancellationToken.None);
-
-        Assert.Single(candidates);
-        var candidate = candidates[0];
-        Assert.NotNull(candidate.EstimatedArrivalAt);
-        Assert.Equal(etaFixture.Store.Distance.DistanceMeters, candidate.DistanceMeters);
+        using var f = new WeightsFixture();
+        Assert.Equal(new AllocationWeights(0.5m, 0.3m, 0.2m, 20000m), await f.Subject.WeightsAsync(f.Token));
+        f.ReadBoth();
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Provider_failure_does_not_allow_a_route_for_changed_coordinates(bool warehouseMoved)
+    [Fact, Trait("CaseId", "POLICY-WEIGHTS-02"), Trait("Classification", "N")]
+    public async Task Both_overrides_are_combined_without_changing_the_published_JSON()
     {
-        var fixture = await DeliveryEtaServiceTests.Fixture.CreateAsync();
-        fixture.Store.Distance.ExpiresAt = DateTimeOffset.MinValue;
-        if (warehouseMoved) fixture.Store.WarehouseLocation.Version++;
-        else fixture.Store.RetailerLocation.Version++;
-        var maps = new MapService(new FakeMapStore(fixture.Store.Distance), new ThrowingMapProvider(), TimeProvider.System);
-        var policy = new AllocationPolicyService(null!, fixture.Service, maps);
-
-        var result = await policy.CandidatesAsync(fixture.RetailerId, [Position(fixture)], DateTimeOffset.UtcNow, default);
-
-        Assert.Null(Assert.Single(result).EstimatedArrivalAt);
+        using var f = new WeightsFixture();
+        const string weights = "{\"expiry\":0.6,\"distance\":0.1,\"coverage\":0.3}";
+        f.Store.Values["allocation.weights"] = weights; f.Store.Values["allocation.service_radius_meters"] = "5000";
+        Assert.Equal(new AllocationWeights(0.6m, 0.1m, 0.3m, 5000m), await f.Subject.WeightsAsync(f.Token));
+        Assert.Equal(weights, f.Store.Values["allocation.weights"]); f.ReadBoth();
     }
 
-    [Fact]
-    public async Task Expired_route_with_unchanged_coordinates_is_available_without_a_map_service()
+    [Fact, Trait("CaseId", "POLICY-WEIGHTS-03"), Trait("Classification", "N")]
+    public async Task Weight_only_configuration_preserves_the_default_radius()
     {
-        var fixture = await DeliveryEtaServiceTests.Fixture.CreateAsync();
-        fixture.Store.Distance.ExpiresAt = DateTimeOffset.MinValue;
-        var policy = new AllocationPolicyService(null!, fixture.Service);
-
-        var result = await policy.CandidatesAsync(fixture.RetailerId, [Position(fixture)], DateTimeOffset.UtcNow, default);
-
-        Assert.NotNull(Assert.Single(result).EstimatedArrivalAt);
+        using var f = new WeightsFixture(); f.Store.Values["allocation.weights"] = "{\"expiry\":0.6,\"distance\":0.1,\"coverage\":0.3}";
+        Assert.Equal(new AllocationWeights(0.6m, 0.1m, 0.3m, 20000m), await f.Subject.WeightsAsync(f.Token)); f.ReadBoth();
     }
 
-    [Fact]
-    public async Task Fallback_does_not_hide_configuration_errors()
+    [Fact, Trait("CaseId", "POLICY-WEIGHTS-04"), Trait("Classification", "N")]
+    public async Task Radius_only_configuration_preserves_the_default_score_weights()
     {
-        var fixture = await DeliveryEtaServiceTests.Fixture.CreateAsync();
-        fixture.Store.Distance.ExpiresAt = DateTimeOffset.MinValue;
-        var provider = new ThrowingMapProvider(() => fixture.Store.ScheduleConfiguration!.ConfigValue = "invalid json");
-        var maps = new MapService(new FakeMapStore(fixture.Store.Distance), provider, TimeProvider.System);
-        var policy = new AllocationPolicyService(null!, fixture.Service, maps);
-
-        var error = await Assert.ThrowsAsync<DeliveryEtaOperationException>(() => policy.CandidatesAsync(
-            fixture.RetailerId, [Position(fixture)], DateTimeOffset.UtcNow, default));
-        Assert.Equal("validation_error", error.Code);
+        using var f = new WeightsFixture(); f.Store.Values["allocation.service_radius_meters"] = "5000";
+        Assert.Equal(new AllocationWeights(0.5m, 0.3m, 0.2m, 5000m), await f.Subject.WeightsAsync(f.Token)); f.ReadBoth();
     }
 
-    [Fact]
-    public async Task Provider_failure_does_not_hide_request_cancellation()
+    [Fact, Trait("CaseId", "POLICY-WEIGHTS-05"), Trait("Classification", "A")]
+    public async Task Missing_expiry_weight_in_a_saved_object_is_not_replaced_with_defaults()
     {
-        var fixture = await DeliveryEtaServiceTests.Fixture.CreateAsync();
-        fixture.Store.Distance.ExpiresAt = DateTimeOffset.MinValue;
-        using var cancellation = new CancellationTokenSource();
-        var maps = new MapService(new FakeMapStore(fixture.Store.Distance),
-            new ThrowingMapProvider(cancellation.Cancel), TimeProvider.System);
-        var policy = new AllocationPolicyService(null!, fixture.Service, maps);
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => policy.CandidatesAsync(
-            fixture.RetailerId, [Position(fixture)], DateTimeOffset.UtcNow, cancellation.Token));
+        using var f = new WeightsFixture(); f.Store.Values["allocation.weights"] = "{\"distance\":0.3,\"coverage\":0.2}";
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => f.Subject.WeightsAsync(f.Token));
+        Assert.Equal(("allocation.weights", f.Token), Assert.Single(f.Store.Calls));
     }
 
-    [Theory]
-    [InlineData("not_found")]
-    [InlineData("conflict")]
-    public async Task Map_entity_errors_do_not_permit_cached_route_fallback(string code)
+    [Fact, Trait("CaseId", "POLICY-WEIGHTS-06"), Trait("Classification", "A")]
+    public async Task A_published_sum_other_than_one_cannot_be_used()
     {
-        var fixture = await DeliveryEtaServiceTests.Fixture.CreateAsync();
-        fixture.Store.Distance.ExpiresAt = DateTimeOffset.MinValue;
-        var maps = new MapService(new FakeMapStore(fixture.Store.Distance),
-            new ThrowingMapProvider(errorCode: code), TimeProvider.System);
-        var policy = new AllocationPolicyService(null!, fixture.Service, maps);
-
-        var result = await policy.CandidatesAsync(fixture.RetailerId, [Position(fixture)], DateTimeOffset.UtcNow, default);
-
-        Assert.Null(Assert.Single(result).EstimatedArrivalAt);
+        using var f = new WeightsFixture(); f.Store.Values["allocation.weights"] = "{\"expiry\":0.6,\"distance\":0.3,\"coverage\":0.2}";
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => f.Subject.WeightsAsync(f.Token));
+        Assert.Equal("weights", error.ParamName); Assert.StartsWith("Allocation weights must sum to one.", error.Message); f.ReadBoth();
     }
 
-    private static RealTimeInventoryCandidate Position(DeliveryEtaServiceTests.Fixture fixture) => new(
-        new Batch { Id = Guid.NewGuid(), BatchCode = "BATCH-001", ExpirationDate = new DateOnly(2027, 1, 1) },
-        new InventoryBalance { AvailableQuantity = 100, PhysicalQuantity = 100 },
-        new Warehouse { Id = fixture.WarehouseId, Code = "WH-TEST", Name = "Kho Test", IsActive = true },
-        new Product { Sku = "SKU001", Name = "Product 1", Unit = "Thùng" },
-        10.7m, 106.6m, 0m);
-
-    private sealed class ThrowingMapProvider(Action? beforeFailure = null, string errorCode = "map_provider_error") : IMapProvider
+    [Fact, Trait("CaseId", "POLICY-WEIGHTS-07"), Trait("Classification", "A")]
+    public async Task A_negative_component_is_invalid_even_if_the_sum_is_one()
     {
-        public string Name => "VietMap";
-        public Task<GeocodeProviderResult> GeocodeAsync(string address, CancellationToken cancellationToken) =>
-            throw MapOperationException.Provider("VietMap quota is exhausted or the requested API is not enabled.");
-
-        public Task<RouteDistanceProviderResult> ComputeDistanceAsync(
-            decimal originLatitude, decimal originLongitude,
-            decimal destinationLatitude, decimal destinationLongitude,
-            CancellationToken cancellationToken)
-        {
-            beforeFailure?.Invoke();
-            throw new MapOperationException(errorCode, "Map refresh failed.");
-        }
+        using var f = new WeightsFixture(); f.Store.Values["allocation.weights"] = "{\"expiry\":-0.1,\"distance\":0.6,\"coverage\":0.5}";
+        var error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => f.Subject.WeightsAsync(f.Token));
+        Assert.Equal("weights", error.ParamName); Assert.StartsWith("Allocation weights cannot be negative.", error.Message); f.ReadBoth();
     }
 
-    private sealed class FakeMapStore(MapDistanceCache cachedDistance) : IMapStore
+    [Fact, Trait("CaseId", "POLICY-WEIGHTS-08"), Trait("Classification", "B")]
+    public async Task Zero_radius_is_rejected_before_returning_an_allocation_policy()
     {
-        public Task<bool> WarehouseExistsAsync(Guid warehouseId, CancellationToken cancellationToken) => Task.FromResult(true);
-        public Task<bool> RetailerExistsAsync(Guid retailerId, CancellationToken cancellationToken) => Task.FromResult(true);
-
-        public Task<MapLocation?> FindLocationAsync(string entityType, Guid entityId, bool tracking, CancellationToken cancellationToken) =>
-            Task.FromResult<MapLocation?>(new MapLocation
-            {
-                Id = Guid.NewGuid(),
-                WarehouseId = entityType == "warehouse" ? entityId : null,
-                RetailerId = entityType == "retailer" ? entityId : null,
-                Latitude = 10.7m,
-                Longitude = 106.6m,
-                Version = 1
-            });
-
-        public Task<MapDistanceCache?> FindActiveDistanceAsync(Guid warehouseId, Guid retailerId, bool tracking, CancellationToken cancellationToken) =>
-            Task.FromResult<MapDistanceCache?>(cachedDistance);
-
-        public Task<IReadOnlyCollection<MapDistanceCache>> ListDistancesAsync(Guid? warehouseId, Guid? retailerId, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyCollection<MapDistanceCache>>([cachedDistance]);
-
-        public void AddLocation(MapLocation location) { }
-        public void AddDistance(MapDistanceCache distance) { }
-        public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        using var f = new WeightsFixture(); f.Store.Values["allocation.service_radius_meters"] = "0";
+        var error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => f.Subject.WeightsAsync(f.Token));
+        Assert.Equal("weights", error.ParamName); Assert.StartsWith("Maximum distance must be greater than zero.", error.Message); f.ReadBoth();
     }
+
+    [Fact, Trait("CaseId", "POLICY-WEIGHTS-09"), Trait("Classification", "B")]
+    public async Task One_score_component_can_own_all_weight_with_others_zero()
+    {
+        using var f = new WeightsFixture(); f.Store.Values["allocation.weights"] = "{\"expiry\":1,\"distance\":0,\"coverage\":0}";
+        Assert.Equal(new AllocationWeights(1m, 0m, 0m, 20000m), await f.Subject.WeightsAsync(f.Token)); f.ReadBoth();
+    }
+
+    [Fact, Trait("CaseId", "POLICY-WEIGHTS-10"), Trait("Classification", "B")]
+    public async Task The_minimum_positive_integer_radius_is_accepted()
+    {
+        // WarehouseConfigurationService publishes this setting as a positive Int32,
+        // so fractional decimal radii are not valid normal/boundary input here.
+        using var f = new WeightsFixture(); f.Store.Values["allocation.service_radius_meters"] = "1";
+        Assert.Equal(new AllocationWeights(0.5m, 0.3m, 0.2m, 1m), await f.Subject.WeightsAsync(f.Token)); f.ReadBoth();
+    }
+}
+
+[Trait("ProductionMethod", "AllocationPolicyService.CandidatesAsync(Guid retailerId, IReadOnlyCollection<RealTimeInventoryCandidate> positions, DateTimeOffset at, CancellationToken ct)")]
+public sealed class AllocationPolicyCandidateIsolationTests
+{
+    [Fact, Trait("CaseId", "POLICY-CANDIDATES-01"), Trait("Classification", "B")]
+    public async Task No_positions_produces_no_candidates_without_any_route_or_configuration_read()
+    {
+        using var f = new WeightsFixture();
+        var result = await f.Subject.CandidatesAsync(Guid.NewGuid(), [],
+            new(2027, 1, 10, 3, 0, 0, TimeSpan.Zero), f.Token);
+        Assert.Empty(result); Assert.Empty(f.Store.Calls);
+    }
+}
+
+internal sealed class WeightsFixture : IDisposable
+{
+    internal AllocationPolicyReadStore Store { get; } = new();
+    private readonly CancellationTokenSource cancellation = new();
+    internal CancellationToken Token => cancellation.Token;
+    // These paths never invoke ETA. Supplying no concrete service here makes an
+    // accidental route call fail instead of silently executing a second service.
+    internal AllocationPolicyService Subject => new(Store, null!);
+    internal void ReadBoth() => Assert.Equal(new[] { ("allocation.weights", Token),
+        ("allocation.service_radius_meters", Token) }, Store.Calls);
+    public void Dispose() => cancellation.Dispose();
+}
+internal sealed partial class AllocationPolicyReadStore : IOrderStore
+{
+    internal Dictionary<string, string> Values { get; } = [];
+    internal List<(string, CancellationToken)> Calls { get; } = [];
+    public Task<string?> FindConfigurationAsync(string key, CancellationToken cancellationToken)
+    { Calls.Add((key, cancellationToken)); return Task.FromResult(Values.GetValueOrDefault(key)); }
 }

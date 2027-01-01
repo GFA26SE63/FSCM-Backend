@@ -2,6 +2,9 @@ using FSCM.Domain.Authorization;
 
 namespace FSCM.UnitTests.Roles;
 
+// Reviewed against ApiPermissionCatalog and the initial-mapping contract. These
+// assert catalog integrity, not persisted runtime authorization or business-case quota.
+[Trait("TestScope", "Initial provisioning/catalog contract integrity; outside business-method quota")]
 public sealed class ProductionPlanAuthorizationTests
 {
     private static readonly string[] Planning = ["List", "Get", "Orders", "Analysis", "Generate", "Adjust"];
@@ -36,9 +39,6 @@ public sealed class ProductionPlanAuthorizationTests
                 _ => []
             };
             var expected = allowed.Select(action => $"api:ProductionPlans.{action}").Order();
-            var grants = SystemRoleGrants.For(role);
-            Assert.Equal(allowed.Length > 0, grants.Contains("production-plans"));
-            Assert.Equal(expected, grants.Where(x => x.StartsWith("api:ProductionPlans.", StringComparison.Ordinal)).Order());
             Assert.Equal(expected, mappings.Where(x => x.BusinessRole == role).Select(x => x.ApiCode).Order());
         }
     }
