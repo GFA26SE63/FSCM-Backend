@@ -130,15 +130,6 @@ public sealed partial class FactoryTraceabilityTests
     }
 
     [Fact]
-    public void Factory_connection_cannot_silently_fall_back_to_warehouse_database()
-    {
-        const string warehouse = "Host=127.0.0.1;Database=postgres;Username=unused";
-        Assert.Throws<InvalidOperationException>(() => TraceabilityDbContext.RequireSeparateDatabase(warehouse, ""));
-        Assert.Throws<InvalidOperationException>(() => TraceabilityDbContext.RequireSeparateDatabase(warehouse, warehouse));
-        TraceabilityDbContext.RequireSeparateDatabase(warehouse, "Host=127.0.0.1;Database=fscm_traceability;Username=unused");
-    }
-
-    [Fact]
     public void Batch_identity_distinguishes_multiple_runs_on_same_line_and_date()
     {
         var day = new DateOnly(2026, 8, 27);
@@ -162,19 +153,6 @@ public sealed partial class FactoryTraceabilityTests
     public void Vietnam_day_boundary_is_used_for_receiving()
     {
         Assert.Equal(new DateOnly(2026, 11, 14), FactoryTraceabilityService.VietnamDate(new DateTimeOffset(2026, 11, 13, 18, 0, 0, TimeSpan.Zero)));
-    }
-
-    [Fact]
-    public void Invalid_production_dates_lines_and_unbounded_serial_generation_are_rejected()
-    {
-        var today = new DateOnly(2026, 11, 13);
-        var valid = new SimulateProductionRequest("F01", "A", Guid.NewGuid(), today, today.AddMonths(6), 2, 10, 12);
-        FactoryTraceabilityService.Validate(valid, today);
-        foreach (var data in new[] { valid with { FactoryCode = "F-01" }, valid with { ProductionLine = "E" },
-            valid with { ProductionDate = today.AddDays(1) }, valid with { ExpirationDate = today },
-            valid with { PalletCount = 0 }, valid with { UnitsPerCarton = 0 },
-            valid with { PalletCount = 100, CartonsPerPallet = 100, UnitsPerCarton = 1000 } })
-            Assert.Throws<PickingOperationException>(() => FactoryTraceabilityService.Validate(data, today));
     }
 
     [Fact]

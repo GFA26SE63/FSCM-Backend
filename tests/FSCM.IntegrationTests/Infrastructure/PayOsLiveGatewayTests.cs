@@ -4,15 +4,20 @@ using Microsoft.Extensions.Configuration;
 
 namespace FSCM.IntegrationTests.Infrastructure;
 
+public sealed class PayOsLiveFactAttribute : FactAttribute
+{
+    public PayOsLiveFactAttribute()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("RUN_PAYOS_LIVE_TESTS"), "1", StringComparison.Ordinal))
+            Skip = "Set RUN_PAYOS_LIVE_TESTS=1 to explicitly run the live PayOS gateway test.";
+    }
+}
+
 public sealed class PayOsLiveGatewayTests
 {
-    [Fact]
+    [PayOsLiveFact]
     public async Task CreatePaymentLinkAsync_returns_consistent_live_payos_link()
     {
-        if (!string.Equals(Environment.GetEnvironmentVariable("RUN_PAYOS_LIVE_TESTS"), "1",
-                StringComparison.Ordinal))
-            return;
-
         var settingsPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
             "..", "..", "..", "..", "..", "src", "FSCM.API", "appsettings.json"));
         var configuration = new ConfigurationBuilder().AddJsonFile(settingsPath).Build();

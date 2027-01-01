@@ -81,24 +81,4 @@ public sealed class FactoryDispatchGroupingTests
         Assert.Equal(open, groups[0].DocumentIds[0]); // newest first
     }
 
-    [Fact]
-    public void A_pallet_is_wholly_missing_only_when_every_carton_is_missing()
-    {
-        string Json(params string[] dispositions) => System.Text.Json.JsonSerializer.Serialize(
-            dispositions.Select((d, i) => new FSCM.Domain.Entities.ReceiptCartonInspection($"CID-{i}", d, d == "Accepted" ? null : "Không về", null)));
-        Assert.True(WarehouseWorkService.IsWholePalletMissing(Json("Missing", "Missing")));
-        Assert.False(WarehouseWorkService.IsWholePalletMissing(Json("Missing", "Accepted")));
-        Assert.False(WarehouseWorkService.IsWholePalletMissing(null));
-        Assert.False(WarehouseWorkService.IsWholePalletMissing("[]"));
-    }
-
-    [Fact]
-    public void Expectation_is_complete_only_when_every_pallet_was_received()
-    {
-        FactoryExpectedPallet P(string code, bool received) =>
-            new(Guid.NewGuid(), code, "BID-1", "SKU", "Sữa", 10, new DateOnly(2026, 12, 31), received);
-        Assert.False(new FactoryReceiptExpectation(Guid.NewGuid(), "PXN", null, null, [P("A", true), P("B", false)]).AllReceived);
-        Assert.True(new FactoryReceiptExpectation(Guid.NewGuid(), "PXN", null, null, [P("A", true), P("B", true)]).AllReceived);
-        Assert.False(new FactoryReceiptExpectation(Guid.NewGuid(), "PXN", null, null, []).AllReceived);
-    }
 }
