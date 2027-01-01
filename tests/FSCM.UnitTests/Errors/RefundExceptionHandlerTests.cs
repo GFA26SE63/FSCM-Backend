@@ -8,7 +8,7 @@ namespace FSCM.UnitTests.Errors;
 [Trait("ProductionMethod", "RefundExceptionHandler.TryHandleAsync(HttpContext context, Exception exception, CancellationToken ct)")]
 public sealed class RefundExceptionHandlerTests
 {
-    private static IExceptionHandler Handler(ProblemWriter writer) => new RefundExceptionHandler(writer, NullLogger<RefundExceptionHandler>.Instance);
+    private static IExceptionHandler Handler(ProblemWriter writer) => new RefundExceptionHandler(writer);
 
     [Theory, Trait("Classification", "N")]
     [InlineData("HTTP-REFUND-01", "validation_error", 400)]

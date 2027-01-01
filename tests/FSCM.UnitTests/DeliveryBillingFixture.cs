@@ -5,6 +5,7 @@ using FSCM.Application.Features.DeliveryWaves;
 using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.ShelfLifeDiscounts;
 using FSCM.Domain.Entities;
+using AllocationEntity = FSCM.Domain.Entities.Allocation;
 
 namespace FSCM.UnitTests;
 
@@ -64,13 +65,13 @@ internal sealed class DeliveryBillingFixture
         new(Guid.NewGuid(), batch ?? Guid.NewGuid(), Guid.NewGuid(), Product.Id, Product.ProductCategoryId, "SKU001", quantity,
             End.AddDays(days), 240, 999_000m, 888_000m);
 
-    internal Allocation Allocation(DeliveryPriceProjection quote, int lotDays = 8)
+    internal AllocationEntity Allocation(DeliveryPriceProjection quote, int lotDays = 8)
     {
         var part = Assert.Single(DeliveryAllocationPricing.Price(new(Guid.NewGuid(), "DO1", [Lot(quote.Quantity, lotDays)]), [quote]).Parts);
         return Entity(part, quote.Quantity);
     }
 
-    internal (Allocation Allocation, DeliveryPriceProjection Low, DeliveryPriceProjection High) Mixed()
+    internal (AllocationEntity Allocation, DeliveryPriceProjection Low, DeliveryPriceProjection High) Mixed()
     {
         var low = Quote(4, 4);
         var high = Quote(6, 8);
@@ -78,7 +79,7 @@ internal sealed class DeliveryBillingFixture
         return (Entity(part, 10), low, high);
     }
 
-    private static Allocation Entity(PricedPart part, decimal quantity) => new()
+    private static AllocationEntity Entity(PricedPart part, decimal quantity) => new()
     {
         Id = Guid.NewGuid(), AllocatedQuantity = quantity, UnitPrice = 100_000m,
         BillingWaveLineId = part.BillingWaveLineId, BillingPricePartsJson = part.BillingPricePartsJson
@@ -99,7 +100,7 @@ internal sealed class DeliveryBillingFixture
         Assert.Equal(message, error.Message);
     }
 
-    internal static void Portions(Allocation allocation, Guid[] ids, decimal[] quantities)
+    internal static void Portions(AllocationEntity allocation, Guid[] ids, decimal[] quantities)
     {
         using var json = JsonDocument.Parse(allocation.BillingPricePartsJson!);
         var rows = json.RootElement.EnumerateArray().ToArray();
@@ -107,9 +108,9 @@ internal sealed class DeliveryBillingFixture
         Assert.Equal(quantities, rows.Select(row => row.GetProperty("Quantity").GetDecimal()));
     }
 
-    internal static string Snapshot(Allocation allocation) => JsonSerializer.Serialize(allocation);
+    internal static string Snapshot(AllocationEntity allocation) => JsonSerializer.Serialize(allocation);
 
-    internal static void TruncateToFirstPortion(Allocation allocation)
+    internal static void TruncateToFirstPortion(AllocationEntity allocation)
     {
         var json = JsonNode.Parse(allocation.BillingPricePartsJson!)!.AsArray();
         allocation.BillingPricePartsJson = new JsonArray(json[0]!.DeepClone()).ToJsonString();

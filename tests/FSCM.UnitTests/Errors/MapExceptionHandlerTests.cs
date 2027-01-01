@@ -8,7 +8,7 @@ namespace FSCM.UnitTests.Errors;
 [Trait("ProductionMethod", "MapExceptionHandler.TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken)")]
 public sealed class MapExceptionHandlerTests
 {
-    private static IExceptionHandler Handler(ProblemWriter writer) => new MapExceptionHandler(writer, NullLogger<MapExceptionHandler>.Instance);
+    private static IExceptionHandler Handler(ProblemWriter writer) => new MapExceptionHandler(writer);
 
     [Theory, Trait("Classification", "N")]
     [InlineData("HTTP-MAP-01", "validation_error", 400)]

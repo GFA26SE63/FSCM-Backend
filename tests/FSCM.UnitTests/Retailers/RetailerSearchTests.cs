@@ -4,7 +4,7 @@ using FSCM.Domain.Entities;
 namespace FSCM.UnitTests.Retailers;
 
 [Trait("ProductionMethod", "RetailerSearch.Apply(IQueryable<Retailer> retailers, IQueryable<UserAccount> accounts, string? search)")]
-public sealed class RetailerSearchTests
+public sealed class RetailerSearchQueryTests
 {
     private static readonly Guid First = Guid.Parse("11111111-1111-1111-1111-111111111111");
     private static readonly Guid Second = Guid.Parse("22222222-2222-2222-2222-222222222222");

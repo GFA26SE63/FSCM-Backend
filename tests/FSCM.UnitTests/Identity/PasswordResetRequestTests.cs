@@ -1,4 +1,5 @@
 using FSCM.Application.Features.Identity;
+using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 using FSCM.UnitTests.WarehouseConfiguration;
 using Microsoft.Extensions.Logging;

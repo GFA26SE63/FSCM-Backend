@@ -117,7 +117,7 @@ public sealed class QuoteRejectionGuardTests
     [Fact, Trait("CaseId", "QUOTE-REJECT-GUARD-06"), Trait("Classification", "A")]
     public async Task Order_no_longer_awaiting_a_quote_decision_cannot_be_rejected()
     {
-        using var f = new QuoteFixture(); f.Order.Status = OrderStatuses.Cancelled; await f.Error(() => f.Reject(), "conflict", "Order is no longer awaiting a quote decision."); Assert.Equal("Issued", f.Row.Status);
+        using var f = new QuoteFixture(); f.Order.Status = OrderStatuses.Withdrawn; await f.Error(() => f.Reject(), "conflict", "Order is no longer awaiting a quote decision."); Assert.Equal("Issued", f.Row.Status);
     }
 
     [Fact, Trait("CaseId", "QUOTE-REJECT-GUARD-07"), Trait("Classification", "B")]

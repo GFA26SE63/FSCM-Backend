@@ -1,5 +1,6 @@
 using FSCM.Application.Features.Orders;
 using FSCM.Domain.Entities;
+using AllocationEntity = FSCM.Domain.Entities.Allocation;
 
 namespace FSCM.UnitTests.AllocationRuns;
 
@@ -23,7 +24,7 @@ internal sealed partial class DeliveryGuardStore
     public Task<bool> CanViewAsync(OrderView order, Guid actorUserId, string actorRole, CancellationToken cancellationToken) => throw new InvalidOperationException("Unexpected delivery-guard store operation: CanViewAsync");
     public void AddOrder(SalesOrder order) => throw new InvalidOperationException("Unexpected delivery-guard store operation: AddOrder");
     public void AddLine(SalesOrderLine line) => throw new InvalidOperationException("Unexpected delivery-guard store operation: AddLine");
-    public void AddAllocation(Allocation allocation) => throw new InvalidOperationException("Unexpected delivery-guard store operation: AddAllocation");
+    public void AddAllocation(AllocationEntity allocation) => throw new InvalidOperationException("Unexpected delivery-guard store operation: AddAllocation");
     public void AddPromotion(OrderPromotion promotion) => throw new InvalidOperationException("Unexpected delivery-guard store operation: AddPromotion");
     public void AddHistory(OrderStatusHistory history) => throw new InvalidOperationException("Unexpected delivery-guard store operation: AddHistory");
     public void AddAuditLog(AuditLog auditLog) => throw new InvalidOperationException("Unexpected delivery-guard store operation: AddAuditLog");

@@ -13,7 +13,7 @@ internal static class WarehouseMlorFixture
     internal static WarehouseFixture Create()
     {
         var f = new WarehouseFixture(); f.Store.Retailer = new() { Id = RetailerId, Code = "10005000", Name = "Corner shop", Status = "Active", CreditTermDays = 7 };
-        f.Store.Product = new() { Id = ProductId, Sku = "SKU01", Name = "Milk", Status = "Published", CategoryId = CategoryId, ShelfLifeHours = 240 };
+        f.Store.Product = new() { Id = ProductId, Sku = "SKU01", Name = "Milk", Status = "Published", ProductCategoryId = CategoryId, ShelfLifeHours = 240 };
         f.Store.Category = new() { Id = CategoryId, Code = "CAT01", Name = "Milk category", IsActive = true }; return f;
     }
     internal static RetailerProductMlor Existing(WarehouseFixture f, bool active = true)

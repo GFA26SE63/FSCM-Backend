@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.DeliveryWaves;
 using FSCM.Domain.Entities;
+using AllocationEntity = FSCM.Domain.Entities.Allocation;
 
 namespace FSCM.UnitTests;
 
@@ -436,7 +437,7 @@ public sealed class DeliveryReceiptPartTests
     public void A_missing_locked_price_schedule_does_not_fall_back_to_live_prices()
     {
         var f = new DeliveryBillingFixture();
-        var allocation = new Allocation { AllocatedQuantity = 3 };
+        var allocation = new AllocationEntity { AllocatedQuantity = 3 };
         DeliveryBillingFixture.Conflict(() => DeliveryPriceRules.ReceiptParts(allocation, 1, DeliveryBillingFixture.Day, DeliveryBillingFixture.End), "Không đủ số lượng đã khóa giá trên PO.");
         Assert.Null(allocation.BillingPricePartsJson);
     }
@@ -455,7 +456,7 @@ public sealed class DeliveryReceiptPartTests
     public void Zero_received_quantity_has_no_price_parts_even_without_a_schedule()
     {
         var f = new DeliveryBillingFixture();
-        var allocation = new Allocation { AllocatedQuantity = 3 };
+        var allocation = new AllocationEntity { AllocatedQuantity = 3 };
         Assert.Empty(DeliveryPriceRules.ReceiptParts(allocation, 0, DeliveryBillingFixture.Day, DeliveryBillingFixture.End));
         Assert.Null(allocation.BillingPricePartsJson);
     }
@@ -524,7 +525,7 @@ public sealed class DeliveryAllocationPriceTests
         Assert.Equal(72_000m, result.ShelfLifeDiscountAmount);
         Assert.Equal(82_800m, part.FinalNetUnitPrice);
         Assert.Equal(100_000m, part.ListUnitPrice);
-        var allocation = new Allocation { BillingPricePartsJson = part.BillingPricePartsJson };
+        var allocation = new AllocationEntity { BillingPricePartsJson = part.BillingPricePartsJson };
         DeliveryBillingFixture.Portions(allocation, [low.WaveLineId, high.WaveLineId], [4, 6]);
     }
 
@@ -672,7 +673,7 @@ public sealed class DeliveryAllocationReplacementTests
     public void Missing_original_price_parts_do_not_adopt_current_prices()
     {
         var f = new DeliveryBillingFixture();
-        var original = new Allocation { AllocatedQuantity = 3 };
+        var original = new AllocationEntity { AllocatedQuantity = 3 };
         DeliveryBillingFixture.Conflict(() => DeliveryAllocationPricing.Replacement(f.Lot(), original, 0), "Không đủ số lượng đã khóa giá trên PO.");
     }
 
@@ -784,7 +785,7 @@ public sealed class DeliveryAllocationKeepPortionTests
     public void Missing_price_parts_are_rejected_without_setting_a_partial_billing_identity()
     {
         var f = new DeliveryBillingFixture();
-        var allocation = new Allocation { AllocatedQuantity = 3, UnitPrice = 100_000m };
+        var allocation = new AllocationEntity { AllocatedQuantity = 3, UnitPrice = 100_000m };
         var before = DeliveryBillingFixture.Snapshot(allocation);
         DeliveryBillingFixture.Conflict(() => DeliveryAllocationPricing.KeepPortion(allocation, 1), "Không đủ số lượng đã khóa giá trên PO.");
         Assert.Equal(before, DeliveryBillingFixture.Snapshot(allocation));
@@ -805,7 +806,7 @@ public sealed class DeliveryAllocationKeepPortionTests
     public void Malformed_price_JSON_is_propagated_without_rewriting_it()
     {
         var f = new DeliveryBillingFixture();
-        var allocation = new Allocation { AllocatedQuantity = 3, BillingPricePartsJson = "[" };
+        var allocation = new AllocationEntity { AllocatedQuantity = 3, BillingPricePartsJson = "[" };
         var before = DeliveryBillingFixture.Snapshot(allocation);
         Assert.Throws<JsonException>(() => DeliveryAllocationPricing.KeepPortion(allocation, 1));
         Assert.Equal(before, DeliveryBillingFixture.Snapshot(allocation));
@@ -888,7 +889,7 @@ public sealed class DeliveryAllocationPortionAmountTests
     public void Missing_price_parts_do_not_fall_back_to_allocation_list_price()
     {
         var f = new DeliveryBillingFixture();
-        var allocation = new Allocation { AllocatedQuantity = 3, UnitPrice = 100_000m };
+        var allocation = new AllocationEntity { AllocatedQuantity = 3, UnitPrice = 100_000m };
         DeliveryBillingFixture.Conflict(() => DeliveryAllocationPricing.PortionAmount(allocation, 0, 1), "Không đủ số lượng đã khóa giá trên PO.");
     }
 
@@ -907,7 +908,7 @@ public sealed class DeliveryAllocationPortionAmountTests
     public void Malformed_price_JSON_is_not_treated_as_zero_charge()
     {
         var f = new DeliveryBillingFixture();
-        var allocation = new Allocation { AllocatedQuantity = 3, BillingPricePartsJson = "[" };
+        var allocation = new AllocationEntity { AllocatedQuantity = 3, BillingPricePartsJson = "[" };
         Assert.Throws<JsonException>(() => DeliveryAllocationPricing.PortionAmount(allocation, 0, 1));
         Assert.Equal("[", allocation.BillingPricePartsJson);
     }
@@ -916,7 +917,7 @@ public sealed class DeliveryAllocationPortionAmountTests
     public void A_zero_quantity_slice_has_zero_charge_even_without_a_price_schedule()
     {
         var f = new DeliveryBillingFixture();
-        var allocation = new Allocation { AllocatedQuantity = 3 };
+        var allocation = new AllocationEntity { AllocatedQuantity = 3 };
         Assert.Equal(0m, DeliveryAllocationPricing.PortionAmount(allocation, 0, 0));
         Assert.Null(allocation.BillingPricePartsJson);
     }

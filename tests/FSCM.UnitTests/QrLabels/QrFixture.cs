@@ -24,7 +24,7 @@ internal sealed class QrFixture : IDisposable
         Store.Batch = new() { Id = BatchId, WarehouseId = WarehouseId, ProductId = ProductId, GoodsReceiptLineId = Guid.Parse("ba000000-0000-0000-0000-000000000007"), BatchCode = "B01", Quantity = 10, ProductionDate = new(2027, 1, 1), ExpirationDate = new(2027, 2, 1), ExpiryStatus = "Valid", StockStatus = "InStock", Version = 2 };
         Store.Balance = new() { Id = Guid.Parse("ba000000-0000-0000-0000-000000000008"), BatchId = BatchId, PhysicalQuantity = 10, ReservedQuantity = 0, AvailableQuantity = 10, Version = 2 };
         Store.Warehouse = new() { Id = WarehouseId, Code = "WH-01", Name = "Warehouse", IsActive = true };
-        Store.Product = new() { Id = ProductId, Sku = "SKU01", Name = "Milk", Status = "Published", CategoryId = Guid.Parse("ba000000-0000-0000-0000-000000000009") };
+        Store.Product = new() { Id = ProductId, Sku = "SKU01", Name = "Milk", Status = "Published", ProductCategoryId = Guid.Parse("ba000000-0000-0000-0000-000000000009") };
         Store.Labels.Add(new() { Id = Id, BatchId = BatchId, CurrentWarehouseId = WarehouseId, GoodsReceiptId = ReceiptId, RootLabelId = Id, QrCode = "TEM-001000", Quantity = 4, Status = "Available", BlobUrl = "blob/original", Version = 2, GeneratedAt = Now.AddDays(-1), UpdatedAt = Now.AddHours(-1) });
     }
     internal Task<QrLabelResult> Generate(GenerateQrLabelData? data = null, string key = " generate-01 ") => Service.GenerateAsync(data ?? new(BatchId, 2, " blob/new "), key, Actor, SystemRoles.WarehouseKeeper, Token);

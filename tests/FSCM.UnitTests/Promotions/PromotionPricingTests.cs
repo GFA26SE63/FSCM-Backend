@@ -103,7 +103,7 @@ public sealed class PromotionCartTests
     {
         using var f = new PricingFixture(); var group = Offer("GROUP", 10m, 5m);
         f.Store.Campaigns[ProductId] = [group]; f.Store.Campaigns[Product2] = [group];
-        var result = await f.Cart(new(ProductId, 2m), new(Product2, 3m)); Assert.Equal(2, result.Count);
+        var result = await f.Cart(new PromotionPriceLineInput(ProductId, 2m), new(Product2, 3m)); Assert.Equal(2, result.Count);
         Price(result[ProductId], 2m, 200m, 10m, 20m, 180m, 90m); Applied(result[ProductId], group.Promotion);
         Price(result[Product2], 3m, 300m, 10m, 30m, 270m, 90m, product: Product2); Applied(result[Product2], group.Promotion);
         Assert.Equal(2, f.Store.CampaignQueries.Count); Assert.All(f.Store.CampaignQueries, q => {
@@ -117,7 +117,7 @@ public sealed class PromotionCartTests
         using var f = new PricingFixture(); var group = Offer("PER-SKU", 40m, 1m,
             [new(ProductId, 2m, 5m), new(Product2, 4m, 20m)]);
         f.Store.Campaigns[ProductId] = [group]; f.Store.Campaigns[Product2] = [group];
-        var result = await f.Cart(new(ProductId, 2m), new(Product2, 3m));
+        var result = await f.Cart(new PromotionPriceLineInput(ProductId, 2m), new(Product2, 3m));
         Price(result[ProductId], 2m, 200m, 5m, 10m, 190m, 95m); Applied(result[ProductId], group.Promotion, 2m, 5m);
         Price(result[Product2], 3m, 300m, 0m, 0m, 300m, 100m, product: Product2); Assert.Null(result[Product2].AppliedPromotion);
         Assert.Empty(result[Product2].EligiblePromotions); Assert.Equal(2, result.Count); f.Tokens();
@@ -127,7 +127,7 @@ public sealed class PromotionCartTests
     public async Task Unmatched_SKU_quantity_cannot_unlock_another_SKUs_shared_campaign()
     {
         using var f = new PricingFixture(); var group = Offer("GROUP", 10m, 5m) with { ProductIds = [ProductId] }; f.Store.Campaigns[ProductId] = [group];
-        var result = await f.Cart(new(ProductId, 2m), new(Product2, 100m));
+        var result = await f.Cart(new PromotionPriceLineInput(ProductId, 2m), new(Product2, 100m));
         Price(result[ProductId], 2m, 200m, 0m, 0m, 200m, 100m); Assert.Null(result[ProductId].AppliedPromotion);
         Price(result[Product2], 100m, 10000m, 0m, 0m, 10000m, 100m, product: Product2);
         Assert.Empty(result[ProductId].EligiblePromotions); Assert.Empty(result[Product2].EligiblePromotions); f.Tokens();
@@ -138,7 +138,7 @@ public sealed class PromotionCartTests
     {
         using var f = new PricingFixture(); var z = Offer("Z", 20m); var a = Offer("A", 20m); var low = Offer("LOW", 10m);
         f.Store.Campaigns[ProductId] = [z, low, a];
-        var result = Assert.Single(await f.Cart(new(ProductId, 3m))).Value;
+        var result = Assert.Single(await f.Cart(new PromotionPriceLineInput(ProductId, 3m))).Value;
         Price(result, 3m, 300m, 20m, 60m, 240m, 80m); Applied(result, a.Promotion);
         Assert.Equal(new[] { a.Promotion.Id, low.Promotion.Id, z.Promotion.Id }.Order(), result.EligiblePromotions.Select(p => p.PromotionId).Order()); f.Tokens();
     }
@@ -147,14 +147,14 @@ public sealed class PromotionCartTests
     public async Task Fractional_line_is_rejected_before_product_queries()
     {
         using var f = new PricingFixture();
-        await f.Error(() => f.Cart(new(ProductId, 1.5m)), "validation_error", "Quantity must be a positive whole number of cartons."); Assert.Empty(f.Store.Tokens);
+        await f.Error(() => f.Cart(new PromotionPriceLineInput(ProductId, 1.5m)), "validation_error", "Quantity must be a positive whole number of cartons."); Assert.Empty(f.Store.Tokens);
     }
 
     [Fact, Trait("CaseId", "PROMO-PRICE-CART-06"), Trait("Classification", "A")]
     public async Task Missing_product_price_stops_without_returning_a_partial_cart()
     {
         using var f = new PricingFixture(); f.Store.Products.Remove(Product2);
-        await f.Error(() => f.Cart(new(ProductId, 1m), new(Product2, 1m)), "not_found", "Published product or effective price was not found.");
+        await f.Error(() => f.Cart(new PromotionPriceLineInput(ProductId, 1m), new(Product2, 1m)), "not_found", "Published product or effective price was not found.");
         Assert.Equal(2, f.Store.ProductQueries.Count); Assert.Single(f.Store.CampaignQueries); f.Tokens();
     }
 
@@ -162,7 +162,7 @@ public sealed class PromotionCartTests
     public async Task Product_store_failure_propagates_without_promotion_reads()
     {
         using var f = new PricingFixture(); var failure = new IOException("price store failed"); f.Store.ProductFailure = failure;
-        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => f.Cart(new(ProductId, 1m))));
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => f.Cart(new PromotionPriceLineInput(ProductId, 1m))));
         Assert.Single(f.Store.ProductQueries); Assert.Empty(f.Store.CampaignQueries); f.Tokens();
     }
 
@@ -176,7 +176,7 @@ public sealed class PromotionCartTests
     public async Task A_shared_campaign_is_eligible_at_its_exact_quantity_threshold()
     {
         using var f = new PricingFixture(); var offer = Offer("MIN", 15m, 3m); f.Store.Campaigns[ProductId] = [offer];
-        var result = Assert.Single(await f.Cart(new(ProductId, 3m))).Value;
+        var result = Assert.Single(await f.Cart(new PromotionPriceLineInput(ProductId, 3m))).Value;
         Price(result, 3m, 300m, 15m, 45m, 255m, 85m); Applied(result, offer.Promotion); Assert.Single(result.EligiblePromotions); f.Tokens();
     }
 
@@ -184,7 +184,7 @@ public sealed class PromotionCartTests
     public async Task One_carton_below_campaign_threshold_keeps_the_undiscounted_price()
     {
         using var f = new PricingFixture(); var offer = Offer("MIN", 15m, 3m); f.Store.Campaigns[ProductId] = [offer];
-        var result = Assert.Single(await f.Cart(new(ProductId, 2m))).Value;
+        var result = Assert.Single(await f.Cart(new PromotionPriceLineInput(ProductId, 2m))).Value;
         Price(result, 2m, 200m, 0m, 0m, 200m, 100m); Assert.Null(result.AppliedPromotion); Assert.Empty(result.EligiblePromotions); f.Tokens();
     }
 

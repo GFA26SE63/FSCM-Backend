@@ -15,7 +15,7 @@ public sealed class ReceiptInspectionNormalizationTests
         ReceiptCartonInspection[] input = [new("CID-B", "Accepted", "Unused", "Q-1"), new("CID-A", "Accepted", null, null)];
         var before = input.ToArray();
         var json = ReceiptInspection.Normalize(["CID-B", "CID-A"], input);
-        InspectionJson.AssertRows(json, new("CID-A", "Accepted", null, null), new("CID-B", "Accepted", null, null));
+        InspectionJson.AssertRows(json, new ReceiptCartonInspection("CID-A", "Accepted", null, null), new("CID-B", "Accepted", null, null));
         Assert.Equal(before, input);
     }
 
@@ -24,7 +24,7 @@ public sealed class ReceiptInspectionNormalizationTests
     {
         ReceiptCartonInspection[] input = [new("CID-A", "Damaged", "  Vỏ hộp hỏng  ", "  Q-01  ")];
         var json = ReceiptInspection.Normalize(["CID-A"], input);
-        InspectionJson.AssertRows(json, new("CID-A", "Damaged", "Vỏ hộp hỏng", "Q-01"));
+        InspectionJson.AssertRows(json, new ReceiptCartonInspection("CID-A", "Damaged", "Vỏ hộp hỏng", "Q-01"));
         Assert.Equal("  Vỏ hộp hỏng  ", input[0].Reason); Assert.Equal("  Q-01  ", input[0].QuarantineLocation);
     }
 
@@ -33,7 +33,7 @@ public sealed class ReceiptInspectionNormalizationTests
     {
         ReceiptCartonInspection[] input = [new("CID-A", "Missing", "  Không về kho  ", "Q-UNUSED")];
         var json = ReceiptInspection.Normalize(["CID-A"], input);
-        InspectionJson.AssertRows(json, new("CID-A", "Missing", "Không về kho", null));
+        InspectionJson.AssertRows(json, new ReceiptCartonInspection("CID-A", "Missing", "Không về kho", null));
         Assert.Equal("Q-UNUSED", input[0].QuarantineLocation);
     }
 
@@ -69,7 +69,7 @@ public sealed class ReceiptInspectionNormalizationTests
     {
         var reason = new string('L', 300);
         var json = ReceiptInspection.Normalize(["CID-A"], [new("CID-A", "Missing", reason, null)]);
-        InspectionJson.AssertRows(json, new("CID-A", "Missing", reason, null));
+        InspectionJson.AssertRows(json, new ReceiptCartonInspection("CID-A", "Missing", reason, null));
     }
 }
 

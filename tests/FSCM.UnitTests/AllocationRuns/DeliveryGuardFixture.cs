@@ -4,6 +4,7 @@ using FSCM.Application.Features.Orders;
 using FSCM.Application.Features.Shipments;
 using FSCM.Domain.Allocation;
 using FSCM.Domain.Entities;
+using AllocationEntity = FSCM.Domain.Entities.Allocation;
 
 namespace FSCM.UnitTests.AllocationRuns;
 
@@ -24,7 +25,7 @@ internal sealed class DeliveryGuardFixture : IDisposable
     internal Warehouse Warehouse { get; } = new() { Id = WarehouseId, Code = "WH-001", IsActive = true };
     internal InventoryBalance Balance { get; } = new() { BatchId = BatchId,
         PhysicalQuantity = 5m, ReservedQuantity = 5m, AvailableQuantity = 0m };
-    internal List<Allocation> Allocations { get; } = [new() { Id = Guid.NewGuid(), SalesOrderLineId = LineId,
+    internal List<AllocationEntity> Allocations { get; } = [new() { Id = Guid.NewGuid(), SalesOrderLineId = LineId,
         BatchId = BatchId, WarehouseId = WarehouseId, AllocatedQuantity = 5m }];
     internal Shipment Shipment { get; } = new() { Id = Guid.NewGuid(), SalesOrderId = OrderId, WarehouseId = WarehouseId, Status = "Ready" };
     internal DeliveryGuardStore Store { get; } = new();

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FSCM.Application.Features.Identity;
+using FSCM.Domain.Authorization;
 using FSCM.Domain.Entities;
 
 namespace FSCM.UnitTests.Identity;

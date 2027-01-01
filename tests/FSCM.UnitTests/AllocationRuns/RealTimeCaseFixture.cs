@@ -2,6 +2,7 @@ using System.Text.Json;
 using FSCM.Application.Features.AllocationRuns;
 using FSCM.Application.Features.ShelfLifeDiscounts;
 using FSCM.Domain.Entities;
+using AllocationEntity = FSCM.Domain.Entities.Allocation;
 namespace FSCM.UnitTests.AllocationRuns;
 
 internal sealed class RealTimeCaseFixture : IDisposable
@@ -65,7 +66,7 @@ internal sealed class RealTimeCaseStore : IRealTimeAllocationStore
     public Task MarkFailedAsync(Guid id, Guid actor, string status, string reason, DateTimeOffset now, CancellationToken ct, DateTimeOffset? cutoff = null)
     { Trace.Add("MarkFailed"); Tokens.Add(ct); Failures.Add((id, actor, status, reason, now, ct, cutoff)); if (MarkFailure is not null) throw MarkFailure; return Task.CompletedTask; }
     public Task<(string OrderCode, string Status)> ReadOrderStateAsync(Guid id, CancellationToken ct) => throw new InvalidOperationException("Notifications are not configured for this unit.");
-    public void AddAllocation(Allocation row) => throw new InvalidOperationException("Shortage must not allocate.");
+    public void AddAllocation(AllocationEntity row) => throw new InvalidOperationException("Shortage must not allocate.");
     public void AddReservation(Reservation row) => throw new InvalidOperationException("Shortage must not reserve.");
     public void AddTransaction(InventoryTransaction row) => throw new InvalidOperationException("Shortage must not move stock.");
     public void AddQuote(SalesOrderQuote row) => throw new InvalidOperationException("Shortage must not quote.");
