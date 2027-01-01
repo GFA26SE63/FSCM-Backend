@@ -5,6 +5,7 @@ namespace FSCM.Domain.Entities;
 public sealed class RewardRedemption
 {
     public Guid Id { get; set; }
+    public string? Code { get; set; }
     public Guid RetailerId { get; set; }
     public Guid LoyaltyRewardId { get; set; }
     public Guid? LoyaltyTransactionId { get; set; }

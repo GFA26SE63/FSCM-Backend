@@ -74,6 +74,7 @@ public sealed class RedemptionStore(AppDbContext dbContext) : IRedemptionStore, 
                 RetailerLoyaltyId = balance.Id, TransactionType = "RedemptionHeld", Points = -totalPoints,
                 BalanceAfter = balance.CurrentPoints, Note = data.Note, CreatedAt = now };
             var redemption = new RewardRedemption { Id = Guid.NewGuid(), RetailerId = retailer.Id,
+                Code = await BusinessDocumentNumbers.NextCodeAsync(dbContext, "DQ", now, cancellationToken),
                 LoyaltyRewardId = reward.Id, LoyaltyTransactionId = transactionRow.Id,
                 ClientRequestId = data.ClientRequestId.Trim(), RedeemedPoints = totalPoints,
                 Quantity = data.Quantity, RequiredPointsSnapshot = reward.RequiredPoints,

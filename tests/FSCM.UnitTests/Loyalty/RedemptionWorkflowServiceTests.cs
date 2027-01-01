@@ -34,6 +34,7 @@ public sealed class RedemptionWorkflowServiceTests
         Assert.Equal(actor, store.LastActorId);
         Assert.Equal(Now, store.LastTimestamp);
         Assert.Equal(expectedStatus, result.Status);
+        Assert.Equal("DQ-20261118-0001", result.Code);
         Assert.Equal(store.Redemption.ClientRequestId, result.ClientRequestId);
         Assert.Equal(store.Reward.Id, result.RewardId);
         Assert.Equal(store.BalanceAfter, result.BalanceAfter);
@@ -54,6 +55,7 @@ public sealed class RedemptionWorkflowServiceTests
         Assert.All(new[] { approved, delivered, completed }, result =>
         {
             Assert.Equal(store.Redemption.Id, result.Id);
+            Assert.Equal(store.Redemption.Code, result.Code);
             Assert.Equal(store.Redemption.RetailerId, result.RetailerId);
             Assert.Equal(store.Redemption.LoyaltyRewardId, result.RewardId);
             Assert.Equal(store.Redemption.RedeemedPoints, result.RedeemedPoints);
@@ -154,6 +156,7 @@ public sealed class RedemptionWorkflowServiceTests
     private static RewardRedemption NewRedemption() => new()
     {
         Id = Guid.NewGuid(),
+        Code = "DQ-20261118-0001",
         RetailerId = Guid.NewGuid(),
         LoyaltyRewardId = Guid.NewGuid(),
         ClientRequestId = "report5-redemption-001",
