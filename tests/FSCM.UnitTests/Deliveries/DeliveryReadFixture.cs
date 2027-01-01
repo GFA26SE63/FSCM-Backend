@@ -41,7 +41,7 @@ internal sealed class DeliveryReadFixture : IDisposable
         Header(result, true); var receipt = Assert.IsType<ReceiptConfirmationResult>(result.Receipt); Assert.Equal(Guid.Parse("b6000000-0000-0000-0000-000000000005"), receipt.Id); Assert.Equal(Actor, receipt.ConfirmedByRetailerUserId); Assert.Equal("Confirmed", receipt.Status); Assert.Equal(Now, receipt.ConfirmedAt); Assert.Equal("Received", receipt.Note);
         Assert.Equal(new ReceiptItemResult(Guid.Parse("b6000000-0000-0000-0000-000000000006"), Guid.Parse("b6000000-0000-0000-0000-000000000007"), Guid.Parse("b6000000-0000-0000-0000-000000000008"), "QR01", 10, 10, Now), Assert.Single(receipt.Items));
     }
-    internal void NoWrites() { Assert.Equal(0, Store.Saves); Assert.Empty(Store.AddedDrivers); Assert.Empty(Store.AddedVehicles); transport.Tokens(); }
+    internal void NoWrites(CancellationToken? expectedToken = null) { Assert.Equal(0, Store.Saves); Assert.Empty(Store.AddedDrivers); Assert.Empty(Store.AddedVehicles); transport.Tokens(expectedToken); }
     internal async Task Error(Func<Task> action, string code, string message) { await transport.Error(action, code, message); NoWrites(); }
     public void Dispose() => transport.Dispose();
 }

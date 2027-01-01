@@ -316,7 +316,7 @@ public sealed class RefundListTests
         using var f = new RefundFixture(); SeedList(f);
         var result = await f.List("PendingRefund"); var row = Assert.Single(result);
         f.Result(row, f.Store.Rows.Single(r => r.Status == "PendingRefund"), 80m, 35m, 165m); f.NoWrites();
-        Assert.Equal((OrderId, "PendingRefund", Actor, "Operator"), f.Store.Calls.Single().Argument); Assert.Empty(f.Payments.Calls);
+        Assert.Equal(((Guid?)OrderId, "PendingRefund", Actor, "Operator"), f.Store.Calls.Single().Argument); Assert.Empty(f.Payments.Calls);
     }
 
     [Fact, Trait("CaseId", "REFUND-LIST-02"), Trait("Classification", "N")]
@@ -325,7 +325,7 @@ public sealed class RefundListTests
         using var f = new RefundFixture(); SeedList(f);
         var result = await f.List("AwaitingVerification"); var row = Assert.Single(result);
         f.Result(row, f.Store.Rows.Single(r => r.Status == "AwaitingVerification"), 80m, 35m, 165m); f.NoWrites();
-        Assert.Equal((OrderId, "AwaitingVerification", Actor, "Operator"), f.Store.Calls.Single().Argument); Assert.Empty(f.Payments.Calls);
+        Assert.Equal(((Guid?)OrderId, "AwaitingVerification", Actor, "Operator"), f.Store.Calls.Single().Argument); Assert.Empty(f.Payments.Calls);
     }
 
     [Fact, Trait("CaseId", "REFUND-LIST-03"), Trait("Classification", "N")]
@@ -334,7 +334,7 @@ public sealed class RefundListTests
         using var f = new RefundFixture(); SeedList(f);
         var result = await f.List("EvidenceRejected"); var row = Assert.Single(result);
         f.Result(row, f.Store.Rows.Single(r => r.Status == "EvidenceRejected"), 80m, 35m, 165m); f.NoWrites();
-        Assert.Equal((OrderId, "EvidenceRejected", Actor, "Operator"), f.Store.Calls.Single().Argument); Assert.Empty(f.Payments.Calls);
+        Assert.Equal(((Guid?)OrderId, "EvidenceRejected", Actor, "Operator"), f.Store.Calls.Single().Argument); Assert.Empty(f.Payments.Calls);
     }
 
     [Fact, Trait("CaseId", "REFUND-LIST-04"), Trait("Classification", "N")]
@@ -343,7 +343,7 @@ public sealed class RefundListTests
         using var f = new RefundFixture(); SeedList(f);
         var result = await f.List("Refunded"); var row = Assert.Single(result);
         f.Result(row, f.Store.Rows.Single(r => r.Status == "Refunded"), 80m, 35m, 165m); f.NoWrites();
-        Assert.Equal((OrderId, "Refunded", Actor, "Operator"), f.Store.Calls.Single().Argument); Assert.Empty(f.Payments.Calls);
+        Assert.Equal(((Guid?)OrderId, "Refunded", Actor, "Operator"), f.Store.Calls.Single().Argument); Assert.Empty(f.Payments.Calls);
     }
 
     [Fact, Trait("CaseId", "REFUND-LIST-05"), Trait("Classification", "N")]
@@ -351,7 +351,7 @@ public sealed class RefundListTests
     {
         using var f = new RefundFixture(); SeedList(f); var result = (await f.List()).ToArray(); Assert.Equal(4, result.Length);
         for (var i = 0; i < result.Length; i++) f.Result(result[i], f.Store.Rows[i], 80m, 35m, 165m);
-        Assert.Equal((OrderId, (string?)null, Actor, "Operator"), f.Store.Calls.Single().Argument); f.NoWrites(); Assert.Empty(f.Payments.Calls);
+        Assert.Equal(((Guid?)OrderId, (string?)null, Actor, "Operator"), f.Store.Calls.Single().Argument); f.NoWrites(); Assert.Empty(f.Payments.Calls);
     }
 
     [Fact, Trait("CaseId", "REFUND-LIST-06"), Trait("Classification", "A")]

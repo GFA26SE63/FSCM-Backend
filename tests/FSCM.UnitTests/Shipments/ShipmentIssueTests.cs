@@ -5,7 +5,7 @@ using FSCM.Domain.Entities;
 using static FSCM.UnitTests.Shipments.ShipmentFixture;
 namespace FSCM.UnitTests.Shipments;
 
-[Trait("ProductionMethod", "ShipmentService.ConfirmIssueAsync(Guid id, ConfirmShipmentIssueData data, Guid actorUserId, string actorRole, CancellationToken cancellationToken, bool documentWorkflow)")]
+[Trait("ProductionMethod", "ShipmentService.ConfirmIssueAsync(Guid id, ConfirmShipmentIssueData data, Guid actorUserId, string actorRole, CancellationToken cancellationToken, bool documentWorkflow = false)")]
 public sealed class ShipmentIssueTests
 {
     private static ShipmentFixture Ready(decimal physical = 20, decimal reserved = 10)

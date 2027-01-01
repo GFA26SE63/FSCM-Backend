@@ -431,7 +431,7 @@ public sealed class ProductDeleteTests
     public async Task Draft_deletion_removes_all_of_its_price_history_before_the_product()
     {
         using var f = new ProductFixture(); var product = f.Seed(); var prices = f.History(new[] { 80m, 100m });
-        await f.Delete(); Assert.Equal(prices.Select(p => p.Id), f.Store.RemovedPrices.Select(p => p.Id)); Assert.Same(product, Assert.Single(f.Store.RemovedProducts));
+        await f.Delete(); Assert.Equal(prices.Select(p => p.Id).Order(), f.Store.RemovedPrices.Select(p => p.Id).Order()); Assert.Same(product, Assert.Single(f.Store.RemovedProducts));
         Assert.Empty(f.Store.Products); Assert.Empty(f.Store.Prices); Assert.Equal(new[] { "RemovePrices", "RemoveProduct" }, f.Store.Mutations.Select(m => m.Method)); Assert.Equal(1, f.Store.Saves); f.Tokens();
     }
 

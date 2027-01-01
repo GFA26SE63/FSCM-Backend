@@ -108,7 +108,7 @@ internal sealed class ProductFixture : IDisposable
     internal async Task Error(Func<Task> act, string code, string message)
     { var error = await Assert.ThrowsAsync<CatalogOperationException>(act); Assert.Equal(code, error.Code); Assert.Equal(message, error.Message); NoWrites(); }
     internal void NoWrites() { category.NoWrites(); Assert.Empty(Store.AddedProducts); Assert.Empty(Store.AddedPrices); Assert.Empty(Store.RemovedProducts); Assert.Empty(Store.RemovedPrices); }
-    internal void Tokens() => category.Tokens();
+    internal void Tokens() => Assert.All(Store.Calls, c => Assert.Equal(Token, c.Token));
     public void Dispose() => category.Dispose();
 }
 

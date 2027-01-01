@@ -3,7 +3,7 @@ using FSCM.Application.Features.Orders;
 using static FSCM.UnitTests.Picking.PickingFixture;
 namespace FSCM.UnitTests.Picking;
 
-[Trait("ProductionMethod", "CurrentPickingService.ScanAsync(string code, ScanPickingLabelData data, string operationKey, Guid actorId, string role, CancellationToken ct, bool documentWorkflow)")]
+[Trait("ProductionMethod", "CurrentPickingService.ScanAsync(string code, ScanPickingLabelData data, string operationKey, Guid actorId, string role, CancellationToken ct, bool documentWorkflow = false)")]
 public sealed class CurrentPickingScanTests
 {
     private static void Scanned(PickingFixture f, CurrentPickingResult result, bool orderStarted = true)

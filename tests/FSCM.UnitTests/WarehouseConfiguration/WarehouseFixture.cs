@@ -26,8 +26,8 @@ internal sealed class WarehouseFixture : IDisposable
     internal Task<WarehouseResult> Update(SaveWarehouseData? input = null) => Service.UpdateWarehouseAsync(Id, input ?? Data, Token);
     internal async Task Error(Func<Task> action, string code, string message)
     { var error = await Assert.ThrowsAsync<WarehouseConfigurationOperationException>(action); Assert.Equal(code, error.Code); Assert.Equal(message, error.Message); NoWrites(); }
-    internal void NoWrites() { Assert.Equal(0, Store.Saves); Assert.Empty(Store.AddedWarehouses); Assert.Empty(Store.AddedLocations); Tokens(); }
-    internal void Tokens() => Assert.All(Store.Calls, c => Assert.Equal(Token, c.Token));
+    internal void NoWrites(CancellationToken? expectedToken = null) { Assert.Equal(0, Store.Saves); Assert.Empty(Store.AddedWarehouses); Assert.Empty(Store.AddedLocations); Tokens(expectedToken); }
+    internal void Tokens(CancellationToken? expectedToken = null) => Assert.All(Store.Calls, c => Assert.Equal(expectedToken ?? Token, c.Token));
     internal void Created(WarehouseResult result, string name = "New warehouse", decimal latitude = 10, int threshold = 35)
     {
         var row = Assert.Single(Store.AddedWarehouses); var location = Assert.Single(Store.AddedLocations); Assert.NotEqual(Guid.Empty, row.Id); Assert.Equal(row.Id, result.Id); Assert.Equal("WH-NEW", result.Code); Assert.Equal(name, result.Name); Assert.Equal(RegionId, result.RegionId); Assert.Null(result.RegionName); Assert.Equal("10 Main Street", result.Address); Assert.Equal(latitude, result.Latitude); Assert.Equal(106m, result.Longitude); Assert.Equal("place-new", result.ProviderPlaceId); Assert.Equal(threshold, result.MinimumStockThresholdCartons); Assert.Empty(result.Keepers); Assert.True(result.IsActive); Assert.Equal(Now, result.CreatedAt); Assert.Equal(Now, result.UpdatedAt);

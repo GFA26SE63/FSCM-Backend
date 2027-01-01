@@ -60,9 +60,9 @@ public sealed class OrderReleaseServiceTests
     }
 
     [Fact, Trait("CaseId", "ORDER-RELEASE-10"), Trait("Classification", "B")]
-    public async Task Removing_the_last_owned_item_cancels_the_empty_sheet()
+    public async Task Removing_the_last_owned_item_closes_the_empty_sheet_as_an_exception()
     {
-        using var f = new ReleaseFixture(); var share = f.Share(1); f.Released(await f.Release(), pickingRows: 1); Assert.Equal("Cancelled", share.List.Status); Assert.Equal("Cancelled", share.Item.Status); Assert.Same(share.Item, Assert.Single(f.Store.Removed));
+        using var f = new ReleaseFixture(); var share = f.Share(1); f.Released(await f.Release(), pickingRows: 1); Assert.Equal(FSCM.Application.Features.Picking.PickingListStatuses.Exception, share.List.Status); Assert.Equal("Cancelled", share.Item.Status); Assert.Same(share.Item, Assert.Single(f.Store.Removed));
     }
 
 }

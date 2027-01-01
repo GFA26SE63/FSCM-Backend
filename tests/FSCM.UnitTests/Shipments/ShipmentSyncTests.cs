@@ -3,7 +3,7 @@ using FSCM.Domain.Authorization;
 using static FSCM.UnitTests.Shipments.ShipmentFixture;
 namespace FSCM.UnitTests.Shipments;
 
-[Trait("ProductionMethod", "ShipmentService.SyncOrderAsync(Guid orderId, string actorRole, CancellationToken cancellationToken, Guid actorUserId)")]
+[Trait("ProductionMethod", "ShipmentService.SyncOrderAsync(Guid orderId, string actorRole, CancellationToken cancellationToken, Guid actorUserId = default)")]
 public sealed class ShipmentSyncTests
 {
     private static ShipmentFixture Fresh()

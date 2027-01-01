@@ -84,7 +84,7 @@ public sealed class QrSplitTests
 
 }
 
-[Trait("ProductionMethod", "QrLabelSplit.Create(BatchQrLabel source, decimal takenQuantity, string takenCode, string replacementCode, string takenStatus, DateTimeOffset now, string sourceStatus)")]
+[Trait("ProductionMethod", "QrLabelSplit.Create(BatchQrLabel source, decimal takenQuantity, string takenCode, string replacementCode, string takenStatus, DateTimeOffset now, string sourceStatus = \"Available\")")]
 public sealed class QrLabelSplitRuleTests
 {
     private static (BatchQrLabel Taken, BatchQrLabel Replacement) Create(QrFixture f, decimal quantity = 2)

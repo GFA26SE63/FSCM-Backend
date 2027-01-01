@@ -431,7 +431,7 @@ public sealed class RetailerDebtPayOsService(
                 await HandleVerifiedWebhookAsync(new PayOsVerifiedWebhook("00", true, new(
                     checkout.PayOsOrderCode, ToPayOsAmount(checkout.Amount),
                     "FSCM debt payment", string.Empty, $"PAYOS-STATUS-{checkout.PayOsOrderCode}",
-                    now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), "VND",
+                    now.ToOffset(TimeSpan.FromHours(7)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), "VND",
                     checkout.PaymentLinkId, "00", "paid", null, null, null, null, null, null)), cancellationToken);
                 return;
             }

@@ -5,7 +5,7 @@ using FSCM.Domain.Entities;
 using static FSCM.UnitTests.Shipments.ShipmentFixture;
 namespace FSCM.UnitTests.Shipments;
 
-[Trait("ProductionMethod", "ShipmentService.AssignAsync(Guid id, AssignShipmentData data, string actorRole, CancellationToken cancellationToken, Guid actorUserId)")]
+[Trait("ProductionMethod", "ShipmentService.AssignAsync(Guid id, AssignShipmentData data, string actorRole, CancellationToken cancellationToken, Guid actorUserId = default)")]
 public sealed class ShipmentAssignmentTests
 {
     internal static void Transport(ShipmentFixture f, decimal capacity = 20)

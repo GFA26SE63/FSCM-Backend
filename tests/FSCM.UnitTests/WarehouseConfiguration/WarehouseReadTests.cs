@@ -147,7 +147,7 @@ public sealed class ListWarehousesTests
         var call = Assert.Single(f.Store.Calls);
         Assert.Equal("ListWarehousesAsync", call.Method);
         Assert.Equal(cancellation.Token, call.Token);
-        f.NoWrites();
+        f.NoWrites(cancellation.Token);
     }
 
 }

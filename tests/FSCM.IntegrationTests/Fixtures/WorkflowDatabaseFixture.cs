@@ -192,8 +192,8 @@ public sealed class WorkflowDatabaseFixture(
             {
                 Code = "KM-001", Name = "Mừng khai trương - giảm giá sữa tươi",
                 MinimumQuantity = 10m, DiscountPercent = 8m,
-                StartAt = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.FromHours(7)).ToUniversalTime(),
-                EndAt = new DateTimeOffset(2026, 12, 31, 23, 59, 59, TimeSpan.FromHours(7)).ToUniversalTime(),
+                StartAt = now.AddDays(-1),
+                EndAt = now.AddDays(30),
                 ProductId = (Guid?)products["SKU001"].Id, CategoryId = (Guid?)null,
                 RetailerId = (Guid?)null
             },
@@ -201,8 +201,8 @@ public sealed class WorkflowDatabaseFixture(
             {
                 Code = "KM-002", Name = "Ưu đãi ngành hàng sữa cho khách hàng thân thiết",
                 MinimumQuantity = 5m, DiscountPercent = 6m,
-                StartAt = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.FromHours(7)).ToUniversalTime(),
-                EndAt = new DateTimeOffset(2026, 11, 30, 23, 59, 59, TimeSpan.FromHours(7)).ToUniversalTime(),
+                StartAt = now.AddDays(-1),
+                EndAt = now.AddDays(30),
                 ProductId = (Guid?)null, CategoryId = (Guid?)categories["CAT-02"].Id,
                 RetailerId = (Guid?)retailer.Id
             }

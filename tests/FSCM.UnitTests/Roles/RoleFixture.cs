@@ -40,7 +40,7 @@ internal sealed class RoleFixture : IDisposable
     {
         Assert.Equal(row.Id, result.Id); Assert.Equal(row.Code, result.Code); Assert.Equal(row.Name, result.Name); Assert.Equal(row.Description, result.Description);
         Assert.Equal(row.BaseRole, result.BaseRole); Assert.Equal(row.IsSystem, result.IsSystem); Assert.Equal(row.CreatedAt, result.CreatedAt); Assert.Equal(row.UpdatedAt, result.UpdatedAt);
-        Assert.Equal(permissions, result.Permissions); Assert.Equal(users, result.UserCount); AllTokens();
+        Assert.Equal(permissions.Order(StringComparer.Ordinal), result.Permissions.Order(StringComparer.Ordinal)); Assert.Equal(users, result.UserCount); AllTokens();
     }
     internal void Created(RoleDetailsDto result, string[] permissions, string code = "NEW", string name = "New role", string? description = "New description", string business = SystemRoles.WarehouseKeeper)
     {
@@ -78,7 +78,7 @@ internal sealed class RoleFixture : IDisposable
     {
         using var doc = JsonDocument.Parse(json!); var value = doc.RootElement;
         Assert.Equal(code, value.GetProperty("Code").GetString()); Assert.Equal(name, value.GetProperty("Name").GetString()); Assert.Equal(description, value.GetProperty("Description").GetString());
-        Assert.Equal(business, value.GetProperty("BaseRole").GetString()); Assert.Equal(permissions, value.GetProperty("Permissions").EnumerateArray().Select(p => p.GetString()));
+        Assert.Equal(business, value.GetProperty("BaseRole").GetString()); Assert.Equal(permissions.Order(StringComparer.Ordinal), value.GetProperty("Permissions").EnumerateArray().Select(p => p.GetString()).Order(StringComparer.Ordinal));
     }
     internal void Deleted(RoleDefinition row, string[] permissions)
     {

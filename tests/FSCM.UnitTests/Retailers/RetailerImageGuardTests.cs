@@ -5,7 +5,7 @@ using static FSCM.UnitTests.Retailers.RetailerFixture;
 
 namespace FSCM.UnitTests.Retailers;
 
-[Trait("ProductionMethod", "RetailerService.SetStorefrontImageAsync(Guid retailerId, Guid actorUserId, string actorRole, Storage.ImageUpload upload, CancellationToken cancellationToken)")]
+[Trait("ProductionMethod", "RetailerService.SetStorefrontImageAsync(Guid retailerId, Guid actorUserId, string actorRole, ImageUpload upload, CancellationToken cancellationToken)")]
 public sealed class RetailerImageGuardTests
 {
     [Fact, Trait("CaseId", "RETAILER-SERVICE-IMAGE-01"), Trait("Classification", "A")]

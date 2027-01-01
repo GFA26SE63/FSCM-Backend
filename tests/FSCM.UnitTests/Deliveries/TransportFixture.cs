@@ -26,7 +26,7 @@ internal sealed class TransportFixture : IDisposable
     internal Task<VehicleResult> UpdateVehicle(UpdateVehicleData? input = null) => Service.UpdateVehicleAsync(VehicleId, input ?? new(" Updated truck ", 20), SystemRoles.Operator, Token);
     internal async Task Error(Func<Task> action, string code, string message)
     { var error = await Assert.ThrowsAsync<DeliveryOperationException>(action); Assert.Equal(code, error.Code); Assert.Equal(message, error.Message); Assert.Equal(0, Store.Saves); Tokens(); }
-    internal void Tokens() => Assert.All(Store.Calls, c => Assert.Equal(Token, c.Token));
+    internal void Tokens(CancellationToken? expectedToken = null) => Assert.All(Store.Calls, c => Assert.Equal(expectedToken ?? Token, c.Token));
     internal void CreatedDriver(DriverResult result, string code = "DRV-11", string name = "New driver", string phone = "0902223333", string license = "NEW-LIC")
     {
         var row = Assert.Single(Store.AddedDrivers); Assert.NotEqual(Guid.Empty, row.Id); Assert.Equal(row.Id, result.Id);

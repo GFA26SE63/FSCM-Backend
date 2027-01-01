@@ -5,7 +5,7 @@ using System.Text.Json;
 using static FSCM.UnitTests.WarehouseConfiguration.WarehouseFixture;
 namespace FSCM.UnitTests.WarehouseConfiguration;
 
-[Trait("ProductionMethod", "EmailTemplates.RenderAsync(IWarehouseConfigurationStore store, string key, IReadOnlyDictionary<string, string> values, CancellationToken ct, RetailerOtpPolicy? policy)")]
+[Trait("ProductionMethod", "EmailTemplates.RenderAsync(IWarehouseConfigurationStore store, string key, IReadOnlyDictionary<string, string> values, CancellationToken ct, RetailerOtpPolicy? policy = null)")]
 public sealed class EmailTemplateRenderTests
 {
     private const string Open = "<div style=\"font-family:Arial,sans-serif;max-width:560px;margin:auto\">";

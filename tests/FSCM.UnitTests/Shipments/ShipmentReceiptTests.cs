@@ -6,7 +6,7 @@ using FSCM.Domain.Entities;
 using static FSCM.UnitTests.Shipments.ShipmentFixture;
 namespace FSCM.UnitTests.Shipments;
 
-[Trait("ProductionMethod", "ShipmentService.ConfirmReceiptAsync(Guid id, ConfirmShipmentReceiptData data, string operationKey, Guid retailerUserId, string actorRole, CancellationToken cancellationToken, IReadOnlyCollection<ImageUpload>? photos)")]
+[Trait("ProductionMethod", "ShipmentService.ConfirmReceiptAsync(Guid id, ConfirmShipmentReceiptData data, string operationKey, Guid retailerUserId, string actorRole, CancellationToken cancellationToken, IReadOnlyCollection<ImageUpload>? photos = null)")]
 public sealed class ShipmentReceiptTests
 {
     private static ShipmentFixture Ready()

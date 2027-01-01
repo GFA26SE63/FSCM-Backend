@@ -4,7 +4,7 @@ using FSCM.Domain.Authorization;
 using FSCM.UnitTests.Storage;
 using static FSCM.UnitTests.Retailers.RetailerFixture;
 namespace FSCM.UnitTests.Retailers;
-[Trait("ProductionMethod", "RetailerService.SetStorefrontImageAsync(Guid retailerId, Guid actorUserId, string actorRole, Storage.ImageUpload upload, CancellationToken cancellationToken)")]
+[Trait("ProductionMethod", "RetailerService.SetStorefrontImageAsync(Guid retailerId, Guid actorUserId, string actorRole, ImageUpload upload, CancellationToken cancellationToken)")]
 public sealed class RetailerImageSuccessTests
 {
     private static void Stored(RetailerFixture f, RetailerDetails result)

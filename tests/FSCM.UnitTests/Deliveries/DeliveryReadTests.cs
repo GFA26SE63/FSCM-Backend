@@ -122,7 +122,7 @@ public sealed class DeliveryListTests
         var call = Assert.Single(f.Store.Calls);
         Assert.Equal("ListAsync", call.Method);
         Assert.Equal(cancellation.Token, call.Token);
-        f.NoWrites();
+        f.NoWrites(cancellation.Token);
     }
 
 }

@@ -3,7 +3,7 @@ using FSCM.Domain.Entities;
 using static FSCM.UnitTests.Picking.PickingFixture;
 namespace FSCM.UnitTests.Picking;
 
-[Trait("ProductionMethod", "CurrentPickingService.CompleteAsync(string code, CompleteRunPickingData data, Guid actorId, string role, CancellationToken ct, bool documentWorkflow)")]
+[Trait("ProductionMethod", "CurrentPickingService.CompleteAsync(string code, CompleteRunPickingData data, Guid actorId, string role, CancellationToken ct, bool documentWorkflow = false)")]
 public sealed class CurrentPickingCompleteTests
 {
     private static void Completed(PickingFixture f, CurrentPickingResult result, string status = "Completed")
